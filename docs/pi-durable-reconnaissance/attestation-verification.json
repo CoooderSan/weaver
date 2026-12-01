@@ -1,0 +1,19 @@
+{
+  "capturedAt": "2026-10-20T03:40:00.000Z",
+  "command": "npm audit signatures",
+  "workingDirectory": "tools/pi-durable-host-admission",
+  "result": {
+    "packagesAudited": 91,
+    "verifiedRegistrySignatures": 91,
+    "verifiedAttestations": 27,
+    "invalid": 0,
+    "missing": 0
+  },
+  "rawOutput": "audited 91 packages in 4s\n\n91 packages have verified registry signatures\n\n27 packages have verified attestations\n(use --json --include-attestations to view attestation details)",
+  "interpretation": "npm verified the registry signatures and the publish attestations itself; the JSON mode reports only problems, so an empty {invalid:[],missing:[]} means every audited package verified.",
+  "remaining": [
+    "Verification is npm's policy: it checks the signatures and attestation bundles against the registry's keys.",
+    "An organizational trust decision (which publisher identities are acceptable, and whether a transitive dependency without an attestation is tolerated) is still required.",
+    "The 64 packages without an attestation are covered by registry signatures only."
+  ]
+}

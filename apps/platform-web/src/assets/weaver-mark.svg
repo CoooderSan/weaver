@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 160 160" fill="none"><title>Weaver — two A letters with three alternating braid crossings</title><defs>
+ <clipPath id="upper-lower"><path d="M0 27H160V51H0Z M0 98H160V123H0Z"/></clipPath>
+ <clipPath id="middle"><path d="M0 62H160V87H0Z"/></clipPath>
+ <mask id="mask-a" maskUnits="userSpaceOnUse" x="0" y="0" width="160" height="160"><path d="M0 0H160V160H0Z" fill="white"/><path d="M142 24 L112 130 L65 98 Q56 91 65 84 L95 65 Q104 58 95 51 L60 24" stroke="black" stroke-width="18" fill="none" clip-path="url(#middle)"/></mask>
+ <mask id="mask-b" maskUnits="userSpaceOnUse" x="0" y="0" width="160" height="160"><path d="M0 0H160V160H0Z" fill="white"/><path d="M18 24 L48 130 L95 98 Q104 91 95 84 L65 65 Q56 58 65 51 L100 24" stroke="black" stroke-width="18" fill="none" clip-path="url(#upper-lower)"/></mask>
+ </defs>
+ <g class="strand-a" stroke="#B8F25D" stroke-width="11" stroke-linejoin="round" mask="url(#mask-a)"><path d="M18 24 L48 130 L95 98 Q104 91 95 84 L65 65 Q56 58 65 51 L100 24"/><path d="M27.62 58H60.5"/></g>
+ <g class="strand-b" stroke="#72DCA3" stroke-width="11" stroke-linejoin="round" mask="url(#mask-b)"><path d="M142 24 L112 130 L65 98 Q56 91 65 84 L95 65 Q104 58 95 51 L60 24"/><path d="M99.5 58H132.38"/></g></svg>

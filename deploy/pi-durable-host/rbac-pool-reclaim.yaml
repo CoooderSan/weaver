@@ -1,0 +1,43 @@
+# Q4：平台控制面（leader）对 pi-durable-host 池做 scale / HPA 协调的最小 RBAC。
+# 仅绑定目标命名空间；不要扩大到 cluster-admin 或跨 ns。
+#
+# 验收门：RoleBinding 绑的是本文件中的 SA `weaver-platform-pool-reclaim`。
+# 平台 Deployment（目标 namespace）必须设：
+#   spec.template.spec.serviceAccountName: weaver-platform-pool-reclaim
+# 仅 apply 本文件而不改平台 SA，scale/HPA 会 403。
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: weaver-platform-pool-reclaim
+  labels: { app: weaver-platform }
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: weaver-platform-pool-reclaim
+  labels: { app: weaver-platform }
+rules:
+  - apiGroups: ["apps"]
+    resources: ["deployments", "deployments/scale"]
+    verbs: ["get", "patch", "update"]
+  - apiGroups: ["autoscaling"]
+    resources: ["horizontalpodautoscalers"]
+    # delete：集群拒 minReplicas=0 时的 G-B 备用路径
+    verbs: ["get", "patch", "update", "create", "delete"]
+  - apiGroups: ["policy"]
+    resources: ["poddisruptionbudgets"]
+    # PDB-AUTO：drain 前删/松 PDB，wake 后重建；无 cluster-admin
+    verbs: ["get", "create", "delete", "patch", "update"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: weaver-platform-pool-reclaim
+  labels: { app: weaver-platform }
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: weaver-platform-pool-reclaim
+subjects:
+  - kind: ServiceAccount
+    name: weaver-platform-pool-reclaim

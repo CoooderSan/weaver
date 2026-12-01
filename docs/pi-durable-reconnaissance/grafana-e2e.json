@@ -1,0 +1,28 @@
+{
+  "capturedAt": "2026-10-20T07:57:38.000Z",
+  "honesty": "the MCP server here is an in-repo read-only adapter, NOT the official mcp-grafana. The official binary is a Go release that github.com cannot serve to this network, and the Grafana server exposes no MCP endpoint (/api/mcp, /mcp, /api/mcp/sse all 404, no MCP plugin installed).",
+  "mcpServer": {
+    "path": "tools/pi-durable-host-admission/e2e/grafana-mcp-server.mjs",
+    "tools": [
+      "list_datasources",
+      "search_dashboards"
+    ],
+    "method": "GET only"
+  },
+  "backend": "https://grafana-sg.example.com",
+  "model": "deepseek-flash",
+  "result": {
+    "outcome": "succeeded",
+    "usage": {
+      "inputTokens": 184,
+      "outputTokens": 31,
+      "cacheReadTokens": 896,
+      "totalTokens": 1111,
+      "costUsd": 9.7776e-05
+    },
+    "output": "Cloudwatch, Prometheus, tempo, \u65b0\u52a0\u5761\u8282\u70b9"
+  },
+  "proves": "the host's MCP bridge works against a second real backend with a different tool shape, and the model can answer from that backend's real data",
+  "doesNotProve": "that the official Grafana MCP server is compatible; that remains unverified",
+  "reproduce": "tools/pi-durable-host-admission: DEEPSEEK_API_KEY=... GRAFANA_URL=... GRAFANA_TOKEN=... npm run smoke:real-grafana"
+}

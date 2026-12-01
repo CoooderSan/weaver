@@ -1,0 +1,29 @@
+{
+  "name": "@ecochain/weaver-runtime-bridge-contracts",
+  "version": "0.1.0",
+  "license": "Apache-2.0",
+  "private": false,
+  "type": "module",
+  "main": "lib/index.js",
+  "types": "lib/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./lib/index.d.ts",
+      "default": "./lib/index.js"
+    }
+  },
+  "files": ["lib"],
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "clean": "rm -rf lib",
+    "test": "vitest run tests",
+    "typecheck": "tsc -p tsconfig.build.json --noEmit"
+  },
+  "dependencies": {
+    "@ecochain/weaver-runtime-adapter-contracts": "workspace:*",
+    "zod": "4.4.3"
+  },
+  "devDependencies": {
+    "vitest": "3.2.4"
+  }
+}

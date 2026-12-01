@@ -1,0 +1,9 @@
+{
+  "name": "pi-durable-host-e2e",
+  "private": true,
+  "type": "module",
+  "description": "End-to-end harness deps (real MCP servers). Kept out of the host's production closure so the admission packet stays at 91 components.",
+  "dependencies": {
+    "@modelcontextprotocol/server-gitlab": "2025.4.25"
+  }
+}

@@ -1,0 +1,50 @@
+{
+  "capturedAt": "2026-10-20T03:10:00.000Z",
+  "source": "https://registry.npmjs.org/-/npm/v1/attestations/{package}@1.3.0",
+  "packages": [
+    {
+      "package": "@earendil-works/pi-durable",
+      "version": "1.3.0",
+      "attestationCount": 2,
+      "predicateTypes": [
+        "https://github.com/npm/attestation/tree/main/specs/publish/v0.1",
+        "https://slsa.dev/provenance/v1"
+      ],
+      "tlogEntries": 1,
+      "certificates": 0
+    },
+    {
+      "package": "@earendil-works/pi-ai",
+      "version": "1.3.0",
+      "attestationCount": 2,
+      "predicateTypes": [
+        "https://github.com/npm/attestation/tree/main/specs/publish/v0.1",
+        "https://slsa.dev/provenance/v1"
+      ],
+      "tlogEntries": 1,
+      "certificates": 0
+    },
+    {
+      "package": "@earendil-works/chord",
+      "version": "1.3.0",
+      "attestationCount": 2,
+      "predicateTypes": [
+        "https://github.com/npm/attestation/tree/main/specs/publish/v0.1",
+        "https://slsa.dev/provenance/v1"
+      ],
+      "tlogEntries": 1,
+      "certificates": 0
+    },
+    {
+      "package": "@earendil-works/pi-codemode",
+      "version": "1.3.0",
+      "attestationCount": 2,
+      "predicateTypes": [
+        "https://github.com/npm/attestation/tree/main/specs/publish/v0.1",
+        "https://slsa.dev/provenance/v1"
+      ],
+      "tlogEntries": 1,
+      "certificates": 0
+    }
+  ]
+}

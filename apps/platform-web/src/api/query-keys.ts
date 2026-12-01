@@ -1,0 +1,31 @@
+import type { RunListQuery } from './contracts';
+
+// Lists and mutations share these prefixes; detail keys preserve resource identity.
+export const queryKeys = {
+  templates: ['agent-templates'] as const,
+  templatePage: (cursor?: string) => ['agent-templates', cursor ?? ''] as const,
+  template: (id: string) => ['agent-template', id] as const,
+  templateVersions: (id: string) => ['agent-template-versions', id] as const,
+  templateVersionPage: (id: string, cursor?: string) => ['agent-template-versions', id, cursor ?? ''] as const,
+  templateVersion: (id: string, versionId: string) => ['agent-template-version', id, versionId] as const,
+  deploymentInvocationKey: (id: string) => ['deployment-invocation-key', id] as const,
+  agentCatalog: (id: string) => ['agent-catalog', id] as const,
+  admission: (id: string) => ['deployment-admission', id] as const,
+  agents: ['agents'] as const,
+  agent: (id: string) => ['agent', id] as const,
+  agentVersions: (id: string) => ['agent-versions', id] as const,
+  deployments: ['deployments'] as const,
+  deployment: (id: string) => ['deployment', id] as const,
+  runtimes: ['runtimes'] as const,
+  runtime: (id: string) => ['runtime', id] as const,
+  installationJob: (runtimeId: string, jobId: string) => ['runtime-installation-job', runtimeId, jobId] as const,
+  conversations: ['conversations'] as const,
+  conversation: (id: string) => ['conversation', id] as const,
+  conversationTurns: (id: string) => ['conversation-turns', id] as const,
+  runs: ['runs'] as const,
+  runList: (filters: RunListQuery | { readonly invalid: string }) => ['runs', filters] as const,
+  run: (id: string) => ['run', id] as const,
+  runEvents: (id: string, phase: 'live' | 'terminal') => ['run-events', id, phase] as const,
+  runLineage: (id: string) => ['run-lineage', id] as const,
+  studioLink: (id: string) => ['studio-link', id] as const,
+};

@@ -1,0 +1,34 @@
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: pi-durable-host
+spec:
+  podSelector:
+    matchLabels: { app: pi-durable-host }
+  policyTypes: [Ingress, Egress]
+  ingress:
+    # Only the platform may reach the runtime surface; everything else is denied.
+    - from:
+        - podSelector:
+            matchLabels: { app: weaver-platform-api }
+      ports:
+        - { protocol: TCP, port: 8092 }
+  egress:
+    # Name resolution for the journal service.
+    - ports:
+        - { protocol: UDP, port: 53 }
+        - { protocol: TCP, port: 53 }
+    # The shared journal. Without this the host starts, then reports itself unready forever: the
+    # policy still described the pod-local SQLite world.
+    - to:
+        - podSelector: {}
+      ports:
+        - { protocol: TCP, port: 5432 }
+    # The model provider and the platform callbacks; no arbitrary egress.
+    - to:
+        - podSelector:
+            matchLabels: { app: weaver-platform-api }
+      ports:
+        - { protocol: TCP, port: 8080 }
+    - ports:
+        - { protocol: TCP, port: 443 }

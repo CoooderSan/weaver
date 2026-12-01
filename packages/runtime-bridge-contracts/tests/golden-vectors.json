@@ -1,0 +1,54 @@
+[
+  {
+    "name": "execute request carries exact RunSubmit",
+    "valid": true,
+    "value": {
+      "schemaVersion": "weaver.runtime-bridge.v1", "messageId": "msg-01", "kind": "request", "operation": "execute", "capability": "agent.execute",
+      "payload": {
+        "runId": "018e4ca7-79c2-7f01-b7a1-4df8ae61c2cb", "deploymentRevisionId": "018e4ca7-79c2-7f02-99d8-f950836f8d55", "agentVersionId": "018e4ca7-79c2-7f03-a8fb-f71b19d73284",
+        "artifact": { "uri": "https://example.invalid/agent", "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "manifest": {} },
+        "input": { "prompt": "inspect incident" }, "callbackBaseUrl": "https://weaver.invalid/callback"
+      }
+    }
+  },
+  {
+    "name": "accepted response carries host-assigned session identity",
+    "valid": true,
+    "value": {
+      "schemaVersion": "weaver.runtime-bridge.v1", "messageId": "msg-02", "kind": "response", "operation": "accepted",
+      "payload": { "runId": "018e4ca7-79c2-7f01-b7a1-4df8ae61c2cb", "sessionId": "host-issued-execution", "acceptedAt": "2026-09-30T12:00:00+08:00" }
+    }
+  },
+  {
+    "name": "result response preserves RunResult",
+    "valid": true,
+    "value": {
+      "schemaVersion": "weaver.runtime-bridge.v1", "messageId": "msg-03", "kind": "response", "operation": "result",
+      "payload": { "runId": "018e4ca7-79c2-7f01-b7a1-4df8ae61c2cb", "sessionId": "host-issued-execution", "outcome": "succeeded", "completedAt": "2026-09-30T12:00:03+08:00", "output": { "status": "ok" }, "artifacts": [] }
+    }
+  },
+  {
+    "name": "caller-supplied execution identity is rejected",
+    "valid": false,
+    "value": {
+      "schemaVersion": "weaver.runtime-bridge.v1", "messageId": "msg-04", "kind": "request", "operation": "execute", "capability": "agent.execute", "executionId": "caller-forged",
+      "payload": { "runId": "018e4ca7-79c2-7f01-b7a1-4df8ae61c2cb", "deploymentRevisionId": "018e4ca7-79c2-7f02-99d8-f950836f8d55", "agentVersionId": "018e4ca7-79c2-7f03-a8fb-f71b19d73284", "artifact": { "uri": "https://example.invalid/agent", "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "manifest": {} }, "input": {}, "callbackBaseUrl": "https://weaver.invalid/callback" }
+    }
+  },
+  {
+    "name": "recovery response carries bounded durable evidence",
+    "valid": true,
+    "value": {
+      "schemaVersion": "weaver.runtime-bridge.v1", "messageId": "msg-05", "kind": "response", "operation": "recover", "capability": "run.recover",
+      "payload": { "schemaVersion": "weaver.runtime-recovery.v1", "runId": "018e4ca7-79c2-7f01-b7a1-4df8ae61c2cb", "executionId": "host-issued-execution", "executionAccepted": true, "terminalSignal": "AMBIGUOUS", "observedAt": "2026-09-30T12:00:05+08:00", "evidenceDigest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "uncertaintyReason": "provider-timeout", "observedCursor": 2, "stateVersion": 4 }
+    }
+  },
+  {
+    "name": "unknown recovery terminal is rejected",
+    "valid": false,
+    "value": {
+      "schemaVersion": "weaver.runtime-bridge.v1", "messageId": "msg-06", "kind": "response", "operation": "recover", "capability": "run.recover",
+      "payload": { "schemaVersion": "weaver.runtime-recovery.v1", "runId": "018e4ca7-79c2-7f01-b7a1-4df8ae61c2cb", "executionId": "host-issued-execution", "executionAccepted": true, "terminalSignal": "SUCCEEDED", "observedAt": "2026-09-30T12:00:05+08:00", "evidenceDigest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "observedCursor": 2, "stateVersion": 4 }
+    }
+  }
+]

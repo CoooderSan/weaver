@@ -1,0 +1,52 @@
+{
+  "capturedAt": "2026-10-20T07:33:14.000Z",
+  "model": {
+    "provider": "api.deepseek.com",
+    "modelId": "deepseek-flash",
+    "note": "DeepSeek V4.1 Flash; verified through pi-ai's deepseekProvider"
+  },
+  "mcpServer": {
+    "package": "@modelcontextprotocol/server-gitlab",
+    "version": "2025.4.25",
+    "transport": "stdio behind the host's JSON-RPC bridge",
+    "backend": "$GITLAB_API_URL"
+  },
+  "result": {
+    "outcome": "succeeded",
+    "toolCalls": 1,
+    "mcpToolsListed": true,
+    "output": "The search for \"weaver\" returned 1 project: `example/weaver`, a private internal agent execution platform."
+  },
+  "proves": "A real model on a real vendor endpoint wrote a codemode script that called a real third-party MCP server against the real GitLab backend, and the answer came back through the Weaver adapter surface.",
+  "reproduce": "tools/pi-durable-host-admission: DEEPSEEK_API_KEY=... GITLAB_PERSONAL_ACCESS_TOKEN=... npm run smoke:real",
+  "acceptance": {
+    "proposalSection6Item1": "same conversationId, two turns, the client sends only the new message, the second answer recalls a fact from the first",
+    "evidence": {
+      "model": "deepseek-flash",
+      "turn1": "stored",
+      "turn2": "ORCHID-7598",
+      "recalledAcrossTurns": true,
+      "historyResentByClient": false
+    },
+    "smoke": "tools/pi-durable-host-admission: npm run smoke:real-multiturn"
+  },
+  "chainedTools": {
+    "model": "deepseek-flash",
+    "distinctTools": [
+      "search_repositories",
+      "get_file_contents"
+    ],
+    "toolCalls": 2,
+    "usage": {
+      "inputTokens": 1835,
+      "outputTokens": 54,
+      "cacheReadTokens": 1280,
+      "totalTokens": 3169,
+      "costUsd": 0.00062298,
+      "modelId": "deepseek-flash"
+    },
+    "output": "The first result from the \"weaver\" search was **example/weaver**, and its README.md was readable \u2014 it returned the full 5,772-byte Weaver Platform document.",
+    "smoke": "tools/pi-durable-host-admission: npm run smoke:real-chain",
+    "proves": "the model planned a two-step tool chain, observed the first result and used it to drive the second call"
+  }
+}

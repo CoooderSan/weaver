@@ -1,0 +1,277 @@
+{
+  "capturedAt": "2026-10-20T07:57:38.007Z",
+  "node": "v24.20.0",
+  "total": 16,
+  "passed": 16,
+  "failed": [],
+  "results": [
+    {
+      "smoke": "smoke.mjs",
+      "proves": "codemode tool call reaches an MCP tool and the final answer comes back",
+      "ok": true,
+      "durationMs": 576,
+      "assertions": {
+        "ok": true,
+        "accepted": {
+          "runId": "751bf590-6c43-4009-bb87-d7e65bbf9b1a",
+          "sessionId": "pi-durable-751bf590-6c43-4009-bb87-d7e65bbf9b1a",
+          "acceptedAt": "2026-10-20T07:56:57.045Z"
+        },
+        "events": [
+          "run.started",
+          "run.completed"
+        ],
+        "outcome": "succeeded",
+        "output": "faux final answer",
+        "mcpCalls": 1
+      }
+    },
+    {
+      "smoke": "smoke-restart.mjs",
+      "proves": "a hard kill mid-run resumes and still delivers the terminal result",
+      "ok": true,
+      "durationMs": 5044,
+      "assertions": {
+        "ok": true,
+        "events": [
+          "run.started",
+          "run.resumed",
+          "run.started",
+          "run.completed"
+        ],
+        "outcome": "succeeded",
+        "output": "faux final answer"
+      }
+    },
+    {
+      "smoke": "smoke-retry.mjs",
+      "proves": "platform 503s are retried with backoff and the result still lands",
+      "ok": true,
+      "durationMs": 1296,
+      "assertions": {
+        "ok": true,
+        "eventAttempts": 4,
+        "resultAttempts": 2,
+        "events": [
+          "run.started",
+          "run.completed"
+        ],
+        "outcome": "succeeded"
+      }
+    },
+    {
+      "smoke": "smoke-loopback.mjs",
+      "proves": "a real HTTP provider request and SSE parse produce the answer",
+      "ok": true,
+      "durationMs": 488,
+      "assertions": {
+        "ok": true,
+        "modelRequests": 1,
+        "stream": true,
+        "output": "loopback answer",
+        "outcome": "succeeded"
+      }
+    },
+    {
+      "smoke": "smoke-loopback-mcp.mjs",
+      "proves": "the real HTTP provider calls codemode and a real MCP tool over the wire",
+      "ok": true,
+      "durationMs": 594,
+      "assertions": {
+        "ok": true,
+        "modelRequests": 2,
+        "mcpCalls": 1,
+        "output": "loopback tool answer",
+        "outcome": "succeeded"
+      }
+    },
+    {
+      "smoke": "smoke-loopback-durable.mjs",
+      "proves": "multi-turn context plus a tool plus a hard-kill recovery on one chain",
+      "ok": true,
+      "durationMs": 4386,
+      "assertions": {
+        "ok": true,
+        "turn1": "turn-1 answer",
+        "turn2": "turn-2 answer",
+        "mcpCalls": 1,
+        "contextCarried": true,
+        "resumedAfterKill": true
+      }
+    },
+    {
+      "smoke": "smoke-multiturn.mjs",
+      "proves": "turn two receives turn one's transcript from conversation storage",
+      "ok": true,
+      "durationMs": 582,
+      "assertions": {
+        "ok": true,
+        "firstOutput": "answer-1",
+        "secondOutput": "answer-2",
+        "modelCalls": 2,
+        "contextCarried": true
+      }
+    },
+    {
+      "smoke": "smoke-contract.mjs",
+      "proves": "real callback bodies validate against the repository JSON Schema",
+      "ok": true,
+      "durationMs": 485,
+      "assertions": {
+        "ok": true,
+        "accepted": true,
+        "events": [
+          "run.started",
+          "run.completed"
+        ],
+        "resultOutcome": "succeeded",
+        "schema": "https://weaver.ecochain.dev/contracts/platform/v1/runtime-adapter.schema.json"
+      }
+    },
+    {
+      "smoke": "smoke-health.mjs",
+      "proves": "readiness reports ready then draining and rejects new work",
+      "ok": true,
+      "durationMs": 329,
+      "assertions": {
+        "ok": true,
+        "ready": "ready",
+        "draining": "draining",
+        "rejectedNewWork": 503
+      }
+    },
+    {
+      "smoke": "smoke-submit.mjs",
+      "proves": "the RunSubmit fixture is accepted and malformed bodies get 422",
+      "ok": true,
+      "durationMs": 346,
+      "assertions": {
+        "ok": true,
+        "accepted": 202,
+        "stableIdentity": true,
+        "conversationIdAccepted": 202,
+        "rejected": 4
+      }
+    },
+    {
+      "smoke": "smoke-observability.mjs",
+      "proves": "runs and conversations stay visible across a restart",
+      "ok": true,
+      "durationMs": 3435,
+      "assertions": {
+        "ok": true,
+        "visibleInFlight": true,
+        "visibleAfterRestart": true,
+        "finalStatus": "succeeded",
+        "resumed": true,
+        "conversationRuns": 1,
+        "storageBytes": 4096
+      }
+    },
+    {
+      "smoke": "smoke-isolation.mjs",
+      "proves": "the process binds loopback only and rejects conversationId path traversal",
+      "ok": true,
+      "durationMs": 447,
+      "assertions": {
+        "ok": true,
+        "loopbackOnly": true,
+        "rejectedTraversals": 4,
+        "storageInsideDataDir": true
+      }
+    },
+    {
+      "smoke": "smoke-real-multiturn.mjs",
+      "proves": "two turns on one conversationId recall a fact the client never re-sent",
+      "ok": true,
+      "durationMs": 3296,
+      "assertions": {
+        "ok": true,
+        "model": "deepseek-flash",
+        "usage": {
+          "inputTokens": 166,
+          "outputTokens": 6,
+          "cacheReadTokens": 512,
+          "cacheWriteTokens": 0,
+          "totalTokens": 684,
+          "costUsd": 0.000060072,
+          "modelId": "deepseek-flash"
+        },
+        "conversationId": "649000d9-980e-4c4a-8b88-576e0ca37f0c",
+        "turn1": "stored",
+        "turn2": "ORCHID-7759",
+        "recalledAcrossTurns": true,
+        "historyResentByClient": false
+      }
+    },
+    {
+      "smoke": "smoke-real.mjs",
+      "proves": "DeepSeek plus a real GitLab MCP server reach the real GitLab backend",
+      "ok": true,
+      "durationMs": 6310,
+      "assertions": {
+        "ok": true,
+        "model": "deepseek-flash",
+        "provider": "api.deepseek.com",
+        "mcpServer": "gitlab (real)",
+        "mcpTools": "listed",
+        "toolCalls": 1,
+        "events": [
+          "run.started",
+          "run.completed"
+        ],
+        "outcome": "succeeded",
+        "output": "The search for \"weaver\" returned 1 project: `example/weaver`, a private internal agent execution platform."
+      }
+    },
+    {
+      "smoke": "smoke-real-chain.mjs",
+      "proves": "a real model plans and runs a two-tool chain against the real GitLab",
+      "ok": true,
+      "durationMs": 7108,
+      "assertions": {
+        "ok": true,
+        "model": "deepseek-flash",
+        "distinctTools": [
+          "search_repositories",
+          "get_file_contents"
+        ],
+        "toolCalls": 2,
+        "usage": {
+          "inputTokens": 2008,
+          "outputTokens": 52,
+          "cacheReadTokens": 1792,
+          "cacheWriteTokens": 0,
+          "totalTokens": 3852,
+          "costUsd": 0.000675552,
+          "modelId": "deepseek-flash"
+        },
+        "outcome": "succeeded",
+        "output": "The project **example/weaver** (an internal Agent execution platform built on Pi Runtime) was the first and only result for \"weaver\", and its README.md was fully readable, returning 5,772 characters of Markdown content."
+      }
+    },
+    {
+      "smoke": "smoke-real-grafana.mjs",
+      "proves": "DeepSeek lists real Grafana datasources through the in-repo read-only adapter",
+      "ok": true,
+      "durationMs": 6605,
+      "assertions": {
+        "ok": true,
+        "model": "deepseek-flash",
+        "mcpServer": "in-repo read-only Grafana adapter (NOT the official mcp-grafana)",
+        "backend": "https://grafana-sg.example.com",
+        "usage": {
+          "inputTokens": 262,
+          "outputTokens": 41,
+          "cacheReadTokens": 1024,
+          "cacheWriteTokens": 0,
+          "totalTokens": 1327,
+          "costUsd": 0.000133944,
+          "modelId": "deepseek-flash"
+        },
+        "outcome": "succeeded",
+        "output": "The tool returned its data as an error payload (likely a non-2xx status parsed as a failure), but the content is clear:\n\n**Cloudwatch, Prometheus, tempo, 新加坡节点**"
+      }
+    }
+  ]
+}

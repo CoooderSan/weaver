@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: 安全漏洞
+    url: https://github.com/CoooderSan/weaver/security/advisories/new
+    about: 未修复的漏洞请走私密报告，不要开公开 issue
+  - name: 使用与部署问题
+    url: https://github.com/CoooderSan/weaver/blob/main/README.md
+    about: 先看 README 的本地开发与 Pi development harness 章节

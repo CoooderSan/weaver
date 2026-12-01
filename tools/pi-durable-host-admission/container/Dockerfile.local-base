@@ -1,0 +1,16 @@
+# Isolation probe image for networks that cannot pull node:* from a registry.
+#
+# It reuses a locally available image that already ships Node (any Debian-based
+# Node application image works) and installs the host's production dependencies
+# with --ignore-scripts. The hardened run is identical to container/Dockerfile.
+ARG BASE_IMAGE
+FROM ${BASE_IMAGE}
+RUN id -u weaver >/dev/null 2>&1 || useradd -r -u 10001 -m -s /usr/sbin/nologin weaver
+WORKDIR /app
+COPY package.json package-lock.json ./
+RUN npm ci --omit=dev --ignore-scripts --no-audit --no-fund
+COPY src ./src
+COPY container/probe.mjs ./probe.mjs
+RUN mkdir -p /data && chown -R 10001:10001 /app /data
+USER 10001:10001
+CMD ["node", "src/host.mjs"]

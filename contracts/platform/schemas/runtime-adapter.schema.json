@@ -1,0 +1,1178 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://weaver.ecochain.dev/contracts/platform/v1/runtime-adapter.schema.json",
+  "title": "Weaver Runtime Adapter protocol v1",
+  "$defs": {
+    "RevisionPolicy": {
+      "type": "object",
+      "required": [
+        "policyId",
+        "policyVersion",
+        "timeoutMs",
+        "maxOutputTokens"
+      ],
+      "properties": {
+        "policyId": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._:@/-]{0,127}$"
+        },
+        "policyVersion": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "timeoutMs": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "maxOutputTokens": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        }
+      },
+      "additionalProperties": false
+    },
+    "RevisionAdmissionManifest": {
+      "type": "object",
+      "required": [
+        "schemaVersion",
+        "kind",
+        "runtimeReleaseDigest",
+        "compositionId"
+      ],
+      "properties": {
+        "schemaVersion": {
+          "const": 1
+        },
+        "kind": {
+          "const": "agent-data"
+        },
+        "runtimeReleaseDigest": {
+          "type": "string",
+          "pattern": "^sha256:[a-f0-9]{64}$"
+        },
+        "compositionId": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._:@/-]{0,127}$"
+        }
+      },
+      "additionalProperties": false
+    },
+    "RevisionAdmissionArtifact": {
+      "type": "object",
+      "required": [
+        "uri",
+        "digest",
+        "manifest"
+      ],
+      "properties": {
+        "uri": {
+          "type": "string",
+          "pattern": "^weaver-agent-data:sha256:[a-f0-9]{64}$"
+        },
+        "digest": {
+          "type": "string",
+          "pattern": "^sha256:[a-f0-9]{64}$"
+        },
+        "manifest": {
+          "$ref": "#/$defs/RevisionAdmissionManifest"
+        }
+      },
+      "additionalProperties": false
+    },
+    "RevisionAdmissionBundle": {
+      "type": "object",
+      "required": [
+        "schemaVersion",
+        "runtimeId",
+        "deploymentRevisionId",
+        "agentVersionId",
+        "artifact",
+        "runtimeReleaseDigest",
+        "compositionId",
+        "policy",
+        "requestDigest",
+        "artifactDocumentCanonical",
+        "expectedHostStateLineageId"
+      ],
+      "properties": {
+        "schemaVersion": {
+          "const": 1
+        },
+        "runtimeId": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+        },
+        "deploymentRevisionId": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+        },
+        "agentVersionId": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+        },
+        "artifact": {
+          "$ref": "#/$defs/RevisionAdmissionArtifact"
+        },
+        "runtimeReleaseDigest": {
+          "type": "string",
+          "pattern": "^sha256:[a-f0-9]{64}$"
+        },
+        "compositionId": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._:@/-]{0,127}$"
+        },
+        "policy": {
+          "$ref": "#/$defs/RevisionPolicy"
+        },
+        "requestDigest": {
+          "type": "string",
+          "pattern": "^sha256:[a-f0-9]{64}$"
+        },
+        "artifactDocumentCanonical": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4194304
+        },
+        "expectedHostStateLineageId": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+        }
+      },
+      "additionalProperties": false,
+      "description": "Exact canonical UTF-8 JSON, bounded to 4194304 bytes. requestDigest hashes canonical bundle without requestDigest. Agent document schemaVersion 1 uses the approved restricted Agent-data schema subset; no code, external schema references or runtime configuration."
+    },
+    "RevisionAdmissionReceipt": {
+      "type": "object",
+      "required": [
+        "schemaVersion",
+        "runtimeId",
+        "deploymentRevisionId",
+        "agentVersionId",
+        "artifact",
+        "runtimeReleaseDigest",
+        "compositionId",
+        "policy",
+        "requestDigest",
+        "hostStateLineageId",
+        "admittedAt"
+      ],
+      "properties": {
+        "schemaVersion": {
+          "const": 1
+        },
+        "runtimeId": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+        },
+        "deploymentRevisionId": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+        },
+        "agentVersionId": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+        },
+        "artifact": {
+          "$ref": "#/$defs/RevisionAdmissionArtifact"
+        },
+        "runtimeReleaseDigest": {
+          "type": "string",
+          "pattern": "^sha256:[a-f0-9]{64}$"
+        },
+        "compositionId": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._:@/-]{0,127}$"
+        },
+        "policy": {
+          "$ref": "#/$defs/RevisionPolicy"
+        },
+        "requestDigest": {
+          "type": "string",
+          "pattern": "^sha256:[a-f0-9]{64}$"
+        },
+        "hostStateLineageId": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+        },
+        "admittedAt": {
+          "type": "string",
+          "format": "date-time",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}Z$"
+        }
+      },
+      "additionalProperties": false
+    },
+    "RuntimeAgentComposition": {
+      "type": "object",
+      "required": [
+        "runtimeReleaseDigest",
+        "compositionId",
+        "tools",
+        "requiredTools",
+        "policies"
+      ],
+      "properties": {
+        "publicationMode": {
+          "type": "string",
+          "enum": [
+            "prebuilt-only",
+            "declarative"
+          ],
+          "description": "prebuilt-only denotes a fixed installed Preset; declarative consumes submitted definitions. Omission retains legacy declarative behavior and MUST NOT inject a default into canonical catalog identity."
+        },
+        "runtimeReleaseDigest": {
+          "type": "string",
+          "pattern": "^sha256:[a-f0-9]{64}$"
+        },
+        "compositionId": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._:@/-]{0,127}$"
+        },
+        "tools": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._:@/-]{0,127}$"
+          },
+          "minItems": 0,
+          "maxItems": 128,
+          "uniqueItems": true
+        },
+        "requiredTools": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._:@/-]{0,127}$"
+          },
+          "minItems": 0,
+          "maxItems": 128,
+          "uniqueItems": true
+        },
+        "policies": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/RevisionPolicy"
+          },
+          "minItems": 1,
+          "maxItems": 128,
+          "uniqueItems": true
+        }
+      },
+      "additionalProperties": false
+    },
+    "RuntimePrebuiltAgent": {
+      "type": "object",
+      "required": [
+        "artifactId",
+        "artifact",
+        "artifactDocumentCanonical"
+      ],
+      "properties": {
+        "artifactId": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._:@/-]{0,127}$"
+        },
+        "artifact": {
+          "$ref": "#/$defs/RevisionAdmissionArtifact"
+        },
+        "artifactDocumentCanonical": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4194304
+        }
+      },
+      "additionalProperties": false
+    },
+    "RuntimeAgentCatalog": {
+      "type": "object",
+      "required": [
+        "schemaVersion",
+        "runtimeId",
+        "hostStateLineageId",
+        "compositions",
+        "prebuiltAgents",
+        "catalogDigest"
+      ],
+      "properties": {
+        "schemaVersion": {
+          "const": 1
+        },
+        "runtimeId": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+        },
+        "hostStateLineageId": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+        },
+        "compositions": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/RuntimeAgentComposition"
+          },
+          "minItems": 1,
+          "maxItems": 128,
+          "uniqueItems": true
+        },
+        "prebuiltAgents": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/RuntimePrebuiltAgent"
+          },
+          "minItems": 0,
+          "maxItems": 128,
+          "uniqueItems": true
+        },
+        "catalogDigest": {
+          "type": "string",
+          "pattern": "^sha256:[a-f0-9]{64}$"
+        }
+      },
+      "additionalProperties": false,
+      "description": "Catalog digest hashes canonical catalog without catalogDigest. Arrays ordered by canonical composition tuple, lexicographic tool ID, canonical policy tuple and artifactId respectively; duplicate identities reject. Required tools are an approved subset, run_code forbidden. Prebuilt canonical documents are rehashed and verified against exact composition approval. Entire canonical catalog <=4194304 UTF-8 bytes. No endpoints, credentials or filesystem paths are projected."
+    },
+    "RevisionAdmissionErrorResponse": {
+      "type": "object",
+      "required": [
+        "code",
+        "type",
+        "title",
+        "status"
+      ],
+      "properties": {
+        "type": {
+          "const": "about:blank"
+        },
+        "title": {
+          "type": "string",
+          "enum": [
+            "Platform authentication required",
+            "Admission not found",
+            "Revision admission conflict",
+            "Invalid admission request",
+            "Admission unavailable"
+          ]
+        },
+        "status": {
+          "type": "integer",
+          "enum": [
+            401,
+            404,
+            409,
+            422,
+            503
+          ]
+        },
+        "code": {
+          "type": "string",
+          "enum": [
+            "admission-unauthorized",
+            "admission-not-found",
+            "admission-invalid-request",
+            "admission-revision-conflict",
+            "admission-unavailable"
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "RunStatus": {
+      "type": "string",
+      "enum": [
+        "queued",
+        "dispatching",
+        "running",
+        "succeeded",
+        "failed",
+        "cancelled"
+      ]
+    },
+    "SessionIdentity": {
+      "$comment": "Provider-neutral opaque execution correlation identity. This definition preserves the existing v1 string validation; adapters and persistence implementations may fail closed on values their durable storage cannot represent.",
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 255
+    },
+    "StudioMetadata": {
+      "$comment": "Legacy compatibility metadata. Studio availability is optional UI integration, not a Runtime execution contract. Pi-neutral runtimes may return disabled metadata; do not make session deep links a launch prerequisite.",
+      "oneOf": [
+        {
+          "type": "object",
+          "required": [
+            "enabled",
+            "sessionDeepLink"
+          ],
+          "properties": {
+            "enabled": {
+              "const": false
+            },
+            "baseUrl": {
+              "type": "string",
+              "format": "uri",
+              "pattern": "^https?://[^/?#@]+(?:/[^?#]*)?$"
+            },
+            "sessionDeepLink": {
+              "const": "none"
+            },
+            "navigationVersion": {
+              "type": "string",
+              "maxLength": 100
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "enabled",
+            "baseUrl",
+            "sessionDeepLink"
+          ],
+          "properties": {
+            "enabled": {
+              "const": true
+            },
+            "baseUrl": {
+              "type": "string",
+              "format": "uri",
+              "pattern": "^https?://[^/?#@]+(?:/[^?#]*)?$"
+            },
+            "sessionDeepLink": {
+              "const": "none"
+            },
+            "navigationVersion": {
+              "type": "string",
+              "maxLength": 100
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "enabled",
+            "baseUrl",
+            "sessionDeepLink",
+            "navigationVersion"
+          ],
+          "properties": {
+            "enabled": {
+              "const": true
+            },
+            "baseUrl": {
+              "type": "string",
+              "format": "uri",
+              "pattern": "^https?://[^/?#@]+(?:/[^?#]*)?$"
+            },
+            "sessionDeepLink": {
+              "const": "weaver-v1"
+            },
+            "navigationVersion": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 100
+            }
+          },
+          "additionalProperties": false
+        }
+      ]
+    },
+    "RuntimeRegistration": {
+      "$comment": "Pi-neutral Runtime registration contract. The studio property is retained only for backwards-compatible UI discovery and is not required for execution.",
+      "type": "object",
+      "required": [
+        "name",
+        "adapterVersion",
+        "endpoint",
+        "capabilities",
+        "studio"
+      ],
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "adapterVersion": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "endpoint": {
+          "type": "string",
+          "format": "uri",
+          "pattern": "^https?://[^/?#@]+(?:/[^?#]*)?$"
+        },
+        "capabilities": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 120
+          }
+        },
+        "studio": {
+          "$ref": "#/$defs/StudioMetadata"
+        }
+      },
+      "additionalProperties": false
+    },
+    "Runtime": {
+      "$comment": "Pi-neutral Runtime identity, health and routing contract. deploymentAdmission values mentioning installed presets are legacy admission evidence, not a requirement that Pi implement presets.",
+      "type": "object",
+      "required": [
+        "name",
+        "adapterVersion",
+        "endpoint",
+        "capabilities",
+        "studio",
+        "id",
+        "health",
+        "createdAt",
+        "deploymentAdmission"
+      ],
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "adapterVersion": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "endpoint": {
+          "type": "string",
+          "format": "uri",
+          "pattern": "^https?://[^/?#@]+(?:/[^?#]*)?$"
+        },
+        "capabilities": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 120
+          }
+        },
+        "studio": {
+          "$ref": "#/$defs/StudioMetadata"
+        },
+        "id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "health": {
+          "type": "string",
+          "enum": [
+            "unknown",
+            "healthy",
+            "degraded",
+            "offline"
+          ]
+        },
+        "lastHeartbeatAt": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "date-time"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "deploymentAdmission": {
+          "type": "string",
+          "enum": [
+            "version-dependent",
+            "trusted-installed-preset"
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "RuntimeCollection": {
+      "type": "object",
+      "required": [
+        "items"
+      ],
+      "properties": {
+        "items": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Runtime"
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "RuntimeHeartbeat": {
+      "type": "object",
+      "required": [
+        "observedAt",
+        "health",
+        "adapterVersion",
+        "capabilities",
+        "runtimeInstanceId",
+        "incarnationId",
+        "configDigest"
+      ],
+      "properties": {
+        "observedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "health": {
+          "type": "string",
+          "enum": [
+            "healthy",
+            "degraded",
+            "offline"
+          ]
+        },
+        "adapterVersion": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "capabilities": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 120
+          }
+        },
+        "runtimeInstanceId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160,
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]*$",
+          "description": "Exact registered logical Runtime instance identity."
+        },
+        "incarnationId": {
+          "type": "string",
+          "format": "uuid",
+          "description": "Fresh UUID generated for this owned Gateway process start."
+        },
+        "configDigest": {
+          "type": "string",
+          "pattern": "^sha256:[a-f0-9]{64}$",
+          "description": "SHA-256 of the validated normalized Runtime configuration encoded as canonical JSON: object keys recursively sorted by UTF-16 order, arrays preserved, UTF-8 bytes."
+        }
+      },
+      "additionalProperties": false
+    },
+    "RuntimeRemoteMcpAuth": {
+      "description": "Dispatch-time remote MCP auth. secretRef and non-secret headers MAY coexist; mode=none is explicit no-auth. Secrets are resolved at Pi session-start and never echoed in Platform projections.",
+      "type": "object",
+      "properties": {
+        "mode": {
+          "type": "string",
+          "enum": [
+            "none"
+          ]
+        },
+        "secretRef": {
+          "type": "string",
+          "pattern": "^[a-z0-9][a-z0-9._/-]{0,127}$",
+          "maxLength": 128
+        },
+        "headers": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 1024
+          },
+          "propertyNames": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9-]{1,64}$",
+            "maxLength": 64
+          },
+          "maxProperties": 32
+        }
+      },
+      "additionalProperties": false
+    },
+    "RuntimeRemoteMcpServer": {
+      "description": "Sibling mcpServers entry on RunSubmit (weaver-000062). Never stuffed into exact-4 RevisionPolicy. Omit or [] means no remote mount.",
+      "type": "object",
+      "required": [
+        "id",
+        "transport",
+        "url",
+        "auth",
+        "toolAllowlist"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._:@/-]{0,127}$",
+          "maxLength": 128
+        },
+        "transport": {
+          "type": "string",
+          "const": "streamable-http"
+        },
+        "url": {
+          "type": "string",
+          "format": "uri",
+          "maxLength": 2048,
+          "pattern": "^https?://"
+        },
+        "auth": {
+          "$ref": "#/$defs/RuntimeRemoteMcpAuth"
+        },
+        "toolAllowlist": {
+          "type": "array",
+          "maxItems": 128,
+          "items": {
+            "type": "string",
+            "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._:@/-]{0,127}$",
+            "maxLength": 128
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "RunSubmit": {
+      "type": "object",
+      "required": [
+        "runId",
+        "deploymentRevisionId",
+        "agentVersionId",
+        "artifact",
+        "input",
+        "callbackBaseUrl"
+      ],
+      "properties": {
+        "runId": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "deploymentRevisionId": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "agentVersionId": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "runtimeId": {
+          "description": "Optional Platform Runtime identity for terminal callbacks. When present, Runtime must send X-Weaver-Runtime-Id matching this value so deliverTerminal is accepted for the owning Run.",
+          "type": "string",
+          "format": "uuid"
+        },
+        "artifact": {
+          "type": "object",
+          "required": [
+            "uri",
+            "digest",
+            "manifest"
+          ],
+          "properties": {
+            "uri": {
+              "type": "string",
+              "format": "uri"
+            },
+            "digest": {
+              "type": "string",
+              "pattern": "^sha256:[a-f0-9]{64}$"
+            },
+            "manifest": {
+              "type": "object"
+            }
+          },
+          "additionalProperties": false
+        },
+        "input": {},
+        "connectionRefs": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "callbackBaseUrl": {
+          "type": "string",
+          "format": "uri"
+        },
+        "mcpServers": {
+          "description": "Optional Deployment sibling remote MCP mounts carried on dispatch. Capability being added; omit or [] skips remote mount.",
+          "type": "array",
+          "maxItems": 32,
+          "items": {
+            "$ref": "#/$defs/RuntimeRemoteMcpServer"
+          }
+        },
+        "conversationId": {
+          "$comment": "Optional platform conversation identity. When present the runtime must key durable conversation storage by it so a later turn sees the earlier transcript.",
+          "type": "string",
+          "format": "uuid"
+        },
+        "agent": {
+          "description": "Agent the Run must execute. When present the runtime applies the admitted document's prompt as its instructions and refuses a document that does not hash to artifact.digest.",
+          "type": "object",
+          "required": [
+            "documentCanonical"
+          ],
+          "properties": {
+            "documentCanonical": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4194304
+            }
+          },
+          "additionalProperties": false
+        }
+      },
+      "additionalProperties": false
+    },
+    "RunAccepted": {
+      "$comment": "The sessionId field is a legacy adapter correlation identity. It may map to a Pi workerExecutionId; it is not a Session persistence requirement.",
+      "type": "object",
+      "required": [
+        "runId",
+        "sessionId",
+        "acceptedAt"
+      ],
+      "properties": {
+        "runId": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "sessionId": {
+          "$ref": "#/$defs/SessionIdentity"
+        },
+        "acceptedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "executionId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 255,
+          "description": "The runtime's own execution identity for this run; the platform records it so a recovery check can be correlated."
+        },
+        "replicaId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 255,
+          "description": "Which replica accepted the run. Informational: it makes an acceptance traceable when several replicas share a journal."
+        }
+      },
+      "additionalProperties": false
+    },
+    "RunCancel": {
+      "type": "object",
+      "required": [
+        "requestedAt",
+        "reason"
+      ],
+      "properties": {
+        "requestedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "reason": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 500
+        }
+      },
+      "additionalProperties": false
+    },
+    "RunStatusReport": {
+      "$comment": "Status is a product-level Run contract. sessionId is retained for callback correlation only and must not imply Session storage or replay.",
+      "type": "object",
+      "required": [
+        "runId",
+        "sessionId",
+        "status",
+        "observedAt"
+      ],
+      "properties": {
+        "runId": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "sessionId": {
+          "$ref": "#/$defs/SessionIdentity"
+        },
+        "status": {
+          "$ref": "#/$defs/RunStatus"
+        },
+        "observedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "message": {
+          "type": "string",
+          "maxLength": 2000
+        }
+      },
+      "additionalProperties": false
+    },
+    "RunEvent": {
+      "$comment": "Events are normalized Weaver Run evidence. sessionId is a compatibility correlation key; event payloads must remain Runtime-neutral.",
+      "type": "object",
+      "required": [
+        "runId",
+        "sessionId",
+        "cursor",
+        "type",
+        "occurredAt",
+        "payload"
+      ],
+      "properties": {
+        "runId": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "sessionId": {
+          "$ref": "#/$defs/SessionIdentity"
+        },
+        "cursor": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "type": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "occurredAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "payload": {
+          "type": "object"
+        }
+      },
+      "additionalProperties": false
+    },
+    "RunEventBatch": {
+      "type": "object",
+      "description": "JSON GET /api/v1/runs/{runId}/events batch. The same RunEvent objects are also pushed as SSE data when Accept is text/event-stream; SSE id is the integer cursor.",
+      "required": [
+        "events"
+      ],
+      "properties": {
+        "events": {
+          "type": "array",
+          "maxItems": 1000,
+          "items": {
+            "$ref": "#/$defs/RunEvent"
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "RuntimeRecoveryCandidates": {
+      "type": "object",
+      "required": [
+        "schemaVersion",
+        "runIds"
+      ],
+      "properties": {
+        "schemaVersion": {
+          "const": "weaver.runtime-recovery-candidates.v1"
+        },
+        "runIds": {
+          "type": "array",
+          "maxItems": 1024,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "format": "uuid"
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "RuntimeRecoveryObservation": {
+      "type": "object",
+      "required": [
+        "schemaVersion",
+        "runId",
+        "executionId",
+        "executionAccepted",
+        "terminalSignal",
+        "observedAt",
+        "evidenceDigest",
+        "observedCursor",
+        "stateVersion"
+      ],
+      "properties": {
+        "schemaVersion": {
+          "const": "weaver.runtime-recovery.v1"
+        },
+        "runId": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "executionId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 255,
+          "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F]+$"
+        },
+        "executionAccepted": {
+          "type": "boolean"
+        },
+        "terminalSignal": {
+          "type": "string",
+          "enum": [
+            "NONE",
+            "COMPLETED",
+            "ABORTED",
+            "FAILED",
+            "AMBIGUOUS"
+          ]
+        },
+        "observedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "evidenceDigest": {
+          "type": "string",
+          "pattern": "^sha256:[a-f0-9]{64}$"
+        },
+        "uncertaintyReason": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-z][a-z0-9-]*$"
+        },
+        "observedCursor": {
+          "type": "integer",
+          "minimum": -1,
+          "maximum": 9007199254740991
+        },
+        "stateVersion": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        }
+      },
+      "additionalProperties": false
+    },
+    "RunResult": {
+      "$comment": "Result and artifacts are product contracts. sessionId is a compatibility correlation key; Pi implementations may derive it from worker execution identity without implementing Session persistence.",
+      "type": "object",
+      "required": [
+        "runId",
+        "sessionId",
+        "outcome",
+        "completedAt",
+        "artifacts"
+      ],
+      "properties": {
+        "runId": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "sessionId": {
+          "$ref": "#/$defs/SessionIdentity"
+        },
+        "outcome": {
+          "type": "string",
+          "enum": [
+            "succeeded",
+            "failed",
+            "cancelled"
+          ]
+        },
+        "completedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "summary": {
+          "type": "string",
+          "maxLength": 10000
+        },
+        "output": {},
+        "artifacts": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "name",
+              "uri"
+            ],
+            "properties": {
+              "name": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 255
+              },
+              "uri": {
+                "type": "string",
+                "format": "uri"
+              },
+              "mediaType": {
+                "type": "string",
+                "maxLength": 255
+              },
+              "digest": {
+                "type": "string",
+                "pattern": "^sha256:[a-f0-9]{64}$"
+              }
+            },
+            "additionalProperties": false
+          }
+        },
+        "usage": {
+          "$comment": "Optional model usage for one Run. Runtimes that do not meter may omit it; consumers must treat a missing value as unknown, not zero.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "inputTokens",
+            "outputTokens"
+          ],
+          "properties": {
+            "inputTokens": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "outputTokens": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "cacheReadTokens": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "cacheWriteTokens": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "totalTokens": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "costUsd": {
+              "type": "number",
+              "minimum": 0
+            },
+            "modelId": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 160
+            }
+          }
+        }
+      },
+      "additionalProperties": false
+    }
+  }
+}

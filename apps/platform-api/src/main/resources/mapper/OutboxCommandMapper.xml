@@ -1,0 +1,49 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="io.ecochain.weaver.platform.infrastructure.persistence.mapper.OutboxCommandMapper">
+  <resultMap id="outboxResultMap" type="io.ecochain.weaver.platform.infrastructure.persistence.dataobject.OutboxDataObject">
+    <id column="id" property="id" typeHandler="io.ecochain.weaver.platform.infrastructure.persistence.typehandler.UuidTypeHandler"/>
+    <result column="aggregate_id" property="aggregateId" typeHandler="io.ecochain.weaver.platform.infrastructure.persistence.typehandler.UuidTypeHandler"/>
+    <result column="event_type" property="eventType"/>
+    <result column="payload" property="payload"/>
+    <result column="fencing_token" property="fencingToken"/>
+    <result column="attempt_count" property="attemptCount"/>
+  </resultMap>
+
+  <select id="claimPending" resultMap="outboxResultMap">
+    WITH candidates AS (
+      SELECT id
+      FROM outbox_event
+      WHERE status IN ('PENDING', 'CLAIMED')
+        AND available_at &lt;= #{now}
+        AND (lease_expires_at IS NULL OR lease_expires_at &lt;= #{now})
+      ORDER BY created_at, id
+      FOR UPDATE SKIP LOCKED
+      LIMIT #{limit}
+    )
+    UPDATE outbox_event AS claimed
+    SET status = 'CLAIMED',
+        lease_owner = #{leaseOwner},
+        fencing_token = claimed.fencing_token + 1,
+        lease_expires_at = #{leaseExpiresAt},
+        attempt_count = claimed.attempt_count + 1
+    FROM candidates
+    WHERE claimed.id = candidates.id
+    RETURNING claimed.id, claimed.aggregate_id, claimed.event_type,
+      claimed.payload::text AS payload, claimed.fencing_token, claimed.attempt_count
+  </select>
+
+  <update id="publish">
+    UPDATE outbox_event
+    SET status = 'PUBLISHED', published_at = #{now}, lease_owner = NULL, lease_expires_at = NULL
+    WHERE id = #{eventId} AND status = 'CLAIMED' AND lease_owner = #{leaseOwner}
+      AND fencing_token = #{fencingToken}
+  </update>
+
+  <update id="retry">
+    UPDATE outbox_event
+    SET status = 'PENDING', available_at = #{availableAt}, lease_owner = NULL, lease_expires_at = NULL
+    WHERE id = #{eventId} AND status = 'CLAIMED' AND lease_owner = #{leaseOwner}
+      AND fencing_token = #{fencingToken}
+  </update>
+</mapper>

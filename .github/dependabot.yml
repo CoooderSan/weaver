@@ -1,0 +1,44 @@
+version: 2
+updates:
+  - package-ecosystem: npm
+    directory: /
+    schedule:
+      interval: monthly
+    open-pull-requests-limit: 3
+    versioning-strategy: increase
+    groups:
+      dev-dependencies:
+        dependency-type: development
+        update-types: [minor, patch]
+      types:
+        patterns: ['@types/*']
+    ignore:
+      # Node 版本下限由 .node-version 与 engines 共同约束，单独升 SDK 没意义。
+      - dependency-name: '@types/node'
+        update-types: [version-update:semver-major]
+
+  - package-ecosystem: maven
+    directory: /apps/platform-api
+    schedule:
+      interval: monthly
+    open-pull-requests-limit: 3
+    groups:
+      spring:
+        patterns: ['org.springframework*']
+      test:
+        patterns: ['org.testcontainers*', 'org.junit*', 'org.assertj*', 'org.mockito*']
+
+  - package-ecosystem: gomod
+    directory: /runtime-operator/operator
+    schedule:
+      interval: monthly
+    open-pull-requests-limit: 3
+    groups:
+      k8s:
+        patterns: ['k8s.io/*', 'sigs.k8s.io/*']
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: monthly
+    open-pull-requests-limit: 3

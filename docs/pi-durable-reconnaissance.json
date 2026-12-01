@@ -1,0 +1,134 @@
+{
+  "schemaVersion": 1,
+  "status": "reconnaissance-and-e2e-verified",
+  "decision": "design-only",
+  "observedOnly": true,
+  "package": "@earendil-works/pi-durable",
+  "candidateVersion": "1.3.0",
+  "repository": "https://github.com/earendil-works/pi",
+  "capturedAt": "2026-10-20T03:00:00.000Z",
+  "sourceUrls": [
+    "https://registry.npmjs.org/@earendil-works/pi-durable/1.3.0",
+    "https://registry.npmjs.org/@earendil-works/pi-ai/1.3.0",
+    "https://registry.npmjs.org/@earendil-works/chord/1.3.0",
+    "https://registry.npmjs.org/@earendil-works/pi-codemode/1.3.0"
+  ],
+  "evidence": [
+    {
+      "name": "registry-metadata",
+      "path": "docs/pi-durable-reconnaissance/registry-summary.json",
+      "sha512": "sha512-Gibvs37nD9Yu7rEqV4I5nt4i45VF/kdfK4M5wkXxbIKtUACI8nGl+2X9VWEeTJEFlQxSoGb7x76b7SDvSRgmiw==",
+      "sourceUrl": "https://registry.npmjs.org/@earendil-works/pi-durable/1.3.0"
+    },
+    {
+      "name": "dependency-closure",
+      "path": "docs/pi-durable-reconnaissance/dependency-closure.json",
+      "sha512": "sha512-mhIv2KU/HbUJsWGKsIuYED5CLc8MQ/xSWVd4ClAWenOVQJnt5cJVY0eAGF42En0cck1cVPKy/7EzJKNCZWaOBQ==",
+      "sourceUrl": "package-lock.json of the isolated spike install"
+    },
+    {
+      "name": "package-surface-observation",
+      "path": "docs/pi-durable-reconnaissance/package-surface-summary.json",
+      "sha512": "sha512-acx0jZ5+VLL8QxPNRRbW2v9c1bWam8kTQvmvD8Cv/8q9MJ8Czs1bYCedC9I/shRxEZNFpdSCzzOKYxHDAO7srg==",
+      "sourceUrl": "isolated spike node_modules scan"
+    },
+    {
+      "name": "cyclonedx-sbom",
+      "path": "docs/pi-durable-reconnaissance/sbom.cdx.json",
+      "sha512": "sha512-2pSFxv/oGNSJ5FS0BpC20qZvIF+TYnRvvfWEeJy1ZAZ2Q5HdLACiIZYFhiEhPLj3uWcNbqJsJwPFIyerXEfaHA==",
+      "sourceUrl": "npm sbom --sbom-format cyclonedx --omit=dev (isolated install)"
+    },
+    {
+      "name": "source-commit-observation",
+      "path": "docs/pi-durable-reconnaissance/source-commit-summary.json",
+      "sha512": "sha512-FZyhigutuKXX80Bvx2Ov4Vui82Vo0BAXUo1trXLVW3mE0rs9bc185EpNJaDXZqxZv4YdKD/8DXKNoorAGvANEw==",
+      "sourceUrl": "https://api.github.com/repos/earendil-works/pi/git/ref/tags/v1.3.0"
+    },
+    {
+      "name": "license-inventory",
+      "path": "docs/pi-durable-reconnaissance/license-inventory.json",
+      "sha512": "sha512-UyPkWyQRqC+Lz9TC6aWciQz6p8dzRkcF3YBLXZpbQp0HXzCIKlxdXOeSZhAqJyl1EZP8+xemtqhJcyJGV3FL6g==",
+      "sourceUrl": "isolated install node_modules LICENSE scan"
+    },
+    {
+      "name": "attestation-observation",
+      "path": "docs/pi-durable-reconnaissance/attestation-summary.json",
+      "sha512": "sha512-WD4KOzbrCdLP7VHNBYvOrZoXm8dR543/Ep/rPvOvUXBZ3JwVUXa0zf3XP+GPb8s5tdJzP1SHgRh2RzlJapIM/A==",
+      "sourceUrl": "https://registry.npmjs.org/-/npm/v1/attestations/@earendil-works%2fpi-durable@1.3.0"
+    },
+    {
+      "name": "install-scripts-review",
+      "path": "docs/pi-durable-reconnaissance/install-scripts-review.json",
+      "sha512": "sha512-CD8ASpEW3LJF7p6Gn5SNEnX8IpCDLtzRVzCboHVz6srffLJvjhZ1tU63GFNmyeNAUgZDmKL7AqgSug7sdzzsfQ==",
+      "sourceUrl": "isolated node_modules package.json + scripts/postinstall"
+    },
+    {
+      "name": "attestation-verification",
+      "path": "docs/pi-durable-reconnaissance/attestation-verification.json",
+      "sha512": "sha512-uvJy9wuW3VIzyBDrpDRfsDscu8gvf3O1zELAb7pYhAtgmajWGMDrOCFgblgf8tfD1jHx9mGHq2beCCqFBEL0ug==",
+      "sourceUrl": "npm audit signatures (91 registry signatures + 27 attestations verified)"
+    },
+    {
+      "name": "reproducible-build",
+      "path": "docs/pi-durable-reconnaissance/reproducible-build.json",
+      "sha512": "sha512-rngu/FlYZqLKPM257zYG8zGm1WMIrp/snh8igRhH4z/v3bu6O4ja2qdmQ+KENXTmdRUQAHkptN0OBPQciBaQvA==",
+      "sourceUrl": "local build of tag v1.3.0 compared byte-for-byte with the published packages"
+    },
+    {
+      "name": "component-provenance",
+      "path": "docs/pi-durable-reconnaissance/component-provenance.json",
+      "sha512": "sha512-Zv495KV5esBcSiW/l+qzG7myGVyP+VONdFLToT+nxUWHlM16odP6D/fCE2wyTT36lDPNZnQDOzDE+qfE2+HPnQ==",
+      "sourceUrl": "package-lock integrity + node_modules scan"
+    },
+    {
+      "name": "license-gaps",
+      "path": "docs/pi-durable-reconnaissance/license-gaps.json",
+      "sha512": "sha512-jylDVMFBEm+arP2bCj5yQID1bdW/8ontvn9RMe9880x5E7qFHzhkaTwmG+I99O9wsRueT3PVH2tozf+isfudsA==",
+      "sourceUrl": "npm tarball scan + upstream repository LICENSE files"
+    },
+    {
+      "name": "wasm-provenance",
+      "path": "docs/pi-durable-reconnaissance/wasm-provenance.json",
+      "sha512": "sha512-ZhKvr7ZTAQnkTZcqr4lGPG5mc0s4GcEla0M8vZooTCHi1FfLhL90eBvrGLhCnJPuK1bxNV1ti6cdA9di3pkngw==",
+      "sourceUrl": "node_modules scan + npm attestation endpoint per package"
+    },
+    {
+      "name": "smoke-report",
+      "path": "docs/pi-durable-reconnaissance/smoke-report.json",
+      "sha512": "sha512-tJdnAfVBnaNKV3a11DSQ/Y9ha+oov4+qMuJ58P1KztkYMP3ZWtY0KdabpLV0DuyDGJrNWfTGdvkt3Q3yzCrDag==",
+      "sourceUrl": "tools/pi-durable-host-admission: npm run smoke:all (12 smokes)"
+    },
+    {
+      "name": "real-e2e",
+      "path": "docs/pi-durable-reconnaissance/real-e2e.json",
+      "sha512": "sha512-jsmM8S4g+G1X51fDVzuCYibrkwFFRkrzsXjPVuCqw4hOxwKaAttTR3idNwPFxyW2Xdq8pdmN9cMMIFYZ8oR3Ww==",
+      "sourceUrl": "smoke:real against api.deepseek.com and GITLAB_API_URL"
+    },
+    {
+      "name": "license-dispositions",
+      "path": "docs/pi-durable-reconnaissance/license-dispositions.json",
+      "sha512": "sha512-D72EAa/btnIRcZNIcoAxdrtL+GwYbh+l5ge2YTJokBfVG1BtuzJZVCDvHnfmhk+98vs1KwrExcoQffD+WOBjmw==",
+      "sourceUrl": "organizational decision recorded 2026-10-20"
+    },
+    {
+      "name": "isolation-receipt",
+      "path": "docs/pi-durable-reconnaissance/isolation-receipt.json",
+      "sha512": "sha512-o6ox2bF56JQWZw52O1vH01EJcP6qZ0ToqTnt+W7+9KixO1lUfwFjsz1PZaKJkfOLI1sLcq+moAy6pgN5O36AZQ==",
+      "sourceUrl": "docker run of the hardened host image on this machine"
+    },
+    {
+      "name": "grafana-e2e",
+      "path": "docs/pi-durable-reconnaissance/grafana-e2e.json",
+      "sha512": "sha512-/scJtLFhCFx8hDYuH2G82znvblfkvy2YiVmDtFySBlguarK/1GY2j04h3N1iXGlyhOqBxeI9i6VUGcxF8f36Yw==",
+      "sourceUrl": "smoke:real-grafana against grafana.example.com"
+    }
+  ],
+  "blockers": [
+    "A 91-component CycloneDX 1.5 SBOM is attached; it is generated from the installed tree, so optional platform-specific nodes that were never installed are uncovered.",
+    "Both declared install scripts were reviewed and the --ignore-scripts install produces an identical 91-package tree, but the organizational decision to run or skip them is still outstanding.",
+    "pi-durable is declared Experimental upstream ('API changes without notice between releases'); upgrade policy and pin discipline need an explicit risk disposition.",
+    "No named organizational reviewer has approved admission; review policy authorizes no keys.",
+    "WASM binaries come from packages whose dist is reproducible, but the binaries themselves are not rebuilt; photon is accepted with an owner and must stay off the execution path.",
+    "Attestation and license dispositions are recorded; the release gate still needs a named reviewer signature (docs/pi-review-policy.json authorises none)."
+  ]
+}

@@ -1,0 +1,31 @@
+{
+  "name": "@ecochain/weaver-runtime-adapter-contracts",
+  "version": "0.1.0",
+  "license": "Apache-2.0",
+  "private": false,
+  "type": "module",
+  "main": "lib/index.js",
+  "types": "lib/index.d.ts",
+  "files": ["lib"],
+  "exports": {
+    ".": {
+      "types": "./lib/index.d.ts",
+      "default": "./lib/index.js"
+    }
+  },
+  "scripts": {
+    "build": "pnpm generate && tsc -p tsconfig.build.json",
+    "clean": "rm -rf lib",
+    "generate": "node scripts/generate-contracts.mjs",
+    "test": "pnpm generate && vitest run tests",
+    "typecheck": "pnpm generate && tsc -p tsconfig.build.json --noEmit"
+  },
+  "dependencies": {
+    "zod": "4.4.3"
+  },
+  "devDependencies": {
+    "ajv": "8.20.0",
+    "ajv-formats": "3.0.1",
+    "yaml": "2.9.1"
+  }
+}

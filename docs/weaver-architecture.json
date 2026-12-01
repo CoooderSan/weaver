@@ -1,0 +1,28 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "Weaver — control plane with a swappable execution base and model",
+    "locale": "en",
+    "quality_profile": "showcase"
+  },
+  "components": [
+    { "id": "caller", "type": "external", "label": "External caller / Web console", "sublabel": "REST /api/v1", "pos": [400, 40], "size": [280, 58] },
+    { "id": "api", "type": "backend", "label": "Weaver Java API", "sublabel": "Agent · Version · Deployment · Run · Conversation · audit", "pos": [380, 150], "size": [320, 64], "tag": "control plane" },
+    { "id": "adapter", "type": "backend", "label": "Provider-neutral adapter", "sublabel": "RuntimeExecutionPort · Authority · HostGateway · AdmissionRouter", "pos": [380, 264], "size": [320, 64], "tag": "swappable seam" },
+    { "id": "base", "type": "backend", "label": "Execution base", "sublabel": "pinned pi-durable host", "pos": [380, 378], "size": [320, 64], "tag": "swappable" },
+    { "id": "model", "type": "external", "label": "Model", "sublabel": "DeepSeek (today) · any OpenAI-compatible", "pos": [380, 492], "size": [320, 64], "tag": "swappable" },
+    { "id": "record", "type": "database", "label": "Durable record", "sublabel": "RunEvent · Evidence · Artifact · recovery", "pos": [780, 264], "size": [250, 64], "tag": "audit" }
+  ],
+  "boundaries": [
+    { "kind": "region", "label": "Weaver (fixed contract)", "wraps": ["api", "adapter"], "pad": 18 },
+    { "kind": "region", "label": "Swappable", "wraps": ["base", "model"], "pad": 18 }
+  ],
+  "connections": [
+    { "from": "caller", "to": "api", "label": "REST /api/v1", "variant": "emphasis", "labelAt": [540, 112] },
+    { "from": "api", "to": "adapter", "label": "dispatch", "labelAt": [540, 228] },
+    { "from": "adapter", "to": "base", "label": "launch · cancel · recover", "labelAt": [540, 342] },
+    { "from": "base", "to": "model", "label": "pi-durable Harness", "labelAt": [540, 456] },
+    { "from": "api", "to": "record", "label": "RunEvent · Evidence · Artifact" }
+  ]
+}

@@ -1,0 +1,38 @@
+{
+  "capturedAt": "2026-10-20T04:25:00.000Z",
+  "criteria": {
+    "A1": "tarball integrity pinned in the lockfile and the registry signature verified",
+    "A2": "binary digest recorded",
+    "A3": "binary reproducible from source with a documented toolchain",
+    "A4": "publisher provenance attestation (SLSA) present and verified"
+  },
+  "components": [
+    {
+      "path": "quickjs-wasi/quickjs.wasm",
+      "package": "quickjs-wasi@3.6.2",
+      "sha256": "sha256:d4c9375f2b1ca4dc95f72c8aa2982a7a9951ac8011490d79c6582df732b4bbd9",
+      "bytes": 637405,
+      "shipsSource": false,
+      "A1": true,
+      "A2": true,
+      "A3": false,
+      "A4": true,
+      "verdict": "accept with residual risk",
+      "reason": "the tarball ships no C source, so the binary cannot be rebuilt locally; the package does publish SLSA provenance v1, which attests the build identity at the publisher"
+    },
+    {
+      "path": "@silvia-odwyer/photon/photon_rs_bg.wasm",
+      "package": "@silvia-odwyer/photon@0.3.3",
+      "sha256": "sha256:06e9f6b245d53b488244e04dfe30e6731c029526101c6400e6490057fcfbdd04",
+      "bytes": 1880773,
+      "shipsSource": false,
+      "A1": true,
+      "A2": true,
+      "A3": false,
+      "A4": false,
+      "verdict": "requires explicit risk acceptance",
+      "reason": "no source, no local rebuild, and no publisher attestation (the npm attestation endpoint returns 404); only the registry signature covers it"
+    }
+  ],
+  "summary": "Neither WASM binary can be rebuilt from what the tarballs ship. quickjs-wasi has a verified SLSA provenance statement; photon is covered only by the registry signature, so admitting it needs a named risk acceptance."
+}
