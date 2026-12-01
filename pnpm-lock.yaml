@@ -61,8 +61,8 @@ importers:
         specifier: workspace:*
         version: link:../../packages/runtime-adapter-contracts
       '@tanstack/react-query':
-        specifier: 5.87.4
-        version: 5.87.4(react@18.3.1)
+        specifier: 5.108.4
+        version: 5.108.4(@types/react@18.3.12)(react@18.3.1)
       react:
         specifier: 18.3.1
         version: 18.3.1
@@ -762,13 +762,17 @@ packages:
     cpu: [x64]
     os: [win32]
 
-  '@tanstack/query-core@5.87.4':
-    resolution: {integrity: sha512-uNsg6zMxraEPDVO2Bn+F3/ctHi+Zsk+MMpcN8h6P7ozqD088F6mFY5TfGM7zuyIrL7HKpDyu6QHfLWiDxh3cuw==}
+  '@tanstack/query-core@5.108.4':
+    resolution: {integrity: sha512-2Ks5dlLWz4eXJrthOyG0qW3SLt3xx0RrQmAmN0rnmogiaaOYuWiAe6HAm9KE2b2v8nig+vraNz8fsfZ6fF6zFg==}
 
-  '@tanstack/react-query@5.87.4':
-    resolution: {integrity: sha512-T5GT/1ZaNsUXf5I3RhcYuT17I4CPlbZgyLxc/ZGv7ciS6esytlbjb3DgUFO6c8JWYMDpdjSWInyGZUErgzqhcA==}
+  '@tanstack/react-query@5.108.4':
+    resolution: {integrity: sha512-GlTa94kfEKTVsbzXe58rFA3GZ0ZE7N1aFtbZAfOS3XxMv8YNn4C+8rsz40LorHLazdm5PsqCroWaYAR+ZkMXMQ==}
     peerDependencies:
+      '@types/react': ^18 || ^19
       react: ^18 || ^19
+    peerDependenciesMeta:
+      '@types/react':
+        optional: true
 
   '@testing-library/dom@10.4.1':
     resolution: {integrity: sha512-o4PXJQidqJl82ckFaXUeoAW+XysPLauYI43Abki5hABd853iMhitooc6znOnczgbTYmEP6U6/y1ZyKAIsvMKGg==}
@@ -2792,12 +2796,14 @@ snapshots:
   '@rollup/rollup-win32-x64-msvc@4.62.5':
     optional: true
 
-  '@tanstack/query-core@5.87.4': {}
+  '@tanstack/query-core@5.108.4': {}
 
-  '@tanstack/react-query@5.87.4(react@18.3.1)':
+  '@tanstack/react-query@5.108.4(@types/react@18.3.12)(react@18.3.1)':
     dependencies:
-      '@tanstack/query-core': 5.87.4
+      '@tanstack/query-core': 5.108.4
       react: 18.3.1
+    optionalDependencies:
+      '@types/react': 18.3.12
 
   '@testing-library/dom@10.4.1':
     dependencies:
