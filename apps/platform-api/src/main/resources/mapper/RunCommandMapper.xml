@@ -1,0 +1,116 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="io.ecochain.weaver.platform.infrastructure.persistence.mapper.RunCommandMapper">
+  <resultMap id="runResultMap" type="io.ecochain.weaver.platform.infrastructure.persistence.dataobject.RunDataObject">
+    <id column="id" property="id" typeHandler="io.ecochain.weaver.platform.infrastructure.persistence.typehandler.UuidTypeHandler"/>
+    <result column="deployment_revision_id" property="deploymentRevisionId" typeHandler="io.ecochain.weaver.platform.infrastructure.persistence.typehandler.UuidTypeHandler"/>
+    <result column="agent_version_id" property="agentVersionId" typeHandler="io.ecochain.weaver.platform.infrastructure.persistence.typehandler.UuidTypeHandler"/>
+    <result column="runtime_id" property="runtimeId" typeHandler="io.ecochain.weaver.platform.infrastructure.persistence.typehandler.UuidTypeHandler"/>
+    <result column="session_id" property="sessionId"/>
+    <result column="status" property="status"/>
+    <result column="input" property="input" typeHandler="io.ecochain.weaver.platform.infrastructure.persistence.run.RunInputTypeHandler"/>
+    <result column="result" property="result" typeHandler="io.ecochain.weaver.platform.infrastructure.persistence.typehandler.JsonNodeTypeHandler"/>
+    <result column="state_version" property="stateVersion"/>
+    <result column="lease_owner" property="leaseOwner"/>
+    <result column="fencing_token" property="fencingToken"/>
+    <result column="lease_expires_at" property="leaseExpiresAt"/>
+    <result column="created_at" property="createdAt"/>
+    <result column="updated_at" property="updatedAt"/>
+  </resultMap>
+
+  <insert id="insertIdempotently">
+    INSERT INTO platform_run(
+      id, deployment_revision_id, agent_version_id, runtime_id, session_id,
+      status, input, result, idempotency_scope, idempotency_key, request_hash,
+      state_version, created_at, updated_at
+    ) VALUES (
+      #{run.id}, #{run.deploymentRevisionId}, #{run.agentVersionId}, #{run.runtimeId}, #{run.sessionId},
+      #{run.status}, #{run.input,typeHandler=io.ecochain.weaver.platform.infrastructure.persistence.run.RunInputTypeHandler},
+      #{run.result,typeHandler=io.ecochain.weaver.platform.infrastructure.persistence.typehandler.JsonNodeTypeHandler},
+      #{idempotencyScope}, #{idempotencyKey}, #{requestHash}, #{run.stateVersion},
+      #{run.createdAt}, #{run.updatedAt}
+    )
+    ON CONFLICT (idempotency_scope, idempotency_key) DO NOTHING
+  </insert>
+
+  <select id="selectByIdempotencyKey" resultMap="runResultMap">
+    SELECT * FROM platform_run
+    WHERE idempotency_scope = #{idempotencyScope} AND idempotency_key = #{idempotencyKey}
+  </select>
+
+  <select id="selectRequestHash" resultType="string">
+    SELECT request_hash FROM platform_run
+    WHERE idempotency_scope = #{idempotencyScope} AND idempotency_key = #{idempotencyKey}
+  </select>
+
+  <update id="transition">
+    UPDATE platform_run
+    SET status = #{targetStatus}, state_version = state_version + 1, updated_at = #{now}
+    WHERE id = #{runId}
+      AND status = #{expectedStatus}
+      AND state_version = #{expectedVersion}
+      AND status NOT IN ('SUCCEEDED', 'FAILED', 'CANCELLED')
+      AND (
+        (status = 'QUEUED' AND #{targetStatus} IN ('DISPATCHING', 'CANCELLED')) OR
+        (status = 'DISPATCHING' AND #{targetStatus} IN ('RUNNING', 'FAILED', 'CANCELLED')) OR
+        (status = 'RUNNING' AND #{targetStatus} IN ('SUCCEEDED', 'FAILED', 'CANCELLED'))
+      )
+  </update>
+
+  <select id="claimDispatchable" resultMap="runResultMap">
+    WITH candidates AS (
+      SELECT id
+      FROM platform_run AS candidate
+      WHERE (
+        (status = 'QUEUED' AND (lease_expires_at IS NULL OR lease_expires_at &lt;= #{now}))
+        OR (status = 'DISPATCHING' AND lease_expires_at &lt;= #{now})
+      )
+      AND NOT EXISTS (
+        SELECT 1 FROM runtime_execution_admission AS admission
+        WHERE admission.runtime_id = candidate.runtime_id
+          AND admission.admission_state &lt;&gt; 'OPEN'
+      )
+      ORDER BY created_at, id
+      FOR UPDATE SKIP LOCKED
+      LIMIT #{limit}
+    )
+    UPDATE platform_run AS claimed
+    SET status = 'DISPATCHING',
+        state_version = claimed.state_version + 1,
+        lease_owner = #{leaseOwner},
+        fencing_token = claimed.fencing_token + 1,
+        lease_expires_at = #{leaseExpiresAt},
+        updated_at = #{now}
+    FROM candidates
+    WHERE claimed.id = candidates.id
+    RETURNING claimed.*
+  </select>
+
+  <select id="claimDispatchableById" resultMap="runResultMap">
+    UPDATE platform_run
+    SET status = 'DISPATCHING', state_version = state_version + 1,
+        lease_owner = #{leaseOwner}, fencing_token = fencing_token + 1,
+        lease_expires_at = #{leaseExpiresAt}, updated_at = #{now}
+    WHERE id = #{runId}
+      AND (
+        (status = 'QUEUED' AND (lease_expires_at IS NULL OR lease_expires_at &lt;= #{now}))
+        OR (status = 'DISPATCHING' AND lease_expires_at &lt;= #{now})
+      )
+      AND NOT EXISTS (
+        SELECT 1 FROM runtime_execution_admission AS admission
+        WHERE admission.runtime_id = platform_run.runtime_id
+          AND admission.admission_state &lt;&gt; 'OPEN'
+      )
+    RETURNING *
+  </select>
+
+  <update id="renewLease">
+    UPDATE platform_run
+    SET lease_expires_at = #{leaseExpiresAt}, updated_at = #{now}
+    WHERE id = #{runId}
+      AND lease_owner = #{leaseOwner}
+      AND fencing_token = #{fencingToken}
+      AND lease_expires_at &gt; #{now}
+      AND status IN ('DISPATCHING', 'RUNNING')
+  </update>
+</mapper>

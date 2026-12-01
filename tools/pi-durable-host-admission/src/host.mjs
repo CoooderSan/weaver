@@ -1,0 +1,1085 @@
+/**
+ * Weaver runtime adapter surface (/runtime/v1/*) backed by a pi-durable Harness.
+ *
+ * One Run maps to one pi-durable submission. Conversation continuity is carried
+ * by the caller's input (conversationId) and, once the control plane wires it,
+ * by reusing the conversation storage. The adapter never owns model credentials.
+ */
+import http from "node:http";
+import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { join, resolve, sep } from "node:path";
+import { randomUUID } from "node:crypto";
+import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
+import { AssistantEntry, Harness, createRegistry } from "@earendil-works/pi-durable";
+import { createCodemodeExtension } from "@earendil-works/pi-durable/codemode";
+import { NodeExecutionEnv } from "@earendil-works/pi-durable/env/node";
+import { CodemodeSandbox } from "@earendil-works/pi-codemode";
+import { createModels, createProvider } from "@earendil-works/pi-ai/models";
+import { deepseekProvider } from "@earendil-works/pi-ai/providers/deepseek";
+import { openAICompletionsApi } from "@earendil-works/pi-ai/api/openai-completions.lazy";
+import { fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
+import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
+import { openPgStorage, pgReachable, releasePgStorage, clearPgStorageHandleCache } from "./storage-pg.mjs";
+import { openTurnLease } from "./turn-lease.mjs";
+import { startHeartbeat } from "./heartbeat.mjs";
+import { createStubModels, createTranscriptFaux } from "./model.mjs";
+import { admittedAgent, digestOf } from "./agent.mjs";
+import { collectArtifacts } from "./artifacts.mjs";
+import { validate } from "./schema-lite.mjs";
+import { redactCredentials, sanitize } from "./sanitize.mjs";
+import { registerMcpTools } from "./mcp.mjs";
+
+const PORT = Number(process.env.PORT ?? 8092);
+const PLATFORM_TOKEN = process.env.WEAVER_PLATFORM_TOKEN ?? "";
+/** Where heartbeats go; absent keeps the host silent (and the console shows it offline). */
+const PLATFORM_URL = process.env.WEAVER_PLATFORM_URL ?? "";
+const BIND_HOST = process.env.WEAVER_BIND_HOST ?? "127.0.0.1";
+const RUNTIME_ID = process.env.WEAVER_RUNTIME_ID ?? "";
+/** Identifies this process as the lease owner; unique per replica, stable for its lifetime. */
+const HOST_ID = `${RUNTIME_ID || "host"}:${process.pid}:${randomUUID().slice(0, 8)}`;
+/** Optional shared journal; absent keeps the pod-local SQLite file. */
+const STORAGE_URL = process.env.WEAVER_STORAGE_URL?.trim() || "";
+
+const DATA_DIR = process.env.WEAVER_DATA_DIR ?? "./data";
+const MODEL_MODE = process.env.WEAVER_MODEL_MODE ?? "faux";
+const ctx = BACKGROUND_CONTEXT;
+
+mkdirSync(DATA_DIR, { recursive: true });
+const RUNS_DIR = `${DATA_DIR}/runs`;
+mkdirSync(RUNS_DIR, { recursive: true });
+const FAUX_DELAY_MS = Number(process.env.WEAVER_FAUX_DELAY_MS ?? 0);
+const RELEASE_DIGEST = process.env.WEAVER_RUNTIME_RELEASE_DIGEST ?? null;
+const LINEAGE_PATH = join(DATA_DIR, "host-lineage.json");
+/** Optional pod address for app sticky；缺省时平台仍走 Service。 */
+const POD_IP = process.env.WEAVER_POD_IP?.trim() || "";
+const POD_PORT = Number(process.env.PORT ?? 8092);
+const REPLICA_ENDPOINT = POD_IP ? `http://${POD_IP}:${POD_PORT}` : "";
+
+/**
+ * 把权威 lineage 落本地 emptyDir；scale→0 后文件会丢，靠平台投影 hydrate。
+ *
+ * @param {string} hostStateLineageId
+ */
+function persistHostLineage(hostStateLineageId) {
+  mkdirSync(DATA_DIR, { recursive: true });
+  writeFileSync(LINEAGE_PATH, JSON.stringify({ hostStateLineageId }));
+}
+
+/**
+ * Stable identity of this host's state lineage. Publication pins an agent to it, so it must
+ * survive restarts and stay unique per data directory. Q4：本地缺失时优先从平台 PG 投影 hydrate。
+ */
+let HOST_LINEAGE = (() => {
+  try {
+    return JSON.parse(readFileSync(LINEAGE_PATH, "utf8")).hostStateLineageId;
+  } catch {
+    const fromEnv = process.env.WEAVER_HOST_LINEAGE_ID?.trim();
+    if (fromEnv) {
+      persistHostLineage(fromEnv);
+      return fromEnv;
+    }
+    return null;
+  }
+})();
+
+/**
+ * 解析权威 host lineage：本地 → 环境 → 平台 GET/POST → 新建并登记
+ *
+ * @returns {Promise<string>}
+ */
+async function resolveHostLineage() {
+  if (HOST_LINEAGE) {
+    // 本地已有时仍尽量登记到平台，避免冷启后只有 emptyDir 有值
+    await registerHostLineage(HOST_LINEAGE).catch(() => undefined);
+    return HOST_LINEAGE;
+  }
+  if (PLATFORM_URL && RUNTIME_ID && PLATFORM_TOKEN) {
+    try {
+      const base = `${PLATFORM_URL.replace(/\/$/, "")}/internal/v1/runtimes/${RUNTIME_ID}/host-lineage`;
+      const headers = {
+        authorization: `Bearer ${PLATFORM_TOKEN}`,
+        "content-type": "application/json",
+        "x-weaver-runtime-id": RUNTIME_ID,
+      };
+      const existing = await fetch(base, { headers });
+      if (existing.ok) {
+        const body = await existing.json();
+        if (body?.hostStateLineageId) {
+          persistHostLineage(body.hostStateLineageId);
+          HOST_LINEAGE = body.hostStateLineageId;
+          return HOST_LINEAGE;
+        }
+      }
+      const proposed = randomUUID();
+      const registered = await fetch(base, {
+        method: "POST", headers, body: JSON.stringify({ hostStateLineageId: proposed }),
+      });
+      if (registered.ok) {
+        const body = await registered.json();
+        const canonical = body?.hostStateLineageId || proposed;
+        persistHostLineage(canonical);
+        HOST_LINEAGE = canonical;
+        return HOST_LINEAGE;
+      }
+    } catch {
+      // 平台不可达时退回本地新建；admission 仍可能在冷续时 409，运维需保证平台可达
+    }
+  }
+  const created = randomUUID();
+  persistHostLineage(created);
+  HOST_LINEAGE = created;
+  return HOST_LINEAGE;
+}
+
+/**
+ * 向平台登记 lineage（幂等：平台以既有为准）
+ *
+ * @param {string} hostStateLineageId
+ */
+async function registerHostLineage(hostStateLineageId) {
+  if (!PLATFORM_URL || !RUNTIME_ID || !PLATFORM_TOKEN) return;
+  const base = `${PLATFORM_URL.replace(/\/$/, "")}/internal/v1/runtimes/${RUNTIME_ID}/host-lineage`;
+  await fetch(base, {
+    method: "POST",
+    headers: {
+      authorization: `Bearer ${PLATFORM_TOKEN}`,
+      "content-type": "application/json",
+      "x-weaver-runtime-id": RUNTIME_ID,
+    },
+    body: JSON.stringify({ hostStateLineageId }),
+  });
+}
+
+
+/** Fields an admission bundle must carry before this host accepts it. */
+function validateAdmissionBundle(bundle) {
+  if (!bundle || typeof bundle !== "object" || Array.isArray(bundle)) return "bundle";
+  const required = ["schemaVersion", "runtimeId", "deploymentRevisionId", "agentVersionId", "artifact",
+    "artifactDocumentCanonical", "runtimeReleaseDigest", "compositionId", "policy",
+    "expectedHostStateLineageId", "requestDigest"];
+  for (const field of required) if (bundle[field] === undefined || bundle[field] === null) return field;
+  if (bundle.schemaVersion !== 1) return "schemaVersion";
+  if (bundle.runtimeId !== RUNTIME_ID) return "runtimeId";
+  if (bundle.expectedHostStateLineageId !== HOST_LINEAGE) return "expectedHostStateLineageId";
+  if (typeof bundle.artifactDocumentCanonical !== "string" || bundle.artifactDocumentCanonical.length === 0) {
+    return "artifactDocumentCanonical";
+  }
+  return null;
+}
+
+/**
+ * The receipt is the bundle's identity with this host's lineage and admission time: the platform
+ * compares it field by field, so it must not drop or add anything else.
+ */
+function admissionReceipt(bundle) {
+  const receipt = { ...bundle };
+  delete receipt.artifactDocumentCanonical;
+  receipt.hostStateLineageId = receipt.expectedHostStateLineageId;
+  delete receipt.expectedHostStateLineageId;
+  receipt.admittedAt = new Date().toISOString();
+  return receipt;
+}
+
+function admissionPath(revisionId) {
+  return join(DATA_DIR, "admissions", `${revisionId}.json`);
+}
+
+/**
+ * 本地 emptyDir 仅作热缓存；权威在平台 PG 投影（Intent R1）
+ *
+ * @param {string} revisionId
+ * @param {object} receipt
+ */
+function persistAdmissionLocal(revisionId, receipt) {
+  mkdirSync(join(DATA_DIR, "admissions"), { recursive: true });
+  writeFileSync(admissionPath(revisionId), JSON.stringify(receipt));
+}
+
+/**
+ * 向平台登记准入回执；冲突时平台以既有为准，保证副本 B 可读副本 A 所写
+ *
+ * @param {string} revisionId
+ * @param {object} receipt
+ * @returns {Promise<object>} 平台权威回执（失败时退回本地 receipt）
+ */
+async function registerAdmissionReceipt(revisionId, receipt) {
+  if (!PLATFORM_URL || !RUNTIME_ID || !PLATFORM_TOKEN) return receipt;
+  const base = `${PLATFORM_URL.replace(/\/$/, "")}/internal/v1/runtimes/${RUNTIME_ID}/admission-receipts/${revisionId}`;
+  try {
+    const response = await fetch(base, {
+      method: "POST",
+      headers: {
+        authorization: `Bearer ${PLATFORM_TOKEN}`,
+        "content-type": "application/json",
+        "x-weaver-runtime-id": RUNTIME_ID,
+      },
+      body: JSON.stringify({
+        receiptCanonical: JSON.stringify(receipt),
+        admittedAt: receipt.admittedAt,
+      }),
+    });
+    if (!response.ok) return receipt;
+    const body = await response.json();
+    if (typeof body?.receiptCanonical === "string" && body.receiptCanonical.length > 0) {
+      return JSON.parse(body.receiptCanonical);
+    }
+  } catch {
+    // 平台不可达时保留本地写入；跨副本一致性依赖平台可达
+  }
+  return receipt;
+}
+
+/**
+ * 从平台 hydrate 回执（本地缺失时）；写回 emptyDir 缓存
+ *
+ * @param {string} revisionId
+ * @returns {Promise<object|null>}
+ */
+async function hydrateAdmissionReceipt(revisionId) {
+  if (!PLATFORM_URL || !RUNTIME_ID || !PLATFORM_TOKEN) return null;
+  const base = `${PLATFORM_URL.replace(/\/$/, "")}/internal/v1/runtimes/${RUNTIME_ID}/admission-receipts/${revisionId}`;
+  try {
+    const response = await fetch(base, {
+      headers: {
+        authorization: `Bearer ${PLATFORM_TOKEN}`,
+        "x-weaver-runtime-id": RUNTIME_ID,
+      },
+    });
+    if (!response.ok) return null;
+    const body = await response.json();
+    if (typeof body?.receiptCanonical !== "string" || body.receiptCanonical.length === 0) return null;
+    const receipt = JSON.parse(body.receiptCanonical);
+    persistAdmissionLocal(revisionId, receipt);
+    return receipt;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * 持久化准入回执：本地缓存 + 平台权威投影
+ *
+ * @param {string} revisionId
+ * @param {object} receipt
+ * @returns {Promise<object>} 权威回执
+ */
+async function persistAdmission(revisionId, receipt) {
+  const canonical = await registerAdmissionReceipt(revisionId, receipt);
+  persistAdmissionLocal(revisionId, canonical);
+  return canonical;
+}
+
+/**
+ * 读取准入回执：本地 → 平台 hydrate
+ *
+ * @param {string} revisionId
+ * @returns {Promise<object|null>}
+ */
+async function readAdmission(revisionId) {
+  try {
+    return JSON.parse(readFileSync(admissionPath(revisionId), "utf8"));
+  } catch {
+    return hydrateAdmissionReceipt(revisionId);
+  }
+}
+
+/** Tools this host can offer outside an agent's own declaration; none are prebuilt today. */
+function installedAgentTools() {
+  return [];
+}
+
+/** Agents pre-installed on this host. The declarative publication path needs none. */
+function installedAgents() {
+  return [];
+}
+/** starting until recovery completes, then ready; draining rejects new work but keeps results. */
+let readiness = "starting";
+
+const runs = new Map();
+
+/**
+ * 202 接受体：附带 replica 身份供平台 sticky 钉住
+ *
+ * @param {string} runId
+ * @param {string} executionIdValue
+ */
+function acceptBody(runId, executionIdValue) {
+  const body = {
+    runId,
+    sessionId: executionIdValue,
+    executionId: executionIdValue,
+    acceptedAt: new Date().toISOString(),
+    replicaId: HOST_ID,
+  };
+  if (REPLICA_ENDPOINT) body.replicaEndpoint = REPLICA_ENDPOINT;
+  return body;
+}
+
+function send(res, status, body) {
+  const text = JSON.stringify(body);
+  res.writeHead(status, { "content-type": "application/json", "content-length": Buffer.byteLength(text) });
+  res.end(text);
+}
+
+async function readJson(req, limit = 4 * 1024 * 1024) {
+  const chunks = [];
+  let size = 0;
+  for await (const chunk of req) {
+    size += chunk.length;
+    if (size > limit) throw new Error("body-too-large");
+    chunks.push(chunk);
+  }
+  return JSON.parse(Buffer.concat(chunks).toString("utf8"));
+}
+
+function metadataPath(runId) {
+  return `${RUNS_DIR}/${runId}.json`;
+}
+
+function persist(run) {
+  writeFileSync(metadataPath(run.runId), JSON.stringify({
+    runId: run.runId,
+    callbackBaseUrl: run.callbackBaseUrl,
+    input: run.input,
+    conversationId: run.conversationId ?? null,
+    mcpServers: run.mcpServers,
+    agent: run.agent ?? null,
+    artifactDigest: run.artifactDigest ?? null,
+    deploymentRevisionId: run.deploymentRevisionId ?? null,
+    resultSent: run.resultSent === true,
+    completed: run.status === "succeeded" || run.status === "failed" || run.status === "cancelled",
+  }));
+}
+
+function executionId(runId) {
+  return `pi-durable-${runId}`;
+}
+
+function appendEvent(run, type, payload) {
+  run.events.push({
+    runId: run.runId,
+    sessionId: run.executionId,
+    cursor: run.events.length,
+    type,
+    occurredAt: new Date().toISOString(),
+    payload,
+  });
+}
+
+/** Delivers one callback with bounded exponential retry; 4xx (except 429) is terminal. */
+async function postJson(url, body, attempts = 5) {
+  let lastError;
+  for (let attempt = 0; attempt < attempts; attempt += 1) {
+    try {
+      const res = await fetch(url, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          authorization: `Bearer ${PLATFORM_TOKEN}`,
+          ...(RUNTIME_ID ? { "x-weaver-runtime-id": RUNTIME_ID } : {}),
+        },
+        body: JSON.stringify(body),
+      });
+      if (res.ok) return;
+      lastError = new Error(`callback ${res.status}: ${(await res.text().catch(() => "")).slice(0, 400)}`);
+      if (res.status >= 400 && res.status < 500 && res.status !== 429) break;
+    } catch (failure) {
+      lastError = failure;
+    }
+    await new Promise((resolve) => setTimeout(resolve, Math.min(3000, 200 * 2 ** attempt)));
+  }
+  throw lastError ?? new Error("callback failed");
+}
+
+/**
+ * Model selection. `faux` scripts a real pi-ai provider pipeline locally:
+ * one codemode call into the first bridged MCP tool, then a final answer.
+ * `stub` is the plain Models stub. A production host must bind a real
+ * host-owned Models port instead (`real`).
+ */
+function buildModels(mcpToolCount) {
+  if (MODEL_MODE === "real") {
+    // Real vendor: the provider factory reads DEEPSEEK_API_KEY from the host environment.
+    // Credentials never enter a Run payload; only the model reference does.
+    if (!process.env.DEEPSEEK_API_KEY) throw new Error("DEEPSEEK_API_KEY is required in real mode");
+    const models = createModels();
+    models.setProvider(deepseekProvider());
+    const modelId = process.env.WEAVER_MODEL_ID ?? "deepseek-flash";
+    if (!models.getModel("deepseek", modelId)) throw new Error(`unknown deepseek model ${modelId}`);
+    return { models, modelRef: { provider: "deepseek", modelId } };
+  }
+  if (MODEL_MODE === "transcript") {
+    return createTranscriptFaux(process.env.WEAVER_FAUX_TRANSCRIPT_DIR);
+  }
+  if (MODEL_MODE === "loopback") {
+    // Real HTTP provider path against a local OpenAI-compatible server. This
+    // exercises pi-ai's request building and SSE parsing without a vendor key.
+    const baseUrl = process.env.WEAVER_LOOPBACK_BASE_URL;
+    if (!baseUrl) throw new Error("WEAVER_LOOPBACK_BASE_URL is required in loopback mode");
+    const model = {
+      id: "loopback-1",
+      name: "Loopback",
+      api: "openai-completions",
+      baseUrl,
+      provider: "loopback",
+      reasoning: false,
+      input: ["text"],
+      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+      contextWindow: 128000,
+      maxTokens: 4096,
+    };
+    const provider = createProvider({
+      id: "loopback",
+      name: "Loopback",
+      baseUrl,
+      auth: {
+        apiKey: {
+          name: "Loopback key",
+          resolve: async () => ({ auth: { apiKey: "loopback" }, source: "loopback" }),
+        },
+      },
+      models: [model],
+      api: openAICompletionsApi(),
+    });
+    const models = createModels();
+    models.setProvider(provider);
+    return { models, modelRef: { provider: "loopback", modelId: "loopback-1" } };
+  }
+  if (MODEL_MODE === "stub") {
+    return { models: createStubModels(), modelRef: { provider: "stub", modelId: "stub-1" } };
+  }
+  if (MODEL_MODE === "faux") {
+    const faux = fauxProvider();
+    const models = createModels();
+    models.setProvider(faux.provider);
+    const model = faux.getModel();
+    // A non-zero delay lets a restart happen while the run is still live.
+    const delayed = (message) => FAUX_DELAY_MS > 0
+      ? async () => {
+          await new Promise((resolve) => setTimeout(resolve, FAUX_DELAY_MS));
+          return message;
+        }
+      : message;
+    if (mcpToolCount > 0) {
+      faux.setResponses([
+        delayed(fauxAssistantMessage([fauxToolCall("codemode", {
+          code: 'const r = await tools.mcp__fake__get_summary({});\nreturn typeof r === "string" ? r : JSON.stringify(r);',
+        })], { stopReason: "toolUse" })),
+        delayed(fauxAssistantMessage("faux final answer")),
+      ]);
+    } else {
+      faux.setResponses([delayed(fauxAssistantMessage("faux final answer"))]);
+    }
+    return { models, modelRef: { provider: model.provider, modelId: model.id } };
+  }
+  throw new Error("WEAVER_MODEL_MODE=real requires a host-owned Models port");
+}
+
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+const DIGEST = /^sha256:[a-f0-9]{64}$/;
+
+/** Returns the first invalid field name, or null when the submit body is admissible. */
+function validateSubmit(body) {
+  if (!body || typeof body !== "object" || Array.isArray(body)) return "body";
+  for (const field of ["runId", "deploymentRevisionId", "agentVersionId"]) {
+    if (typeof body[field] !== "string" || !UUID.test(body[field])) return field;
+  }
+  if (body.runtimeId !== undefined && (typeof body.runtimeId !== "string" || !UUID.test(body.runtimeId))) {
+    return "runtimeId";
+  }
+  const artifact = body.artifact;
+  if (!artifact || typeof artifact !== "object") return "artifact";
+  if (typeof artifact.uri !== "string" || artifact.uri.length === 0 || artifact.uri.length > 2048) return "artifact.uri";
+  if (typeof artifact.digest !== "string" || !DIGEST.test(artifact.digest)) return "artifact.digest";
+  if (!artifact.manifest || typeof artifact.manifest !== "object") return "artifact.manifest";
+  if (body.agent !== undefined) {
+    if (!body.agent || typeof body.agent !== "object" || Array.isArray(body.agent)) return "agent";
+    if (Object.keys(body.agent).some((key) => key !== "documentCanonical")) return "agent.keys";
+    if (typeof body.agent.documentCanonical !== "string" || body.agent.documentCanonical.length === 0
+            || Buffer.byteLength(body.agent.documentCanonical, "utf8") > 4 * 1024 * 1024) {
+      return "agent.documentCanonical";
+    }
+  }
+  if (body.input === undefined || body.input === null) return "input";
+  // conversationId selects a storage file, so it must be a UUID and never a path.
+  for (const candidate of [body.conversationId, body.input?.conversationId]) {
+    if (candidate !== undefined && (typeof candidate !== "string" || !UUID.test(candidate))) {
+      return "conversationId";
+    }
+  }
+  if (typeof body.callbackBaseUrl !== "string" || !/^https?:\/\//i.test(body.callbackBaseUrl)) return "callbackBaseUrl";
+  if (body.mcpServers !== undefined) {
+    if (!Array.isArray(body.mcpServers) || body.mcpServers.length > 32) return "mcpServers";
+    for (let index = 0; index < body.mcpServers.length; index += 1) {
+      const invalid = validateRemoteMcpServer(body.mcpServers[index]);
+      if (invalid) return `mcpServers[${index}].${invalid}`;
+    }
+  }
+  return null;
+}
+
+const REMOTE_MCP_ID = /^[a-zA-Z0-9][a-zA-Z0-9._:@/-]{0,127}$/;
+const MAX_AUTH_HEADERS = 32;
+/** Headers the dispatch may never set: they are the connection's or ours. */
+const RESERVED_HEADERS = new Set(["authorization", "host", "content-length", "connection", "transfer-encoding", "upgrade", "te"]);
+const SECRET_REF = /^[a-z0-9][a-z0-9._/-]{0,127}$/;
+const REMOTE_MCP_KEYS = new Set(["id", "transport", "url", "auth", "toolAllowlist"]);
+const AUTH_KEYS = new Set(["mode", "secretRef", "headers"]);
+
+/**
+ * Validates one mcpServers entry against RuntimeRemoteMcpServer. The host does not
+ * invent its own shape: a runtime that accepted something the contract forbids would
+ * hide a broken dispatch until the tool call failed at run time.
+ *
+ * Returns the first invalid field name relative to the entry, or null.
+ */
+function validateRemoteMcpServer(server) {
+  if (!server || typeof server !== "object" || Array.isArray(server)) return "self";
+  if (Object.keys(server).some((key) => !REMOTE_MCP_KEYS.has(key))) return "keys";
+  if (typeof server.id !== "string" || !REMOTE_MCP_ID.test(server.id)) return "id";
+  if (server.transport !== "streamable-http") return "transport";
+  if (typeof server.url !== "string" || !/^https?:\/\//i.test(server.url) || server.url.length > 2048) return "url";
+  const auth = server.auth;
+  if (!auth || typeof auth !== "object" || Array.isArray(auth)) return "auth";
+  if (Object.keys(auth).some((key) => !AUTH_KEYS.has(key))) return "auth.keys";
+  if (auth.mode !== undefined && auth.mode !== "none") return "auth.mode";
+  if (auth.secretRef !== undefined && (typeof auth.secretRef !== "string" || !SECRET_REF.test(auth.secretRef))) return "auth.secretRef";
+  if (auth.headers !== undefined) {
+    if (!auth.headers || typeof auth.headers !== "object" || Array.isArray(auth.headers)) return "auth.headers";
+    if (Object.keys(auth.headers).length > MAX_AUTH_HEADERS) return "auth.headers";
+    for (const [name, value] of Object.entries(auth.headers)) {
+      if (!/^[A-Za-z0-9-]{1,64}$/.test(name) || typeof value !== "string" || value.length === 0 || value.length > 1024) {
+        return "auth.headers";
+      }
+      // A Run payload must not be able to set the transport or override our own bearer.
+      if (RESERVED_HEADERS.has(name.toLowerCase())) return "auth.headers";
+    }
+  }
+  if (auth.secretRef && !process.env[`WEAVER_MCP_SECRET_${auth.secretRef.toUpperCase().replace(/[^A-Z0-9]/g, "_")}`]) {
+    // The host owns the secret; failing at submit beats failing halfway through a run.
+    return "auth.secretRef";
+  }
+  if (!Array.isArray(server.toolAllowlist) || server.toolAllowlist.length > 128) return "toolAllowlist";
+  if (server.toolAllowlist.some((tool) => typeof tool !== "string" || !REMOTE_MCP_ID.test(tool))) return "toolAllowlist";
+  return null;
+}
+
+function textInput(input) {
+  if (typeof input === "string") return input;
+  if (input && typeof input.message === "string") return input.message;
+  return JSON.stringify(input ?? {});
+}
+
+/**
+ * Normalises the model usage recorded on the assistant entry to the adapter's
+ * usage shape. A runtime that cannot meter simply omits the field.
+ */
+function usageOf(entry) {
+  const messages = Array.isArray(entry?.model) ? entry.model : [];
+  const assistant = [...messages].reverse().find((message) => message?.role === "assistant");
+  const usage = assistant?.usage;
+  if (!usage) return null;
+  const inputTokens = Number(usage.input ?? 0);
+  const outputTokens = Number(usage.output ?? 0);
+  if (!Number.isFinite(inputTokens) || !Number.isFinite(outputTokens)) return null;
+  const normalised = {
+    inputTokens: Math.max(0, Math.trunc(inputTokens)),
+    outputTokens: Math.max(0, Math.trunc(outputTokens)),
+  };
+  for (const [from, to] of [["cacheRead", "cacheReadTokens"], ["cacheWrite", "cacheWriteTokens"], ["totalTokens", "totalTokens"]]) {
+    const value = Number(usage[from]);
+    if (Number.isFinite(value) && value >= 0) normalised[to] = Math.trunc(value);
+  }
+  const cost = Number(usage.cost?.total);
+  if (Number.isFinite(cost) && cost >= 0) normalised.costUsd = cost;
+  if (assistant.model) normalised.modelId = String(assistant.model);
+  return normalised;
+}
+
+function answerText(entry) {
+  const messages = Array.isArray(entry?.model) ? entry.model : [];
+  const answer = messages.find((message) => message?.role === "assistant");
+  const content = answer?.content;
+  if (!Array.isArray(content)) return undefined;
+  return content.filter((item) => item.type === "text").map((item) => item.text).join("\n");
+}
+
+/**
+ * Namespaces one conversation inside the shared journal.
+ *
+ * The storage core accepts a schema prefix, so a conversation id becomes a namespace instead of a
+ * file. A UUID is not a valid SQL identifier, hence the hex form; the prefix rule (`c_` + hex) is
+ * checked by the storage core itself as well.
+ */
+/**
+ * Waits for this conversation's turn, bounded by the admitted policy: a turn may not outlive its
+ * budget, so waiting for one cannot either. The lease itself outlives the budget by a margin so a
+ * long turn is not stolen mid-flight; a replica that dies leaves an expiry behind instead of a
+ * permanent lock.
+ */
+async function acquireTurnLease(conversationId, timeoutMs) {
+  const lease = await openTurnLease(STORAGE_URL);
+  const budgetMs = Number(timeoutMs) > 0 ? Number(timeoutMs) : 300_000;
+  // The lease is refreshed while the turn runs, so the expiry only has to cover a dead replica,
+  // not the longest possible turn. A surviving replica then takes over within one expiry.
+  const release = await lease.acquire(`c_${String(conversationId).replaceAll("-", "").toLowerCase()}`, HOST_ID,
+    { waitMs: Math.max(5_000, budgetMs), ttlMs: 45_000, heartbeatMs: 15_000 });
+  return async () => { await release(); await lease.close(); };
+}
+
+function conversationPrefix(conversationId) {
+  return `c_${String(conversationId).replaceAll("-", "").toLowerCase()}`;
+}
+
+const BUDGET_EXCEEDED = Symbol("budget-exceeded");
+
+/** Waits for the submission, or for the admitted policy's deadline, whichever comes first. */
+async function waitWithinBudget(submission, policy, ctx) {
+  if (!policy || !Number.isFinite(Number(policy.timeoutMs)) || Number(policy.timeoutMs) <= 0) {
+    return submission.wait(ctx);
+  }
+  const timeoutMs = Number(policy.timeoutMs);
+  let timer;
+  const deadline = new Promise((resolve) => {
+    timer = setTimeout(() => resolve(BUDGET_EXCEEDED), timeoutMs);
+  });
+  try {
+    return await Promise.race([submission.wait(ctx), deadline]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function execute(run) {
+  try {
+    // Conversation-scoped storage is what makes turn N+1 see turn N.
+    const scope = run.conversationId ? `conversations/${run.conversationId}` : `runs/${run.runId}`;
+    // Second line of defence: even a validated identifier must stay under the data root.
+    const storagePath = resolve(DATA_DIR, `${scope}.sqlite`);
+    if (!storagePath.startsWith(`${resolve(DATA_DIR)}${sep}`)) throw new Error("unsafe storage scope");
+    // The bound agent decides the prompt, the tools and the accepted input; resolve it before
+    // anything reaches the model or the tool registry.
+    const agent = run.agent ? admittedAgent(run.agent.documentCanonical, run.artifactDigest) : undefined;
+    if (agent?.inputSchema) {
+      const problems = validate({}, agent.inputSchema, run.input ?? {});
+      if (Array.isArray(problems) && problems.length > 0) {
+        throw new Error(`agent-input-rejected:${problems[0].path ?? "$"}`);
+      }
+    }
+    // A run-scoped workspace is what artifact capture can honestly call "this Run's output".
+    const workspace = join(DATA_DIR, "workspaces", run.runId);
+    mkdirSync(workspace, { recursive: true });
+    // The admitted revision carries the execution policy; it bounds how long this run may take.
+    const policy = (await readAdmission(run.deploymentRevisionId))?.policy ?? null;
+    // A shared journal is what lets any replica continue a conversation. With a storage URL the
+    // journal lives in PostgreSQL; without one the host keeps the single-file SQLite journal that
+    // only the pod holding the volume can read.
+    // A conversation runs one turn at a time across replicas; different conversations stay
+    // parallel. The lease has to be taken before the journal is opened, otherwise two replicas
+    // could both start writing before either notices.
+    const turnLease = STORAGE_URL && run.conversationId
+      ? await acquireTurnLease(run.conversationId, policy?.timeoutMs)
+      : null;
+    if (turnLease) run.releaseTurn = turnLease;
+    // The conversation id selects a namespace inside the shared database, so any replica that is
+    // asked to continue this conversation opens the same transcript without a mapping table.
+    // 进程级句柄缓存按 conversationId（prefix）复用；同 pid 多轮不得每轮 open Pool + 迁移锁
+    const storage = STORAGE_URL
+      ? await openPgStorage(STORAGE_URL, run.conversationId ? { prefix: conversationPrefix(run.conversationId) } : {})
+      : await openNodeSqliteStorage(storagePath);
+    if (STORAGE_URL && run.conversationId) {
+      run.releaseStorage = () => releasePgStorage(STORAGE_URL, { prefix: conversationPrefix(run.conversationId) });
+    }
+    const registry = createRegistry();
+    // The agent's tool list bounds what the model can reach; an empty list means none.
+    const mcpCount = await registerMcpTools(registry, run.mcpServers, agent?.tools);
+    const { models, modelRef } = buildModels(mcpCount);
+    const sandbox = new CodemodeSandbox({ timeoutMs: 60_000 });
+    registry.install(createCodemodeExtension({ sandbox, models: false }));
+    // The Run must execute the agent the platform admitted, using its prompt as the
+    // conversation instructions; a document that does not hash to the admitted digest is refused.
+    // The admitted policy bounds the provider call itself: the native stream timeout, and the
+    // output-token cap pi-ai accepts per request. The run-level race stays as a backstop for a
+    // provider that ignores both.
+    const streamOptions = policy
+      ? {
+          ...(policy.timeoutMs ? { timeoutMs: Number(policy.timeoutMs) } : {}),
+          ...(policy.maxOutputTokens ? { maxTokens: Number(policy.maxOutputTokens) } : {}),
+        }
+      : {};
+    const harness = await Harness.open(storage, {
+      models,
+      registry,
+      ...(Object.keys(streamOptions).length > 0 ? { settings: { stream: streamOptions } } : {}),
+      env: (target) => new NodeExecutionEnv({ cwd: target.cwd ?? workspace }),
+    }, ctx);
+    const agentChange = agent
+      ? { agent: { model: modelRef, instructions: agent.prompt } }
+      : { agent: { model: modelRef } };
+    // With a shared journal every conversation lives in one transcript database, so the platform's
+    // conversation is resolved through a mapping instead of being implied by the storage file.
+    const conversation = await harness.root(ctx, agentChange);
+    // Idempotent; schedules any task a previous process left unfinished.
+    harness.resume();
+    run.harness = harness;
+    run.conversation = conversation;
+    run.status = "running";
+    appendEvent(run, "run.started", { status: "running", mcpTools: mcpCount });
+    // Deliver liveness before generation so a crash mid-run is observable.
+    await flush(run);
+    const submission = await conversation.submit(
+      { type: "input", content: textInput(run.input), requestId: run.runId },
+      ctx,
+    );
+    run.submission = submission;
+    const settled = await waitWithinBudget(submission, policy, ctx);
+    if (settled === BUDGET_EXCEEDED) {
+      throw new Error(`run-budget-exceeded:${policy.timeoutMs}ms`);
+    }
+    // settled.answer is the assistant entry id; read the committed entry for text.
+    const answerEntry = settled.status === "done"
+      ? await conversation.commit((tx) => tx.entry(AssistantEntry, settled.answer), ctx)
+      : undefined;
+    const output = settled.status === "done" ? answerText(answerEntry) : undefined;
+    // Usage is per Run: pi-durable keeps it on the assistant entry it settled with.
+    const usage = usageOf(answerEntry);
+    run.status = settled.status === "done" ? "succeeded" : "failed";
+    // A model can echo a credential from its context or a tool result; redact before the
+    // output leaves the host, and say so rather than silently rewriting it.
+    const scanned = redactCredentials(output ?? "");
+    if (scanned.redacted > 0) {
+      console.error(JSON.stringify({ runId: run.runId, redactedCredentials: scanned.redacted }));
+    }
+    run.output = scanned.text;
+    run.result = {
+      runId: run.runId,
+      sessionId: run.executionId,
+      outcome: run.status === "succeeded" ? "succeeded" : "failed",
+      completedAt: new Date().toISOString(),
+      summary: settled.status === "done"
+        ? (scanned.redacted > 0 ? "pi-durable submission done (redacted credentials)" : "pi-durable submission done")
+        : "pi-durable submission unanswered",
+      output: scanned.text,
+      ...(usage ? { usage } : {}),
+      artifacts: collectArtifacts(workspace),
+    };
+    appendEvent(run, run.status === "succeeded" ? "run.completed" : "run.failed", { status: run.status });
+    await flush(run);
+    persist(run);
+  } catch (failure) {
+    // A run that fails silently is unoperable; keep the sanitized reason on stderr.
+    console.error(JSON.stringify({ runId: run.runId, failure: sanitize(failure?.message ?? failure) }));
+    run.status = "failed";
+    run.result = {
+      runId: run.runId,
+      sessionId: run.executionId,
+      outcome: "failed",
+      completedAt: new Date().toISOString(),
+      summary: sanitize(failure?.message ?? failure),
+      artifacts: [],
+    };
+    appendEvent(run, "run.failed", { status: "failed" });
+    await flush(run).catch(() => {});
+    persist(run);
+  } finally {
+    // The next turn of this conversation, on this replica or another, waits for this release.
+    if (run.releaseTurn) await run.releaseTurn().catch(() => {});
+    // R3：默认靠 LRU/idle TTL 复用句柄；仅当显式 WEAVER_STORAGE_RELEASE_ON_TURN=1 时每轮释放
+    if (process.env.WEAVER_STORAGE_RELEASE_ON_TURN === "1" && run.releaseStorage) {
+      await run.releaseStorage().catch(() => {});
+    }
+  }
+}
+
+async function flush(run) {
+  if (!run.callbackBaseUrl) return;
+  const base = run.callbackBaseUrl.replace(/\/$/, "");
+  const pending = run.events.slice(run.flushed);
+  if (pending.length > 0) {
+    await postJson(`${base}/internal/v1/runs/${run.runId}/events`, { events: pending });
+    run.flushed = run.events.length;
+  }
+  if (run.result && !run.resultSent) {
+    await postJson(`${base}/internal/v1/runs/${run.runId}/result`, run.result);
+    run.resultSent = true;
+  }
+}
+
+const ADAPTER_VERSION = process.env.WEAVER_ADAPTER_VERSION ?? "pi-durable-1.3.0";
+const RUNTIME_INSTANCE_ID = process.env.WEAVER_RUNTIME_INSTANCE_ID ?? `${RUNTIME_ID || "host"}-instance`;
+const CAPABILITIES = ["pi-runtime"];
+let stopHeartbeat = () => {};
+
+const server = http.createServer(async (req, res) => {
+  try {
+    const url = new URL(req.url ?? "/", "http://localhost");
+    if (req.method === "GET" && url.pathname === "/health") {
+      // Ready means "can serve a turn": a replica that cannot reach the shared journal must be
+      // taken out of the Service instead of accepting work it cannot finish.
+      const storage = STORAGE_URL ? await pgReachable(STORAGE_URL) : true;
+      const ready = readiness === "ready" && storage;
+      return send(res, ready ? 200 : 503, {
+        status: ready ? readiness : (storage ? readiness : "storage-unavailable"),
+        storage: STORAGE_URL ? (storage ? "shared" : "unreachable") : "local",
+        runtimeId: RUNTIME_ID,
+        modelMode: MODEL_MODE,
+        releaseDigest: RELEASE_DIGEST,
+        liveRuns: runs.size,
+      });
+    }
+    // Reads leak run input and results, and cancel can stop work another client owns, so
+    // every runtime surface requires the platform bearer. /health stays open for probes.
+    if (url.pathname.startsWith("/runtime/v1/") && PLATFORM_TOKEN
+            && req.headers.authorization !== `Bearer ${PLATFORM_TOKEN}`) {
+      return send(res, 401, { code: "unauthorized" });
+    }
+    if (req.method === "POST" && url.pathname === "/runtime/v1/runs") {
+      if (readiness !== "ready") {
+        // Draining or still recovering: never admit new work on this process.
+        return send(res, 503, { code: "runtime-not-ready", status: readiness });
+      }
+      const body = await readJson(req).catch(() => null);
+      const invalid = validateSubmit(body);
+      if (invalid) return send(res, 422, { code: "invalid-run-submit", field: invalid });
+      const existing = runs.get(body.runId);
+      if (existing) {
+        // Duplicate submission keeps the original execution identity.
+        return send(res, 202, acceptBody(existing.runId, existing.executionId));
+      }
+      const run = {
+        runId: body.runId,
+        executionId: executionId(body.runId),
+        callbackBaseUrl: body.callbackBaseUrl,
+        input: body.input,
+        conversationId: body.conversationId ?? body.input?.conversationId ?? null,
+        mcpServers: body.mcpServers ?? [],
+        agent: body.agent ?? null,
+        artifactDigest: body.artifact?.digest ?? null,
+        deploymentRevisionId: body.deploymentRevisionId ?? null,
+        status: "queued",
+        events: [],
+        flushed: 0,
+      };
+      runs.set(run.runId, run);
+      persist(run);
+      send(res, 202, acceptBody(run.runId, run.executionId));
+      // Enable scheduling before the run leaves the request, so a crash still has a live task.
+      queueMicrotask(() => execute(run));
+      return;
+    }
+    if (req.method === "POST" && url.pathname === "/runtime/v1/admission") {
+      const bundle = await readJson(req).catch(() => null);
+      const invalid = validateAdmissionBundle(bundle);
+      if (invalid) return send(res, 422, { code: "invalid-admission-bundle", field: invalid });
+      const receipt = admissionReceipt(bundle);
+      const canonical = await persistAdmission(receipt.deploymentRevisionId, receipt);
+      return send(res, 200, canonical);
+    }
+    const admissionMatch = url.pathname.match(/^\/runtime\/v1\/admission\/([0-9a-f-]{36})$/);
+    if (req.method === "GET" && admissionMatch) {
+      const stored = await readAdmission(admissionMatch[1]);
+      return stored ? send(res, 200, stored) : send(res, 404, { code: "admission-not-found" });
+    }
+    if (req.method === "GET" && url.pathname === "/runtime/v1/catalog") {
+      // Publication admits an agent against the runtime's own catalog: compositions it can run
+      // and the agents already installed for it. Without this the platform cannot publish an
+      // agent for this runtime at all.
+      const payload = {
+        schemaVersion: 1,
+        runtimeId: RUNTIME_ID,
+        hostStateLineageId: HOST_LINEAGE,
+        compositions: RELEASE_DIGEST
+          ? [{
+              runtimeReleaseDigest: RELEASE_DIGEST,
+              compositionId: process.env.WEAVER_COMPOSITION_ID ?? "pi-durable-standard",
+              tools: installedAgentTools(),
+              requiredTools: installedAgentTools(),
+              policies: [{
+                policyId: process.env.WEAVER_POLICY_ID ?? "pi-durable-standard",
+                policyVersion: Number(process.env.WEAVER_POLICY_VERSION ?? "1"),
+                timeoutMs: Number(process.env.WEAVER_POLICY_TIMEOUT_MS ?? "120000"),
+                maxOutputTokens: Number(process.env.WEAVER_POLICY_MAX_OUTPUT_TOKENS ?? "4096"),
+              }],
+              publicationMode: "declarative",
+            }]
+          : [],
+        prebuiltAgents: installedAgents(),
+      };
+      payload.catalogDigest = digestOf(payload);
+      return send(res, 200, payload);
+    }
+    if (req.method === "GET" && url.pathname === "/runtime/v1/runs") {
+      return send(res, 200, { runs: listRuns() });
+    }
+    if (req.method === "GET" && url.pathname === "/runtime/v1/conversations") {
+      return send(res, 200, { conversations: listConversations() });
+    }
+    const match = url.pathname.match(/^\/runtime\/v1\/runs\/([^/]+)(\/events|\/result|\/cancel)?$/);
+    if (match) {
+      const run = runs.get(match[1]);
+      if (!run) return send(res, 404, { code: "run-not-found" });
+      const suffix = match[2] ?? "";
+      if (req.method === "GET" && suffix === "") {
+        return send(res, 200, {
+          runId: run.runId,
+          status: run.status,
+          executionId: run.executionId,
+          conversationId: run.conversationId ?? null,
+          events: run.events.length,
+          resumed: run.resumed === true,
+        });
+      }
+      if (req.method === "GET" && suffix === "/events") {
+        const after = Number(url.searchParams.get("after") ?? "-1");
+        return send(res, 200, { events: run.events.filter((event) => event.cursor > after) });
+      }
+      if (req.method === "GET" && suffix === "/result") {
+        return run.result ? send(res, 200, run.result) : send(res, 404, { code: "result-not-ready" });
+      }
+      if (req.method === "POST" && suffix === "/cancel") {
+        try {
+          await run.submission?.abort(ctx);
+        } catch {
+          // A settled submission is not cancellable; the recorded result wins.
+        }
+        run.status = "cancelled";
+        return send(res, 202, { runId: run.runId, status: run.status });
+      }
+    }
+    return send(res, 404, { code: "not-found" });
+  } catch {
+    // Never echo internal error text to a caller; it may carry URLs or credentials.
+    return send(res, 500, { code: "host-error" });
+  }
+});
+
+/**
+ * Operational view: the in-memory runs win, and metadata files cover runs this
+ * process has not recovered yet. Absolute paths are never exposed.
+ */
+function listRuns() {
+  const merged = new Map();
+  for (const name of readdirSync(RUNS_DIR)) {
+    if (!name.endsWith(".json")) continue;
+    try {
+      const meta = JSON.parse(readFileSync(`${RUNS_DIR}/${name}`, "utf8"));
+      merged.set(meta.runId, {
+        runId: meta.runId,
+        conversationId: meta.conversationId ?? null,
+        status: meta.resultSent ? "delivered" : "pending",
+        resultSent: meta.resultSent === true,
+        events: 0,
+        resumed: false,
+      });
+    } catch {
+      // ignore truncated metadata
+    }
+  }
+  for (const run of runs.values()) {
+    merged.set(run.runId, {
+      runId: run.runId,
+      conversationId: run.conversationId ?? null,
+      status: run.status,
+      resultSent: run.resultSent === true,
+      events: run.events.length,
+      resumed: run.resumed === true,
+    });
+  }
+  return [...merged.values()];
+}
+
+function listConversations() {
+  const grouped = new Map();
+  for (const run of listRuns()) {
+    const key = run.conversationId ?? "(none)";
+    const entry = grouped.get(key) ?? {
+      conversationId: run.conversationId ?? null,
+      runs: 0, active: 0, terminal: 0, resumed: 0,
+    };
+    entry.runs += 1;
+    if (run.status === "queued" || run.status === "running") entry.active += 1;
+    if (run.status === "succeeded" || run.status === "failed" || run.status === "cancelled") entry.terminal += 1;
+    if (run.resumed) entry.resumed += 1;
+    grouped.set(key, entry);
+  }
+  for (const entry of grouped.values()) {
+    if (!entry.conversationId) continue;
+    const file = `${DATA_DIR}/conversations/${entry.conversationId}.sqlite`;
+    entry.storage = { present: existsSync(file), bytes: existsSync(file) ? statSync(file).size : 0 };
+  }
+  return [...grouped.values()];
+}
+
+/**
+ * Restart recovery: reopen every Run that was accepted but never delivered its
+ * terminal result. pi-durable resumes the storage checkpoint, so the submission
+ * continues instead of restarting from zero.
+ */
+async function recover() {
+  const pending = [];
+  for (const name of readdirSync(RUNS_DIR)) {
+    if (!name.endsWith(".json")) continue;
+    try {
+      const meta = JSON.parse(readFileSync(`${RUNS_DIR}/${name}`, "utf8"));
+      if (meta.resultSent === true) continue;
+      pending.push(meta);
+    } catch {
+      // A truncated metadata file is not a run; skip it.
+    }
+  }
+  for (const meta of pending) {
+    const run = {
+      runId: meta.runId,
+      agent: meta.agent ?? null,
+      artifactDigest: meta.artifactDigest ?? null,
+      deploymentRevisionId: meta.deploymentRevisionId ?? null,
+      executionId: executionId(meta.runId),
+      callbackBaseUrl: meta.callbackBaseUrl,
+      input: meta.input,
+      conversationId: meta.conversationId ?? null,
+      mcpServers: meta.mcpServers ?? [],
+      status: "queued",
+      events: [],
+      flushed: 0,
+      resumed: true,
+    };
+    runs.set(run.runId, run);
+    appendEvent(run, "run.resumed", { status: "queued" });
+    void execute(run);
+  }
+  return pending.length;
+}
+
+// Loopback by default: the platform and the runtime share a host in every supported
+// deployment. A container deployment binds the pod address explicitly and relies on the
+// NetworkPolicy, so this is opt-in rather than the default.
+// 先 hydrate lineage 再监听，避免 catalog/admission 读到空 lineage
+HOST_LINEAGE = await resolveHostLineage();
+
+server.listen(PORT, BIND_HOST, async () => {
+  const recovered = await recover();
+  readiness = "ready";
+  // Tell the platform this runtime exists and is alive; without it every pi-durable runtime shows
+  // as unknown in the console and counts as offline.
+  stopHeartbeat = startHeartbeat({
+    platformUrl: PLATFORM_URL, token: PLATFORM_TOKEN, runtimeId: RUNTIME_ID,
+    runtimeInstanceId: RUNTIME_INSTANCE_ID, adapterVersion: ADAPTER_VERSION, capabilities: CAPABILITIES,
+    onError: (failure) => console.error(JSON.stringify({ heartbeat: sanitize(failure?.message ?? failure) })),
+  });
+  console.log(JSON.stringify({ listening: PORT, bind: BIND_HOST, modelMode: MODEL_MODE,
+    runtimeId: RUNTIME_ID, recovered, releaseDigest: RELEASE_DIGEST, hostStateLineageId: HOST_LINEAGE }));
+});
+
+
+// Drain: stop admitting work, let in-flight callbacks finish, then exit.
+for (const signal of ["SIGTERM", "SIGINT"]) {
+  process.on(signal, () => {
+    if (readiness === "draining") return;
+    readiness = "draining";
+    // Stop claiming liveness once this process stops accepting work.
+    stopHeartbeat();
+    // 会话结束/进程退出：释放进程内 storage 句柄（R3）
+    void clearPgStorageHandleCache().catch(() => undefined);
+    setTimeout(() => process.exit(0), 2000).unref();
+  });
+}

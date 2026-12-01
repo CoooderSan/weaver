@@ -1,0 +1,51 @@
+{
+  "capturedAt": "2026-10-20T07:54:21.000Z",
+  "image": {
+    "dockerfile": "tools/pi-durable-host-admission/container/Dockerfile.local-base",
+    "baseImage": "teable:v2-template-hotfix8-20260921 (a locally present Node application image)",
+    "why": "registry-1.docker.io times out and the daocloud mirror stalls on this network, so the documented node:24-slim build cannot run here; CI uses container/Dockerfile instead",
+    "node": "v22.22.3",
+    "user": "10001:10001"
+  },
+  "run": {
+    "flags": [
+      "--network none",
+      "--read-only",
+      "--tmpfs /data:rw,nosuid,nodev,size=64m,mode=1777",
+      "--tmpfs /tmp:rw,nosuid,nodev,size=32m,mode=1777",
+      "--cap-drop ALL",
+      "--security-opt no-new-privileges",
+      "--user 10001:10001"
+    ],
+    "probe": "node probe.mjs with WEAVER_ISOLATION_PROBE_HOST=1"
+  },
+  "checks": {
+    "egress": {
+      "blocked": true,
+      "error": "EAI_AGAIN"
+    },
+    "rootFilesystem": {
+      "readOnly": true,
+      "error": "EROFS"
+    },
+    "dataVolume": {
+      "writable": true
+    },
+    "capabilities": {
+      "capEff": "0000000000000000",
+      "capBnd": "0000000000000000",
+      "noNewPrivs": "1"
+    },
+    "shell": {
+      "available": true
+    },
+    "host": {
+      "started": true,
+      "status": "ready",
+      "modelMode": "faux",
+      "liveRuns": 0
+    }
+  },
+  "verdict": "egress denied, root filesystem read-only, data volume writable, empty capability sets, no_new_privs=1, and the host itself starts and reports ready under that profile",
+  "reproduce": "cd tools/pi-durable-host-admission && docker build -f container/Dockerfile.local-base --build-arg BASE_IMAGE=<local node image> -t weaver-pi-durable-isolation:local . && docker run --rm --network none --read-only --tmpfs /data:rw,mode=1777 --tmpfs /tmp:rw,mode=1777 --cap-drop ALL --security-opt no-new-privileges --user 10001:10001 -e WEAVER_ISOLATION_PROBE_HOST=1 --entrypoint node weaver-pi-durable-isolation:local probe.mjs"
+}

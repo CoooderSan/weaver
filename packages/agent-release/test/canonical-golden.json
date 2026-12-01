@@ -1,0 +1,26 @@
+{
+  "format": "weaver-canonical-v1",
+  "integerNormalization": [
+    { "wire": "1.0", "canonical": "1" },
+    { "wire": "1e0", "canonical": "1" },
+    { "wire": "0.0", "canonical": "0" },
+    { "wire": "9007199254740991.0", "canonical": "9007199254740991" },
+    { "wire": "-9007199254740991.0", "canonical": "-9007199254740991" }
+  ],
+  "data": {
+    "value": { "é": "/", "z": "中文😀\n", "a": [true, null, 9007199254740991] },
+    "canonical": "{\"a\":[true,null,9007199254740991],\"z\":\"中文😀\\n\",\"é\":\"/\"}",
+    "digest": "sha256:64eccc62f6edc86340f98c40bb9cdfa3325e86d2e7806c18738596d11ab42bee"
+  },
+  "manifest": {
+    "value": {
+      "schemaVersion": 1,
+      "compositionId": "fixture/v1",
+      "requiredCapabilities": ["tool.read"],
+      "compatibility": { "nodeVersions": ["22.19.0"], "platforms": ["linux-x64"], "nodeModuleAbi": "127" },
+      "files": [{ "path": "host.mjs", "size": 0, "sha256": "sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855", "executable": false }]
+    },
+    "canonical": "{\"schemaVersion\":1,\"compositionId\":\"fixture/v1\",\"requiredCapabilities\":[\"tool.read\"],\"compatibility\":{\"nodeVersions\":[\"22.19.0\"],\"platforms\":[\"linux-x64\"],\"nodeModuleAbi\":\"127\"},\"files\":[{\"path\":\"host.mjs\",\"size\":0,\"sha256\":\"sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\",\"executable\":false}]}",
+    "digest": "sha256:06a339f3919d66d2bf4a967b9f146e6fcde4bd714bc9a2a5315a3bde6a9753d5"
+  }
+}

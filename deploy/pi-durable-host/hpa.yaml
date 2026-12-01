@@ -1,0 +1,18 @@
+# Replicas are interchangeable now that the journal is shared and a conversation takes a lease,
+# so scale-out is safe: another replica can serve the next turn of any conversation.
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: pi-durable-host
+  labels: { app: pi-durable-host }
+spec:
+  scaleTargetRef: { apiVersion: apps/v1, kind: Deployment, name: pi-durable-host }
+  minReplicas: 2
+  maxReplicas: 6
+  metrics:
+    - type: Resource
+      resource: { name: cpu, target: { type: Utilization, averageUtilization: 70 } }
+  behavior:
+    scaleDown:
+      # A turn can run for minutes; settle before removing a replica.
+      stabilizationWindowSeconds: 300

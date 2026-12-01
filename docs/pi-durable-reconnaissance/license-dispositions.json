@@ -1,0 +1,38 @@
+{
+  "capturedAt": "2026-10-20T07:33:14.000Z",
+  "policy": "accepted-with-owner",
+  "decisions": [
+    {
+      "package": "standardwebhooks@1.1.1",
+      "declared": "MIT",
+      "upstreamLicense": "Apache-2.0",
+      "decision": "treat as Apache-2.0",
+      "rationale": "the stricter of the two; Apache-2.0 is compatible with an MIT project",
+      "owner": "platform"
+    },
+    {
+      "package": "data-uri-to-buffer@4.0.1",
+      "declared": "MIT",
+      "upstreamLicense": null,
+      "decision": "accept the declared MIT",
+      "constraint": "replace if it becomes a direct dependency or is redistributed",
+      "owner": "platform"
+    },
+    {
+      "package": "proxy-agent-negotiate@1.1.0",
+      "declared": "MIT",
+      "upstreamLicense": null,
+      "decision": "accept the declared MIT",
+      "constraint": "replace if it becomes a direct dependency or is redistributed",
+      "owner": "platform"
+    },
+    {
+      "component": "@silvia-odwyer/photon photon_rs_bg.wasm",
+      "declared": "MIT",
+      "attestation": null,
+      "decision": "accept with an owner",
+      "constraint": "must not be loaded on the execution path",
+      "owner": "platform"
+    }
+  ]
+}

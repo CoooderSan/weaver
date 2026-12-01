@@ -1,0 +1,13 @@
+{
+  "capturedAt": "2026-10-19T18:56:35.306Z",
+  "package": "@earendil-works/pi-durable",
+  "version": "1.3.0",
+  "repository": "https://github.com/earendil-works/pi",
+  "directory": "packages/durable",
+  "tag": "v1.3.0",
+  "tagRef": "refs/tags/v1.3.0",
+  "commit": "71023aec1546d6d677a65669c5665c0927ce0dd0",
+  "sourceUrl": "https://api.github.com/repos/earendil-works/pi/git/ref/tags/v1.3.0",
+  "observation": "Registry metadata and the packed package.json carry no gitHead; this tag-to-commit mapping is an observation only and does not prove the tarball was built from that commit.",
+  "status": "observed-not-bound"
+}

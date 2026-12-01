@@ -1,0 +1,24 @@
+# operator
+
+对齐 jobpilot：controller-runtime Manager（选主、healthz）。选主轮询 Weaver `GET /internal/v1/lockfiles/events`。HTTP 用标准库，不上 Gin。整体见 [docs/architecture.md](../docs/architecture.md)。
+
+| 方法 | 路径 | 作用 |
+|------|------|------|
+| GET | `/healthz` | 探活（进程）；集群探针走 Manager `:8081` |
+| POST | `/lock.changed` | 手工按 `stateDigest` 起 Job（Weaver 不打这条） |
+| POST | `/build-report` | builder 兜底钉镜像；`ok`/`ready` 钉，失败不滚 |
+
+builder Job 按 rootless BuildKit 起：uid 1000、`BUILDKITD_FLAGS=--oci-worker-no-process-sandbox`、seccomp/AppArmor Unconfined。还没有 CRD / Job Reconcile。drain 未做。
+
+```bash
+cd operator
+go test ./...
+NAMESPACE=weaver RUNTIME_DEPLOYMENT=weaver-runtime \
+  RUNTIME_IMAGE=registry.example/weaver-runtime \
+  RUNTIME_BASE_IMAGE=registry.example/weaver-runtime-base:dev \
+  BUILDER_IMAGE=registry.example/weaver-runtime-builder:dev \
+  WEAVER_BASE_URL=http://weaver.example WEAVER_TOKEN=secret \
+  WEAVER_RUNTIME_ID=00000000-0000-0000-0000-000000000001 \
+  OPERATOR_URL=http://weaver-runtime-operator.weaver.svc:8080 \
+  go run ./cmd/operator
+```

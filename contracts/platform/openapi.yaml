@@ -1,0 +1,1388 @@
+openapi: 3.1.0
+info:
+  title: Weaver Platform API
+  version: 1.0.0
+  description: >-
+    Stable control-plane and Runtime Adapter boundary. Agent-specific domains
+    and provider-specific implementation types are intentionally excluded.
+servers:
+  - url: http://localhost:8080
+security:
+  - userIdentity: []
+paths:
+  /api/v1/agent-templates:
+    get:
+      operationId: listAgentTemplates
+      summary: listAgentTemplates
+      parameters:
+        - {name: limit, in: query, schema: {type: integer, minimum: 1, maximum: 100, default: 25}}
+        - {name: cursor, in: query, schema: {type: string, maxLength: 2048}}
+      responses:
+        '200':
+          description: Success; mutations replay the original committed result
+          content:
+            application/json:
+              schema:
+                $ref: './schemas/platform-api.schema.json#/$defs/AgentTemplatePage'
+        default:
+          description: Sanitized rejection; publication is not deployment or READY
+          content:
+            application/problem+json:
+              schema:
+                $ref: './schemas/platform-api.schema.json#/$defs/Problem'
+    post:
+      operationId: createAgentTemplate
+      summary: createAgentTemplate
+      parameters:
+        - {name: Idempotency-Key, in: header, required: true, schema: {type: string, minLength: 1, maxLength: 255}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: './schemas/platform-api.schema.json#/$defs/CreateAgentTemplateRequest'
+      responses:
+        '201':
+          description: Created
+          content:
+            application/json:
+              schema:
+                $ref: './schemas/platform-api.schema.json#/$defs/AgentTemplate'
+        '200':
+          description: Success; mutations replay the original committed result
+          content:
+            application/json:
+              schema:
+                $ref: './schemas/platform-api.schema.json#/$defs/AgentTemplate'
+        default:
+          description: Sanitized rejection; publication is not deployment or READY
+          content:
+            application/problem+json:
+              schema:
+                $ref: './schemas/platform-api.schema.json#/$defs/Problem'
+  /api/v1/agent-templates/{id}:
+    get:
+      operationId: getAgentTemplate
+      summary: getAgentTemplate
+      parameters:
+        - {name: id, in: path, required: true, schema: {type: string, format: uuid}}
+      responses:
+        '200':
+          description: Success; mutations replay the original committed result
+          content:
+            application/json:
+              schema:
+                $ref: './schemas/platform-api.schema.json#/$defs/AgentTemplate'
+        default:
+          description: Sanitized rejection; publication is not deployment or READY
+          content:
+            application/problem+json:
+              schema:
+                $ref: './schemas/platform-api.schema.json#/$defs/Problem'
+  /api/v1/agent-templates/{id}/draft:
+    put:
+      operationId: saveAgentTemplateDraft
+      summary: saveAgentTemplateDraft
+      parameters:
+        - {name: id, in: path, required: true, schema: {type: string, format: uuid}}
+        - {name: Idempotency-Key, in: header, required: true, schema: {type: string, minLength: 1, maxLength: 255}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: './schemas/platform-api.schema.json#/$defs/SaveAgentTemplateDraftRequest'
+      responses:
+        '200':
+          description: Success; mutations replay the original committed result
+          content:
+            application/json:
+              schema:
+                $ref: './schemas/platform-api.schema.json#/$defs/AgentTemplate'
+        default:
+          description: Sanitized rejection; publication is not deployment or READY
+          content:
+            application/problem+json:
+              schema:
+                $ref: './schemas/platform-api.schema.json#/$defs/Problem'
+  /api/v1/agent-templates/{id}/versions:
+    get:
+      operationId: listAgentTemplateVersions
+      summary: listAgentTemplateVersions
+      parameters:
+        - {name: id, in: path, required: true, schema: {type: string, format: uuid}}
+        - {name: limit, in: query, schema: {type: integer, minimum: 1, maximum: 100, default: 25}}
+        - {name: cursor, in: query, schema: {type: string, maxLength: 2048}}
+      responses:
+        '200':
+          description: Success; mutations replay the original committed result
+          content:
+            application/json:
+              schema:
+                $ref: './schemas/platform-api.schema.json#/$defs/AgentTemplateVersionPage'
+        default:
+          description: Sanitized rejection; publication is not deployment or READY
+          content:
+            application/problem+json:
+              schema:
+                $ref: './schemas/platform-api.schema.json#/$defs/Problem'
+  /api/v1/agent-templates/{id}/versions/{versionId}:
+    get:
+      operationId: getAgentTemplateVersion
+      summary: getAgentTemplateVersion
+      parameters:
+        - {name: id, in: path, required: true, schema: {type: string, format: uuid}}
+        - {name: versionId, in: path, required: true, schema: {type: string, format: uuid}}
+      responses:
+        '200':
+          description: Success; mutations replay the original committed result
+          content:
+            application/json:
+              schema:
+                $ref: './schemas/platform-api.schema.json#/$defs/AgentTemplateVersion'
+        default:
+          description: Sanitized rejection; publication is not deployment or READY
+          content:
+            application/problem+json:
+              schema:
+                $ref: './schemas/platform-api.schema.json#/$defs/Problem'
+  /api/v1/agent-templates/{id}/publications:
+    post:
+      operationId: publishAgentTemplate
+      summary: publishAgentTemplate
+      parameters:
+        - {name: id, in: path, required: true, schema: {type: string, format: uuid}}
+        - {name: Idempotency-Key, in: header, required: true, schema: {type: string, minLength: 1, maxLength: 255}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: './schemas/platform-api.schema.json#/$defs/CreateAgentTemplatePublicationRequest'
+      responses:
+        '201':
+          description: Created
+          content:
+            application/json:
+              schema:
+                $ref: './schemas/platform-api.schema.json#/$defs/AgentTemplateVersion'
+        '200':
+          description: Success; mutations replay the original committed result
+          content:
+            application/json:
+              schema:
+                $ref: './schemas/platform-api.schema.json#/$defs/AgentTemplateVersion'
+        default:
+          description: Sanitized rejection; publication is not deployment or READY
+          content:
+            application/problem+json:
+              schema:
+                $ref: './schemas/platform-api.schema.json#/$defs/Problem'
+  /api/v1/agents/{agentId}/publications:
+    post:
+      operationId: publishAgentVersion
+      summary: Publish immutable approved prebuilt or declarative Agent data
+      description: >-
+        User identity only. Idempotency scope is principal + agent.publish + key;
+        hash covers agentId and the entire normalized request. A successful retry
+        returns the original version even if the Host is unavailable. A different
+        request under the same key conflicts. Same-agent label/digest uniqueness
+        is unchanged. Stale catalog digest conflicts. Network approval occurs
+        outside the atomic version/content/publication/command/audit transaction.
+        No code download, credential resolution, deployment readiness or Run is
+        implied. Managed versions cannot use the legacy deployment/Run path.
+        Strict UTF-8 JSON only, maximum 4194304 bytes; no Content-Encoding,
+        duplicate keys or unknown fields. Schema semantic bounds are enforced
+        by the shared Agent-data verifier, not solely by generated shape decoders.
+      parameters:
+        - name: agentId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+        - name: Idempotency-Key
+          in: header
+          required: true
+          description: Nonblank, no ISO control characters; one header value.
+          schema: { type: string, minLength: 1, maxLength: 255 }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: ./schemas/platform-api.schema.json#/$defs/CreateAgentPublicationRequest
+      responses:
+        '201':
+          description: Atomically published immutable version
+          content:
+            application/json:
+              schema:
+                $ref: ./schemas/platform-api.schema.json#/$defs/AgentVersion
+        '200':
+          description: Same request replay of original version and creation time
+          content:
+            application/json:
+              schema:
+                $ref: ./schemas/platform-api.schema.json#/$defs/AgentVersion
+        '400':
+          description: Invalid or oversized request, unsupported encoding/media, missing key
+          content:
+            application/problem+json:
+              schema:
+                $ref: ./schemas/platform-api.schema.json#/$defs/PublicationProblem
+        '409':
+          description: Idempotency, stale catalog or existing version/digest conflict
+          content:
+            application/problem+json:
+              schema:
+                $ref: ./schemas/platform-api.schema.json#/$defs/PublicationProblem
+        '422':
+          description: Unapproved composition/artifact/tools/schema
+          content:
+            application/problem+json:
+              schema:
+                $ref: ./schemas/platform-api.schema.json#/$defs/PublicationProblem
+        '503':
+          description: Host unavailable or stored publication integrity cannot be proved
+          content:
+            application/problem+json:
+              schema:
+                $ref: ./schemas/platform-api.schema.json#/$defs/PublicationProblem
+        default:
+          $ref: '#/components/responses/Problem'
+  /api/v1/runtimes/{runtimeId}/agent-catalog:
+    get:
+      operationId: getRuntimeAgentCatalog
+      summary: Get independently operator-approved Agent capabilities and prebuilt documents
+      description: >-
+        Optional composition publicationMode is prebuilt-only for fixed installed
+        Presets or declarative for definition-consuming compositions. Omission
+        preserves legacy declarative behavior without canonical default injection.
+        Agent and template declarative publication against prebuilt-only rejects,
+        including a definition equal to the approved prebuilt data descriptor.
+      parameters:
+        - $ref: '#/components/parameters/RuntimeId'
+      responses:
+        '200':
+          description: Trusted Host catalog with verified digest and restricted Agent-data schema version 1
+          content:
+            application/json:
+              schema:
+                $ref: ./schemas/runtime-adapter.schema.json#/$defs/RuntimeAgentCatalog
+        default:
+          $ref: '#/components/responses/Problem'
+  /api/v1/agents:
+    get:
+      operationId: listAgents
+      responses:
+        '200':
+          description: Agent catalog ordered by creation time
+          content:
+            application/json:
+              schema:
+                $ref: ./schemas/platform-api.schema.json#/$defs/AgentCollection
+        default:
+          $ref: '#/components/responses/Problem'
+    post:
+      operationId: createAgent
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: ./schemas/platform-api.schema.json#/$defs/CreateAgentRequest
+      responses:
+        '201':
+          description: Agent created
+          content:
+            application/json:
+              schema:
+                $ref: ./schemas/platform-api.schema.json#/$defs/AgentDefinition
+        default:
+          $ref: '#/components/responses/Problem'
+  /api/v1/agents/{agentId}/versions:
+    get:
+      operationId: listAgentVersions
+      parameters:
+        - $ref: '#/components/parameters/AgentId'
+      responses:
+        '200':
+          description: Immutable versions for one Agent ordered newest first
+          content:
+            application/json:
+              schema:
+                $ref: ./schemas/platform-api.schema.json#/$defs/AgentVersionCollection
+        default:
+          $ref: '#/components/responses/Problem'
+    post:
+      operationId: createAgentVersion
+      parameters:
+        - $ref: '#/components/parameters/AgentId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: ./schemas/platform-api.schema.json#/$defs/CreateAgentVersionRequest
+      responses:
+        '201':
+          description: Immutable version created
+          content:
+            application/json:
+              schema:
+                $ref: ./schemas/platform-api.schema.json#/$defs/AgentVersion
+        default:
+          $ref: '#/components/responses/Problem'
+  /api/v1/runtimes:
+    get:
+      operationId: listRuntimes
+      responses:
+        '200':
+          description: Runtime registry ordered by creation time
+          content:
+            application/json:
+              schema:
+                $ref: ./schemas/runtime-adapter.schema.json#/$defs/RuntimeCollection
+        default:
+          $ref: '#/components/responses/Problem'
+    post:
+      operationId: registerRuntime
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: ./schemas/runtime-adapter.schema.json#/$defs/RuntimeRegistration
+      responses:
+        '201':
+          description: Runtime registered
+          content:
+            application/json:
+              schema:
+                $ref: ./schemas/runtime-adapter.schema.json#/$defs/Runtime
+        default:
+          $ref: '#/components/responses/Problem'
+  /internal/v1/runtimes/{runtimeId}/heartbeat:
+    post:
+      operationId: heartbeatRuntime
+      description: >-
+        Records one observation for the registered logical Runtime instance. Each
+        Gateway process reports a fresh incarnationId and the SHA-256 identity of
+        its trusted Runtime configuration; observations do not activate an Agent
+        catalog generation by themselves.
+      security:
+        - runtimeCredential: []
+      parameters:
+        - $ref: '#/components/parameters/RuntimeId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: ./schemas/runtime-adapter.schema.json#/$defs/RuntimeHeartbeat
+      responses:
+        '204':
+          description: Heartbeat accepted
+        default:
+          $ref: '#/components/responses/Problem'
+  /api/v1/deployments/{deploymentId}/invocation-key:
+    parameters:
+      - name: deploymentId
+        in: path
+        required: true
+        schema: { type: string, format: uuid }
+    get:
+      operationId: getDeploymentInvocationKey
+      description: Existing unbound Deployments return null. Authorize before resource lookup; platform-role access is not production tenant ACL.
+      responses:
+        '200':
+          description: Authoritative optional immutable binding
+          content:
+            application/json:
+              schema:
+                $ref: ./schemas/platform-api.schema.json#/$defs/DeploymentInvocationKey
+        default:
+          $ref: '#/components/responses/Problem'
+    put:
+      operationId: bindDeploymentInvocationKey
+      description: >-
+        Bind once, instance-wide unique, without trimming or case folding. No rename,
+        unbind, rebind or deletion. Exact pair replay returns 200, first binding 201,
+        collisions 409 without the competing resource identity. Does not start a Run
+        or imply READY. UTF-8 application/json only, <=4194304 bytes; unknown/duplicate
+        fields, trailing tokens and Content-Encoding rejected with sanitized 400.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: ./schemas/platform-api.schema.json#/$defs/BindDeploymentInvocationKeyRequest
+      responses:
+        '201':
+          description: Immutable binding created
+          content:
+            application/json:
+              schema:
+                $ref: ./schemas/platform-api.schema.json#/$defs/DeploymentInvocationKey
+        '200':
+          description: Identical binding replay
+          content:
+            application/json:
+              schema:
+                $ref: ./schemas/platform-api.schema.json#/$defs/DeploymentInvocationKey
+        default:
+          $ref: '#/components/responses/Problem'
+  /api/v1/deployments/by-key/{invocationKey}/runs:
+    post:
+      operationId: createRunByInvocationKey
+      description: >-
+        Authorize then resolve the immutable key, never fall back to names or another
+        Runtime. Same principal/Idempotency-Key/Deployment/input shares the original
+        Run with POST /api/v1/runs (200 replay), including after readiness changes.
+        New managed Runs require exact READY; changed input/target conflicts (409).
+        Unknown binding is 404. Key is not a credential. Caller tokens are not forwarded
+        to MCP. Current local platform-role authentication is not production tenant ACL.
+        Reject duplicate Idempotency-Key headers, non-UTF-8 JSON, Content-Encoding,
+        bodies over 4194304 bytes, unknown/duplicate fields and trailing tokens (400).
+        Optional query waitSeconds is InvocationRunWaitQuery; default 0 keeps the
+        immediate 201/200 create projection. 1-30 waits for SUCCEEDED/FAILED/CANCELLED
+        without occupying the request thread; a hit is 200 with the same body as
+        GET /api/v1/runs/{runId}. Timeout is 202 with the in-flight projection and
+        runId. Illegal waitSeconds is 400 and must not create a Run.
+        UUID POST /api/v1/runs is unchanged.
+      parameters:
+        - name: invocationKey
+          in: path
+          required: true
+          schema: { type: string, minLength: 3, maxLength: 64, pattern: '^[a-z][a-z0-9-]{2,63}(?![\s\S])' }
+        - name: Idempotency-Key
+          in: header
+          required: true
+          description: Nonblank; retain for the same intentional operation after timeout. A new business operation needs a new key.
+          schema: { type: string, minLength: 1, maxLength: 255 }
+        - name: waitSeconds
+          in: query
+          required: false
+          description: >-
+            Optional wait on this by-key create only. Default 0 is the current
+            immediate create/replay. Constraints match InvocationRunWaitQuery.
+          schema:
+            $ref: ./schemas/platform-api.schema.json#/$defs/InvocationRunWaitQuery/properties/waitSeconds
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: ./schemas/platform-api.schema.json#/$defs/CreateRunByInvocationKeyRequest
+      responses:
+        '201':
+          description: Run created with one dispatch outbox event; waitSeconds omitted or 0
+          content:
+            application/json:
+              schema:
+                $ref: ./schemas/platform-api.schema.json#/$defs/Run
+        '200':
+          description: Original Run replay, or waitSeconds 1-30 observed a terminal Run; body matches GET /api/v1/runs/{runId}
+          content:
+            application/json:
+              schema:
+                $ref: ./schemas/platform-api.schema.json#/$defs/Run
+        '202':
+          description: waitSeconds 1-30 timed out; in-flight Run projection still identifies the Run
+          content:
+            application/json:
+              schema:
+                $ref: ./schemas/platform-api.schema.json#/$defs/Run
+        default:
+          $ref: '#/components/responses/Problem'
+  /api/v1/deployments:
+    get:
+      operationId: listDeployments
+      responses:
+        '200':
+          description: Deployments ordered by creation time
+          content:
+            application/json:
+              schema:
+                $ref: ./schemas/platform-api.schema.json#/$defs/DeploymentCollection
+        default:
+          $ref: '#/components/responses/Problem'
+    post:
+      operationId: createDeployment
+      description: >-
+        Managed Agent data requires Idempotency-Key and the exact controlled
+        CreateManagedDeploymentRequest configuration. Atomically persists deployment,
+        selected revision, immutable bundle and a dedicated admission job, initially pending.
+        Same principal/key/request returns the original deployment even if Host is offline.
+        Legacy deployments keep their existing configuration and key-optional behavior.
+      parameters:
+        - name: Idempotency-Key
+          in: header
+          required: false
+          description: Required for managed Agent Versions, optional for legacy deployments.
+          schema: { type: string, minLength: 1, maxLength: 255 }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: ./schemas/platform-api.schema.json#/$defs/CreateDeploymentRequest
+      responses:
+        '200':
+          description: Original managed deployment returned for identical command replay
+          content:
+            application/json:
+              schema:
+                $ref: ./schemas/platform-api.schema.json#/$defs/Deployment
+        '201':
+          description: Deployment and first immutable revision created
+          content:
+            application/json:
+              schema:
+                $ref: ./schemas/platform-api.schema.json#/$defs/Deployment
+        default:
+          $ref: '#/components/responses/Problem'
+  /api/v1/deployments/{deploymentId}/admission:
+    parameters:
+      - { name: deploymentId, in: path, required: true, schema: { type: string, format: uuid } }
+    get:
+      operationId: getDeploymentAdmission
+      description: Exact managed revision admission observation; no bundle/prompt/policy/endpoint projection. Legacy or missing admission returns 404.
+      responses:
+        '200':
+          description: Data-only admission observation, not execution health
+          content:
+            application/json:
+              schema:
+                $ref: ./schemas/platform-api.schema.json#/$defs/DeploymentAdmission
+        default:
+          $ref: '#/components/responses/Problem'
+  /api/v1/deployments/{deploymentId}/admission/retry:
+    parameters:
+      - { name: deploymentId, in: path, required: true, schema: { type: string, format: uuid } }
+    post:
+      operationId: retryDeploymentAdmission
+      description: Requeue stopped unknown/rejected admission using the same immutable bundle; pending, scheduled retry and ready are idempotent no-ops. Never creates a Run or inference.
+      responses:
+        '200':
+          description: Current admission observation
+          content:
+            application/json:
+              schema:
+                $ref: ./schemas/platform-api.schema.json#/$defs/DeploymentAdmission
+        default:
+          $ref: '#/components/responses/Problem'
+  /api/v1/runs:
+    get:
+      operationId: listRuns
+      description: >-
+        Authorized platform-wide visibility, ordered by (createdAt,id) descending.
+        Cursor is versioned, opaque and bound to normalized filters; it is neither
+        authorization nor a snapshot. Changing status can remove rows while paging.
+        createdAfter is inclusive, createdBefore exclusive. Invalid filters or
+        malformed/mismatched cursor return 400 application/problem+json.
+      parameters:
+        - { name: runId, in: query, schema: { type: string, format: uuid } }
+        - { name: status, in: query, schema: { $ref: './schemas/runtime-adapter.schema.json#/$defs/RunStatus' } }
+        - { name: agentId, in: query, schema: { type: string, format: uuid } }
+        - { name: deploymentId, in: query, schema: { type: string, format: uuid } }
+        - { name: runtimeId, in: query, schema: { type: string, format: uuid } }
+        - { name: createdAfter, in: query, schema: { type: string, format: date-time } }
+        - { name: createdBefore, in: query, schema: { type: string, format: date-time } }
+        - { name: cursor, in: query, schema: { type: string, minLength: 1, maxLength: 2048 } }
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 100, default: 25 } }
+      responses:
+        '200':
+          description: One page without input, result or private execution state
+          content:
+            application/json:
+              schema:
+                $ref: ./schemas/platform-api.schema.json#/$defs/RunCollection
+        default:
+          $ref: '#/components/responses/Problem'
+    post:
+      operationId: createRun
+      parameters:
+        - name: Idempotency-Key
+          in: header
+          required: true
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 255
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: ./schemas/platform-api.schema.json#/$defs/CreateRunRequest
+      responses:
+        '201':
+          description: Run created
+          content:
+            application/json:
+              schema:
+                $ref: ./schemas/platform-api.schema.json#/$defs/Run
+        default:
+          $ref: '#/components/responses/Problem'
+  /api/v1/runs/{runId}:
+    get:
+      operationId: getRun
+      parameters:
+        - $ref: '#/components/parameters/RunId'
+      responses:
+        '200':
+          description: Run
+          content:
+            application/json:
+              schema:
+                $ref: ./schemas/platform-api.schema.json#/$defs/Run
+        default:
+          $ref: '#/components/responses/Problem'
+  /api/v1/runs/{runId}/events:
+    get:
+      operationId: listRunEvents
+      description: >-
+        JSON remains a batch after afterCursor. Accept text/event-stream to follow
+        the same RunEvent objects as SSE; id is the integer cursor. Last-Event-ID
+        wins over afterCursor. Closing the stream does not cancel the Run.
+      parameters:
+        - $ref: '#/components/parameters/RunId'
+        - name: afterCursor
+          in: query
+          schema:
+            type: integer
+            minimum: 0
+        - name: Last-Event-ID
+          in: header
+          schema: { type: string, minLength: 1, maxLength: 64 }
+      responses:
+        '200':
+          description: Ordered normalized events
+          content:
+            application/json:
+              schema:
+                $ref: ./schemas/runtime-adapter.schema.json#/$defs/RunEventBatch
+            text/event-stream:
+              schema:
+                type: string
+                description: SSE frames; data JSON is RunEvent; id is the integer cursor
+        default:
+          $ref: '#/components/responses/Problem'
+  /api/v1/runs/{runId}/cancel:
+    post:
+      operationId: cancelRun
+      parameters:
+        - $ref: '#/components/parameters/RunId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: ./schemas/runtime-adapter.schema.json#/$defs/RunCancel
+      responses:
+        '202':
+          description: Cancellation accepted or already terminal
+        default:
+          $ref: '#/components/responses/Problem'
+  /api/v1/runs/{runId}/studio-link:
+    get:
+      operationId: getStudioLink
+      description: >-
+        Optional compatibility UI integration. Studio navigation is not part of
+        the Run execution contract; a Pi Runtime may report it unavailable and
+        is not required to implement provider Session persistence or deep linking.
+      parameters:
+        - $ref: '#/components/parameters/RunId'
+      responses:
+        '200':
+          description: Authorized Studio availability and link
+          content:
+            application/json:
+              schema:
+                $ref: ./schemas/platform-api.schema.json#/$defs/StudioLink
+        default:
+          $ref: '#/components/responses/Problem'
+  /internal/v1/runs/{runId}/events:
+    post:
+      operationId: appendRunEvents
+      description: >-
+        Appends normalized Runtime events idempotently. An exact replay with
+        the same runId, sessionId, cursor, type, occurredAt, and payload is
+        ignored. Reusing a cursor with a different type, occurredAt, or payload
+        is rejected and audited. In v1 sessionId is an adapter correlation key,
+        not a requirement for provider Session storage; a Pi Runtime may map its
+        stable worker execution identity into this field.
+      security:
+        - runtimeCredential: []
+      parameters:
+        - $ref: '#/components/parameters/RunId'
+        - name: Idempotency-Key
+          in: header
+          required: false
+          description: >-
+            Stable operation identity for durable Runtime retries. Replaying the same
+            key and semantic body is a no-op; reusing it with different content is 409.
+            Events and result use independent key scopes. Legacy callers may omit it.
+          schema: { type: string, minLength: 1, maxLength: 255 }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: ./schemas/runtime-adapter.schema.json#/$defs/RunEventBatch
+      responses:
+        '204':
+          description: New events appended or exact event replays ignored
+        '409':
+          description: Cursor reused with conflicting event content; rejected and audited
+          content:
+            application/problem+json:
+              schema:
+                $ref: ./schemas/platform-api.schema.json#/$defs/Problem
+        default:
+          $ref: '#/components/responses/Problem'
+  /internal/v1/runs/{runId}/result:
+    post:
+      operationId: completeRun
+      security:
+        - runtimeCredential: []
+      parameters:
+        - $ref: '#/components/parameters/RunId'
+        - name: Idempotency-Key
+          in: header
+          required: false
+          description: >-
+            Stable operation identity for durable Runtime retries. Replaying the same
+            key and semantic body is a no-op; reusing it with different content is 409.
+            Events and result use independent key scopes. Legacy callers may omit it.
+          schema: { type: string, minLength: 1, maxLength: 255 }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: ./schemas/runtime-adapter.schema.json#/$defs/RunResult
+      responses:
+        '204':
+          description: Result accepted idempotently
+        '409':
+          description: Result or idempotency key conflicts with existing callback state; rejected and audited
+          content:
+            application/problem+json:
+              schema:
+                $ref: ./schemas/platform-api.schema.json#/$defs/Problem
+        default:
+          $ref: '#/components/responses/Problem'
+  /runtime/v1/runs:
+    post:
+      operationId: submitRuntimeRun
+      security:
+        - platformCredential: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: ./schemas/runtime-adapter.schema.json#/$defs/RunSubmit
+      responses:
+        '202':
+          description: Run accepted idempotently by runId
+          content:
+            application/json:
+              schema:
+                $ref: ./schemas/runtime-adapter.schema.json#/$defs/RunAccepted
+        default:
+          $ref: '#/components/responses/Problem'
+  /runtime/v1/runs/{runId}:
+    get:
+      operationId: getRuntimeRunStatus
+      security:
+        - platformCredential: []
+      parameters:
+        - $ref: '#/components/parameters/RunId'
+      responses:
+        '200':
+          description: Runtime projection of the run
+          content:
+            application/json:
+              schema:
+                $ref: ./schemas/runtime-adapter.schema.json#/$defs/RunStatusReport
+        default:
+          $ref: '#/components/responses/Problem'
+  /runtime/v1/runs/{runId}/result:
+    get:
+      operationId: getRuntimeRunResult
+      description: >-
+        Reads the durable terminal result without launching, replaying, or
+        otherwise changing the Run. A pending Run returns 204 and must not be
+        cached so a later poll can observe terminal settlement.
+      security:
+        - platformCredential: []
+      parameters:
+        - $ref: '#/components/parameters/RunId'
+      responses:
+        '200':
+          description: Durable terminal result
+          content:
+            application/json:
+              schema:
+                $ref: ./schemas/runtime-adapter.schema.json#/$defs/RunResult
+        '204':
+          description: Run exists but has no durable terminal result yet
+          headers:
+            Cache-Control:
+              description: Prevents a pending observation from hiding a later terminal result
+              schema:
+                type: string
+                const: no-store
+        '400':
+          $ref: '#/components/responses/Problem'
+        '401':
+          $ref: '#/components/responses/Problem'
+        '404':
+          $ref: '#/components/responses/Problem'
+        '500':
+          $ref: '#/components/responses/Problem'
+  /runtime/v1/runs/{runId}/events:
+    get:
+      operationId: listRuntimeRunEvents
+      description: >-
+        Reads at most 1000 durable normalized events strictly after the
+        exclusive cursor. Omitting after reads from the beginning. This
+        observation does not launch or replay the Run.
+      security:
+        - platformCredential: []
+      parameters:
+        - $ref: '#/components/parameters/RunId'
+        - name: after
+          in: query
+          required: false
+          description: Exclusive event cursor; -1 starts before the first event
+          schema:
+            type: integer
+            minimum: -1
+            default: -1
+      responses:
+        '200':
+          description: Cursor-ordered durable event page
+          content:
+            application/json:
+              schema:
+                $ref: ./schemas/runtime-adapter.schema.json#/$defs/RunEventBatch
+        '400':
+          $ref: '#/components/responses/Problem'
+        '401':
+          $ref: '#/components/responses/Problem'
+        '404':
+          $ref: '#/components/responses/Problem'
+        '500':
+          $ref: '#/components/responses/Problem'
+  /runtime/v1/recovery/candidates:
+    get:
+      operationId: listRuntimeRecoveryCandidates
+      description: >-
+        Lists bounded durable Run identities that require read-only
+        reconciliation. Candidate discovery never launches or replays a Run.
+      security:
+        - platformCredential: []
+      parameters:
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 1024
+            default: 32
+      responses:
+        '200':
+          description: Bounded unique recovery candidates
+          content:
+            application/json:
+              schema:
+                $ref: ./schemas/runtime-adapter.schema.json#/$defs/RuntimeRecoveryCandidates
+        '400':
+          $ref: '#/components/responses/Problem'
+        '401':
+          $ref: '#/components/responses/Problem'
+        '500':
+          $ref: '#/components/responses/Problem'
+  /runtime/v1/runs/{runId}/recovery:
+    get:
+      operationId: getRuntimeRecoveryObservation
+      description: >-
+        Reads durable execution evidence for one Run without submitting,
+        retrying, or replaying provider work. AMBIGUOUS remains non-terminal.
+      security:
+        - platformCredential: []
+      parameters:
+        - $ref: '#/components/parameters/RunId'
+      responses:
+        '200':
+          description: Durable provider-neutral recovery observation
+          content:
+            application/json:
+              schema:
+                $ref: ./schemas/runtime-adapter.schema.json#/$defs/RuntimeRecoveryObservation
+        '400':
+          $ref: '#/components/responses/Problem'
+        '401':
+          $ref: '#/components/responses/Problem'
+        '404':
+          $ref: '#/components/responses/Problem'
+        '500':
+          $ref: '#/components/responses/Problem'
+  /runtime/v1/runs/{runId}/cancel:
+    post:
+      operationId: cancelRuntimeRun
+      security:
+        - platformCredential: []
+      parameters:
+        - $ref: '#/components/parameters/RunId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: ./schemas/runtime-adapter.schema.json#/$defs/RunCancel
+      responses:
+        '202':
+          description: Cancellation accepted idempotently
+        default:
+          $ref: '#/components/responses/Problem'
+  /api/v1/agents/{agentId}:
+    get:
+      operationId: getAgent
+      parameters:
+        - { name: agentId, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        '200':
+          description: Authorized resource detail; Run lineage uses its recorded revision
+          content:
+            application/json:
+              schema:
+                $ref: ./schemas/platform-api.schema.json#/$defs/AgentDefinition
+        default:
+          $ref: '#/components/responses/Problem'
+  /api/v1/runtimes/{runtimeId}:
+    get:
+      operationId: getRuntime
+      parameters:
+        - { name: runtimeId, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        '200':
+          description: Authorized resource detail; Run lineage uses its recorded revision
+          content:
+            application/json:
+              schema:
+                $ref: ./schemas/runtime-adapter.schema.json#/$defs/Runtime
+        default:
+          $ref: '#/components/responses/Problem'
+  /api/v1/deployments/{deploymentId}:
+    get:
+      operationId: getDeployment
+      parameters:
+        - { name: deploymentId, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        '200':
+          description: Authorized resource detail; Run lineage uses its recorded revision. Optional mcpServers is a safe non-secret projection (capability being added).
+          content:
+            application/json:
+              schema:
+                $ref: ./schemas/platform-api.schema.json#/$defs/DeploymentDetail
+        default:
+          $ref: '#/components/responses/Problem'
+  /api/v1/agent-versions/{agentVersionId}/remote-mcp-slots:
+    parameters:
+      - { name: agentVersionId, in: path, required: true, schema: { type: string, format: uuid } }
+    get:
+      operationId: getAgentVersionRemoteMcpSlots
+      description: >-
+        Extension-declared remote MCP config slots for Deploy UI/API fill.
+        Control-plane metadata; not part of agent-data digest. Capability being added (weaver-000062).
+      responses:
+        '200':
+          description: Slot templates for the Agent Version
+          content:
+            application/json:
+              schema:
+                $ref: ./schemas/platform-api.schema.json#/$defs/RemoteMcpSlotsResponse
+        default:
+          $ref: '#/components/responses/Problem'
+    put:
+      operationId: replaceAgentVersionRemoteMcpSlots
+      description: >-
+        Replace Extension remote MCP slot templates for an Agent Version.
+        Does not mutate agent-data digest. Capability being added (weaver-000062).
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: ./schemas/platform-api.schema.json#/$defs/ReplaceRemoteMcpSlotsRequest
+      responses:
+        '200':
+          description: Updated slot templates
+          content:
+            application/json:
+              schema:
+                $ref: ./schemas/platform-api.schema.json#/$defs/RemoteMcpSlotsResponse
+        default:
+          $ref: '#/components/responses/Problem'
+  /api/v1/runs/{runId}/lineage:
+    get:
+      operationId: getRunLineage
+      parameters:
+        - { name: runId, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        '200':
+          description: Authorized resource detail; Run lineage uses its recorded revision
+          content:
+            application/json:
+              schema:
+                $ref: ./schemas/platform-api.schema.json#/$defs/RunSummary
+        default:
+          $ref: '#/components/responses/Problem'
+  /api/v1/conversations:
+    post:
+      operationId: createConversation
+      summary: createConversation
+      description: >-
+        Creates a platform-managed conversation and freezes the deployment's active
+        revision. Requires exactly one Idempotency-Key; replaying the same
+        principal/key/body returns the original conversation, a changed body is a
+        409. A deployment without an active revision returns 404.
+      parameters:
+        - {name: Idempotency-Key, in: header, required: true, schema: {type: string, minLength: 1, maxLength: 255}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: './schemas/platform-api.schema.json#/$defs/CreateConversationRequest'
+      responses:
+        '201':
+          description: Conversation created; the revision is frozen
+          content:
+            application/json:
+              schema:
+                $ref: './schemas/platform-api.schema.json#/$defs/Conversation'
+        default:
+          $ref: '#/components/responses/Problem'
+  /api/v1/conversations/{conversationId}:
+    get:
+      operationId: getConversation
+      summary: getConversation
+      parameters:
+        - {name: conversationId, in: path, required: true, schema: {type: string, format: uuid}}
+      responses:
+        '200':
+          description: Conversation projection
+          content:
+            application/json:
+              schema:
+                $ref: './schemas/platform-api.schema.json#/$defs/Conversation'
+        default:
+          $ref: '#/components/responses/Problem'
+  /api/v1/conversations/{conversationId}/turns:
+    get:
+      operationId: listConversationTurns
+      summary: listConversationTurns
+      description: >-
+        Turns in ascending seq order. state is projected from the bound Run, so a
+        completed Run reports DONE without a second turn state machine.
+      parameters:
+        - {name: conversationId, in: path, required: true, schema: {type: string, format: uuid}}
+      responses:
+        '200':
+          description: Conversation turns
+          content:
+            application/json:
+              schema:
+                $ref: './schemas/platform-api.schema.json#/$defs/ConversationTurnCollection'
+        default:
+          $ref: '#/components/responses/Problem'
+    post:
+      operationId: submitConversationTurn
+      summary: submitConversationTurn
+      description: >-
+        Admits one turn and creates exactly one Run. Requires exactly one
+        Idempotency-Key, used as the conversation-scoped requestId. Submissions for
+        one conversation are serialized: while a Run is non-terminal the next turn
+        returns 409 busy; a closed conversation returns 409 closed; replaying the
+        same requestId with a different body returns 409.
+      parameters:
+        - {name: conversationId, in: path, required: true, schema: {type: string, format: uuid}}
+        - {name: Idempotency-Key, in: header, required: true, schema: {type: string, minLength: 1, maxLength: 255}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: './schemas/platform-api.schema.json#/$defs/SubmitConversationTurnRequest'
+      responses:
+        '202':
+          description: Turn admitted and its Run created
+          content:
+            application/json:
+              schema:
+                $ref: './schemas/platform-api.schema.json#/$defs/ConversationTurn'
+        default:
+          $ref: '#/components/responses/Problem'
+  /api/v1/conversations/{conversationId}/events:
+    get:
+      operationId: listConversationEvents
+      summary: listConversationEvents
+      description: >-
+        Events of every turn in one conversation, ordered by (turnSeq, cursor).
+        afterCursor is an opaque "<turnSeq>:<runCursor>" position returned as
+        nextCursor; omitting it starts at the beginning. Accept text/event-stream
+        to follow the same ConversationEvent objects as SSE across turns; id is
+        the opaque cursor. Last-Event-ID wins over afterCursor. The stream stays
+        open across turns until the client disconnects, the conversation is
+        CLOSED, or idle timeout. Closing the stream does not close the conversation.
+        Payloads are normalized Run evidence and never contain credentials.
+      parameters:
+        - {name: conversationId, in: path, required: true, schema: {type: string, format: uuid}}
+        - {name: afterCursor, in: query, schema: {type: string, minLength: 1, maxLength: 64}}
+        - {name: Last-Event-ID, in: header, schema: {type: string, minLength: 1, maxLength: 64}}
+      responses:
+        '200':
+          description: Ordered conversation events
+          content:
+            application/json:
+              schema:
+                $ref: './schemas/platform-api.schema.json#/$defs/ConversationEventPage'
+            text/event-stream:
+              schema:
+                type: string
+                description: SSE frames; data JSON is ConversationEvent; id is the opaque cursor
+        default:
+          $ref: '#/components/responses/Problem'
+  /api/v1/conversations/{conversationId}/close:
+    post:
+      operationId: closeConversation
+      summary: closeConversation
+      description: >-
+        Closes a conversation. Closing an already closed conversation is idempotent
+        and returns the stored projection. A closed conversation accepts no turns.
+      parameters:
+        - {name: conversationId, in: path, required: true, schema: {type: string, format: uuid}}
+      responses:
+        '200':
+          description: Closed conversation projection
+          content:
+            application/json:
+              schema:
+                $ref: './schemas/platform-api.schema.json#/$defs/Conversation'
+        default:
+          $ref: '#/components/responses/Problem'
+  /api/v1/lockfiles/contributions:
+    post:
+      operationId: registerLockfileContribution
+      summary: Register a validated pnpm lock contribution
+      description: >-
+        Platform-user registration of one immutable contribution. Exact pin is
+        required. A new union digest emits lock.changed. This operation never
+        allocates lockVersion; Weaver assigns versions only after a successful
+        builder callback.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: './schemas/platform-api.schema.json#/$defs/LockfileContributionRequest'
+      responses:
+        '201':
+          description: Contribution inserted and current state updated
+          content:
+            application/json:
+              schema:
+                $ref: './schemas/platform-api.schema.json#/$defs/LockfileContribution'
+        '200':
+          description: Identical contribution replay; created is false
+          content:
+            application/json:
+              schema:
+                $ref: './schemas/platform-api.schema.json#/$defs/LockfileContribution'
+        '400':
+          $ref: '#/components/responses/LockfileProblem'
+        '409':
+          $ref: '#/components/responses/LockfileProblem'
+        '422':
+          $ref: '#/components/responses/LockfileProblem'
+        default:
+          $ref: '#/components/responses/LockfileProblem'
+  /internal/v1/lockfiles/latest:
+    get:
+      operationId: getLockfileLatest
+      summary: Get the current lock union and ready version split
+      description: >-
+        B2: content and stateDigest are always the current union, including
+        pending, building, and failed. lockVersion is set only when that digest
+        is ready; otherwise it is null and must not copy the previous ready
+        version. lastReadyLockVersion is the last successful Weaver-assigned
+        version still running in the cluster.
+      security:
+        - runtimeCredential: []
+      responses:
+        '200':
+          description: Current lock state with B2 version split
+          content:
+            application/json:
+              schema:
+                $ref: './schemas/platform-api.schema.json#/$defs/LockfileLatest'
+        '404':
+          $ref: '#/components/responses/Problem'
+        default:
+          $ref: '#/components/responses/LockfileProblem'
+  /internal/v1/lockfiles/{version}:
+    get:
+      operationId: getLockfileVersion
+      summary: Get a historical Weaver-assigned ready lock
+      description: >-
+        Reads an immutable ready artifact by Weaver-assigned lockVersion.
+        There is no rollback mutation; restore by re-registering historical
+        content through the ordinary contribution flow.
+      security:
+        - runtimeCredential: []
+      parameters:
+        - name: version
+          in: path
+          required: true
+          schema: { type: integer, format: int64, minimum: 1 }
+      responses:
+        '200':
+          description: Historical ready lock content
+          content:
+            application/json:
+              schema:
+                $ref: './schemas/platform-api.schema.json#/$defs/LockfileVersion'
+        '400':
+          $ref: '#/components/responses/LockfileProblem'
+        '404':
+          $ref: '#/components/responses/Problem'
+        default:
+          $ref: '#/components/responses/LockfileProblem'
+  /internal/v1/lockfiles/events:
+    get:
+      operationId: listLockfileEvents
+      summary: List lock.changed and lock.updated after a cursor
+      description: >-
+        Operator cursor over independent lock_event rows. lock.changed carries
+        a new current digest; lock.updated carries the Weaver-assigned
+        lockVersion after a successful build.
+      security:
+        - runtimeCredential: []
+      parameters:
+        - name: after
+          in: query
+          required: false
+          schema: { type: integer, format: int64, minimum: 0, default: 0 }
+      responses:
+        '200':
+          description: Subsequent lock events, oldest first, at most 1000
+          content:
+            application/json:
+              schema:
+                $ref: './schemas/platform-api.schema.json#/$defs/LockfileEventList'
+        '400':
+          $ref: '#/components/responses/LockfileProblem'
+        default:
+          $ref: '#/components/responses/LockfileProblem'
+  /internal/v1/lockfiles/builds:
+    post:
+      operationId: reportLockfileBuild
+      summary: Report builder outcome without allocating lockVersion
+      description: >-
+        B1: the request must not include lockVersion. On success Weaver
+        allocates a monotonic BIGINT, persists the ready artifact, and returns
+        that version. Replaying the same stateDigest reuses the existing
+        version. Failure does not allocate a version.
+      security:
+        - runtimeCredential: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: './schemas/platform-api.schema.json#/$defs/LockfileBuildRequest'
+      responses:
+        '200':
+          description: Assigned or replayed lockVersion on success; null version on failure
+          content:
+            application/json:
+              schema:
+                $ref: './schemas/platform-api.schema.json#/$defs/LockfileBuildResult'
+        '400':
+          $ref: '#/components/responses/LockfileProblem'
+        '409':
+          $ref: '#/components/responses/LockfileProblem'
+        default:
+          $ref: '#/components/responses/LockfileProblem'
+components:
+  parameters:
+    AgentId:
+      name: agentId
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    RuntimeId:
+      name: runtimeId
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    IdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: true
+      description: Nonblank stable command identity; preserve it when the outcome is unknown.
+      schema:
+        type: string
+        minLength: 1
+        maxLength: 255
+    RunId:
+      name: runId
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+  responses:
+    LockfileProblem:
+      description: Sanitized lockfile rejection with a stable code
+      content:
+        application/problem+json:
+          schema:
+            $ref: ./schemas/platform-api.schema.json#/$defs/LockfileProblem
+    Problem:
+      description: RFC 9457 problem detail
+      content:
+        application/problem+json:
+          schema:
+            $ref: ./schemas/platform-api.schema.json#/$defs/Problem
+  securitySchemes:
+    userIdentity:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: >-
+        OIDC-friendly end-user access token accepted by the Weaver control
+        plane. Issuer, audience, and authorization policy are deployment
+        concerns. This credential is not accepted for Runtime callbacks.
+    runtimeCredential:
+      type: http
+      scheme: bearer
+      description: >-
+        Runtime workload credential used only for Runtime-to-Platform
+        heartbeat and callback operations.
+    platformCredential:
+      type: http
+      scheme: bearer
+      description: >-
+        Platform workload credential used only for Platform-to-Runtime
+        dispatch, status, and cancellation operations.

@@ -1,0 +1,60 @@
+# 架构
+
+Weaver 执行面依赖交付：**Weaver 出 lock，builder 出镜像，operator 滚动。** 构建不放进 Weaver 仓库。`weaver-runtime-builder` 和 operator 同一仓库，产物是独立的 Job 镜像。
+
+JSON 字段见 [contract.md](contract.md)。契约 SSOT 是 Weaver MR 55。
+
+```mermaid
+flowchart LR
+  Operator -->|"GET /internal/v1/lockfiles/events"| Weaver
+  Weaver -->|"lock.changed"| Operator
+  Operator -->|"Job wrt-b-digest"| Builder
+  Builder -->|"GET /internal/v1/lockfiles/latest"| Weaver
+  Builder -->|"BuildKit push"| Registry
+  Builder -->|"POST /internal/v1/lockfiles/builds ready/failed"| Weaver
+  Weaver -->|"lock.updated imageRef"| Operator
+  Operator -->|"pin imageRef"| Runtime
+  Runtime -->|"latest@sha256"| Pods
+```
+
+## 组件
+
+| 组件 | 在哪 | 职责 |
+|------|------|------|
+| Weaver | 本仓库外 | 校验注册、合并 lock、算 `stateDigest`、发 lockfile 事件、提供 latest、收 `/builds`、赋 `lockVersion`。不跑 install。 |
+| operator | `operator/` | 选主轮询 events：`lock.changed` 按 digest 幂等起 builder Job，`lock.updated` 把 Runtime Deployment 钉成 `imageRef`。HTTP 用标准库，不上 Gin。 |
+| builder | `builder/` | 一次性 Job：拉 latest、frozen install、rootless BuildKit 打镜像、push、向 Weaver `/builds` 回报。跑完退出。 |
+| Runtime | 集群里已有 Deployment | 跑 `latest@sha256`。HPA 扩出来的 Pod 拉当前 digest，进来 Ready，不再安装。 |
+
+lock 全文只在 Weaver 和 builder 之间走，不进 operator，不进 ConfigMap / git。
+
+## 流程
+
+1. Agent 注册 → Weaver 校验（exact pin、同 Version 不可变）。只更新当前 lock 状态并算出 `stateDigest`，**不发 lockfile 快照，Weaver 不跑 install**。
+2. operator 选主轮询 `GET /internal/v1/lockfiles/events?after=`（Bearer + `X-Weaver-Runtime-Id`）。
+3. `lock.changed`：operator 按 `stateDigest` 起 Job `wrt-b-<16 hex>`。同 digest 已有未失败 Job 则跳过；连续注册合成一次构建。
+4. builder → Weaver：`GET /internal/v1/lockfiles/latest`，按 `content` frozen install。digest 与 Job 不一致则跳过。
+5. builder 用 rootless BuildKit（`buildctl-daemonless.sh`）打运行时镜像：只含运行时 + 依赖，不含 smoke、不含 lockfile。push 到同一个镜像名。
+6. builder → Weaver：`POST /internal/v1/lockfiles/builds`，成功 `buildStatus=ready` + `imageRef`，失败 `failed` + `BUILD_FAILED` / `PUSH_FAILED`。**不带 `lockVersion`**。
+7. Weaver 赋版本后发 `lock.updated`。operator 把 Runtime Deployment 镜像钉成 `imageRef`（`latest@sha256:<digest>`）。失败不升版本，线上继续旧镜像。
+8. 构建期间又有注册：回传后对比当前 latest 的 `stateDigest`，不一致再补一次 Job。
+9. 有 Deployment 则 maxSurge 起新 Pod。旧 Pod 有会话不杀、无会话退出；drain 30min 超时 `DRAIN_TIMEOUT`，保留旧 Pod。
+10. 历史 digest 保留 3 个，无引用再 GC。回滚：重发旧 `lockVersion`（指向已有镜像，不重建）。
+
+`lockVersion` 只由 Weaver 在构建成功后赋。operator 自己的滚动错误是 `ROLL_TIMEOUT` / `DRAIN_TIMEOUT`，不回调成构建失败。
+
+`POST /lock.changed` 和 `POST /build-report` 仍在 operator 上，给手工触发和 Job 侧钉镜像兜底；SSOT 是 events + `/builds`。
+
+## 已定约束
+
+- 鉴权：operator / builder 用独立 service token + Runtime-Id，不用用户凭据。
+- 打包在 builder Job 里做，不把 BuildKit/buildah 引进 operator。不用 kaniko。
+- Job 按 rootless BuildKit：uid 1000、`BUILDKITD_FLAGS=--oci-worker-no-process-sandbox`、seccomp/AppArmor Unconfined。集群不允许 Unconfined 则构建起不来。
+- 同 digest 幂等；失败 Job 可删了再拉。
+- 当前切片假定 Runtime Deployment 已存在（`RUNTIME_DEPLOYMENT`）。无 Deployment 时由 operator 创建，后做。
+
+## 现状
+
+已落地：选主轮询 events（失败退避到 1min；Weaver TRUNCATE 后若当前 max id 小于游标则归零）；`lock.changed` 起 Job；builder 拉 `/internal/v1/lockfiles/latest`、写 Dockerfile、`buildctl` push、`POST /internal/v1/lockfiles/builds`；`lock.updated` 钉镜像。builder 镜像基于 `moby/buildkit:v0.34.2-rootless`。Dockerfile 不拉 docker.io frontend；`corepack pnpm` frozen install（先清基础镜像里的 `node_modules`，`dangerouslyAllowAllBuilds`，`minimumReleaseAge=0`）；`NPM_REGISTRY` 给国内源。builder 镜像在部署里钉 digest。
+
+未做：drain 与会话；operator 创建 Deployment；Job Reconcile / CRD；token 改 Secret；BuildKit 跨 Job 缓存（现在是 Job 内 emptyDir）；digest GC；events cursor 持久化（重启从 `after=0` 重放）。基础镜像要有运行时代码和 `package.json`；pnpm 走 corepack，不要求 `/usr/bin/pnpm`。

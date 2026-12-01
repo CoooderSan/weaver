@@ -1,0 +1,81 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: pi-durable-host
+  labels: { app: pi-durable-host }
+spec:
+  # The journal lives in PostgreSQL and a turn takes a lease per conversation, so replicas are
+  # interchangeable: the next turn of a conversation may be served by any of them.
+  replicas: 2
+  strategy:
+    type: RollingUpdate
+    rollingUpdate: { maxSurge: 1, maxUnavailable: 0 }
+  selector:
+    matchLabels: { app: pi-durable-host }
+  template:
+    metadata:
+      labels: { app: pi-durable-host }
+    spec:
+      terminationGracePeriodSeconds: 30
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        fsGroup: 1000
+        seccompProfile: { type: RuntimeDefault }
+      containers:
+        - name: host
+          image: REGISTRY/ecochain/pi-durable-host:VERSION
+          imagePullPolicy: IfNotPresent
+          ports:
+            - { name: runtime, containerPort: 8092 }
+          env:
+            - { name: WEAVER_BIND_HOST, value: "0.0.0.0" }
+            - { name: WEAVER_DATA_DIR, value: "/data" }
+            # Shared journal: any replica can continue any conversation.
+            - name: WEAVER_STORAGE_URL
+              valueFrom: { secretKeyRef: { name: pi-durable-host, key: storageUrl } }
+            - { name: WEAVER_MODEL_MODE, value: "real" }
+            - name: WEAVER_RUNTIME_ID
+              valueFrom: { configMapKeyRef: { name: pi-durable-host, key: runtimeId } }
+            - name: WEAVER_PLATFORM_TOKEN
+              valueFrom: { secretKeyRef: { name: pi-durable-host, key: platformToken } }
+            # Q4：heartbeat + lineage hydrate；与平台 Service 同网
+            - name: WEAVER_PLATFORM_URL
+              valueFrom: { configMapKeyRef: { name: pi-durable-host, key: platformUrl } }
+            # Q4 sticky：副本直连观测；平台仍可走 ClusterIP Service
+            - name: WEAVER_POD_IP
+              valueFrom: { fieldRef: { fieldPath: status.podIP } }
+            - name: WEAVER_POD_NAME
+              valueFrom: { fieldRef: { fieldPath: metadata.name } }
+            - name: DEEPSEEK_API_KEY
+              valueFrom: { secretKeyRef: { name: pi-durable-host, key: deepseekApiKey } }
+          readinessProbe:
+            # 503 until the shared journal answers, so a replica that lost the database leaves
+            # the Service instead of accepting turns it cannot finish.
+            httpGet: { path: /health, port: runtime }
+            periodSeconds: 5
+            failureThreshold: 3
+            timeoutSeconds: 3
+          livenessProbe:
+            httpGet: { path: /health, port: runtime }
+            initialDelaySeconds: 20
+            periodSeconds: 20
+            failureThreshold: 6
+          resources:
+            requests: { cpu: 250m, memory: 512Mi }
+            limits: { cpu: "2", memory: 2Gi }
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: ["ALL"] }
+          volumeMounts:
+            - { name: data, mountPath: /data }
+            - { name: tmp, mountPath: /tmp }
+      volumes:
+        # Run workspace and spill files only; the durable journal is in PostgreSQL. A pod that is
+        # replaced loses nothing the next turn needs.
+        - name: data
+          emptyDir: { sizeLimit: 8Gi }
+        - name: tmp
+          emptyDir: { sizeLimit: 64Mi }

@@ -1,0 +1,68 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: weaver-platform-web
+  namespace: weaver
+  labels:
+    app: weaver-platform-web
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: weaver-platform-web
+  template:
+    metadata:
+      labels:
+        app: weaver-platform-web
+    spec:
+      imagePullSecrets:
+        - name: registry-secret
+      containers:
+        - name: web
+          image: REGISTRY/weaver-platform-web:TAG
+          imagePullPolicy: Always
+          ports:
+            - name: http
+              containerPort: 8080
+          env:
+            - name: WEAVER_PLATFORM_API
+              value: http://weaver-platform-api:8080
+            - name: WEAVER_LOCAL_USER_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: weaver-platform-api
+                  key: WEAVER_LOCAL_USER_TOKEN
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            periodSeconds: 5
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            periodSeconds: 20
+          resources:
+            requests:
+              cpu: 25m
+              memory: 32Mi
+            limits:
+              cpu: 200m
+              memory: 128Mi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: weaver-platform-web
+  namespace: weaver
+  labels:
+    app: weaver-platform-web
+spec:
+  type: NodePort
+  selector:
+    app: weaver-platform-web
+  ports:
+    - name: http
+      port: 8080
+      targetPort: http
+      nodePort: 31473

@@ -1,0 +1,26 @@
+{
+  "capturedAt": "2026-10-20T04:30:00.000Z",
+  "status": "blocked-on-base-image",
+  "blocker": "registry-1.docker.io is unreachable from this host (20s connect timeout) and the daocloud mirror stalls, so no Node base image can be pulled. The probe image and script are committed so CI can produce the receipt.",
+  "processLevelVerified": {
+    "loopbackOnlyBind": true,
+    "conversationIdPathTraversalRejected": 4,
+    "storageConfinedToDataRoot": true,
+    "evidence": "tools/pi-durable-host-admission: npm run smoke:all -> smoke-isolation.mjs"
+  },
+  "containerPlan": {
+    "image": "container/Dockerfile (node:24-slim, non-root node user, production deps only, --ignore-scripts)",
+    "probe": "container/probe.mjs",
+    "run": "docker run --rm --network none --read-only --tmpfs /data --cap-drop ALL --security-opt no-new-privileges --user node weaver-pi-durable-isolation:probe node probe.mjs",
+    "expected": {
+      "checks.egress.blocked": true,
+      "checks.rootFilesystem.readOnly": true,
+      "checks.dataVolume.writable": true,
+      "checks.capabilities.capEff": "0000000000000000",
+      "checks.capabilities.capBnd": "0000000000000000",
+      "checks.capabilities.noNewPrivs": "1",
+      "uid": 1000
+    }
+  },
+  "whyItMatters": "Isolation is the last M4 gate that is not a signature or a policy decision: it needs a hardened container run that proves egress is denied, the root filesystem is read-only and no capabilities survive."
+}

@@ -1,0 +1,18 @@
+{
+  "runId": "1baf2404-b561-4988-b09a-dfcdacf8c3b4",
+  "sessionId": "pi-durable-1baf2404-b561-4988-b09a-dfcdacf8c3b4",
+  "outcome": "succeeded",
+  "completedAt": "2026-10-20T07:45:04.623Z",
+  "summary": "pi-durable submission done",
+  "output": "faux final answer",
+  "usage": {
+    "inputTokens": 85,
+    "outputTokens": 5,
+    "cacheReadTokens": 486,
+    "cacheWriteTokens": 86,
+    "totalTokens": 662,
+    "costUsd": 0,
+    "modelId": "faux-1"
+  },
+  "artifacts": []
+}

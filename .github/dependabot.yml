@@ -1,0 +1,56 @@
+version: 2
+updates:
+  - package-ecosystem: npm
+    directory: /
+    schedule:
+      interval: monthly
+    open-pull-requests-limit: 3
+    versioning-strategy: increase
+    groups:
+      dev-dependencies:
+        dependency-type: development
+        update-types: [minor, patch]
+      types:
+        patterns: ['@types/*']
+    ignore:
+      # 大版本升级（semver-major）不做自动提案，改由人工评估；@types/node 的
+      # 版本下限由 .node-version 与 engines 共同约束，单独升 SDK 没有意义。
+      - dependency-name: '*'
+        update-types: [version-update:semver-major]
+
+  - package-ecosystem: maven
+    directory: /apps/platform-api
+    schedule:
+      interval: monthly
+    open-pull-requests-limit: 3
+    groups:
+      spring:
+        patterns: ['org.springframework*']
+      test:
+        patterns: ['org.testcontainers*', 'org.junit*', 'org.assertj*', 'org.mockito*']
+    ignore:
+      # 大版本升级（如 Spring Boot 4、Testcontainers 2）不做自动提案。
+      - dependency-name: '*'
+        update-types: [version-update:semver-major]
+
+  - package-ecosystem: gomod
+    directory: /runtime-operator/operator
+    schedule:
+      interval: monthly
+    open-pull-requests-limit: 3
+    groups:
+      k8s:
+        patterns: ['k8s.io/*', 'sigs.k8s.io/*']
+    ignore:
+      - dependency-name: '*'
+        update-types: [version-update:semver-major]
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: monthly
+    open-pull-requests-limit: 3
+    ignore:
+      # 大版本升级（如 actions/checkout 4→7）不做自动提案。
+      - dependency-name: '*'
+        update-types: [version-update:semver-major]

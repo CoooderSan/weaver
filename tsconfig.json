@@ -1,0 +1,47 @@
+{
+  "compilerOptions": {
+    "target": "ES2022",
+    "module": "NodeNext",
+    "moduleResolution": "NodeNext",
+    "baseUrl": ".",
+    "lib": [
+      "ES2022",
+      "DOM",
+      "DOM.Iterable"
+    ],
+    "jsx": "react-jsx",
+    "strict": true,
+    "noUncheckedIndexedAccess": true,
+    "exactOptionalPropertyTypes": true,
+    "noImplicitOverride": true,
+    "noFallthroughCasesInSwitch": true,
+    "noUnusedLocals": true,
+    "noUnusedParameters": true,
+    "allowSyntheticDefaultImports": true,
+    "esModuleInterop": true,
+    "forceConsistentCasingInFileNames": true,
+    "resolveJsonModule": true,
+    "skipLibCheck": true,
+    "types": [
+      "node",
+      "vitest/globals"
+    ],
+    "paths": {
+      "@ecochain/weaver-runtime-adapter-contracts": [
+        "packages/runtime-adapter-contracts/lib/index.d.ts"
+      ],
+      "@ecochain/weaver-agent-release": [
+        "packages/agent-release/lib/index.d.ts"
+      ]
+    }
+  },
+  "include": [
+    "packages/**/*.ts",
+    "plugins/**/*.ts",
+    "plugins/**/*.tsx",
+    "tests/**/*.ts"
+  ],
+  "exclude": [
+    "**/lib/**"
+  ]
+}

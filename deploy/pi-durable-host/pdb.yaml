@@ -1,0 +1,14 @@
+# One replica must stay up through voluntary disruptions: the platform retries a turn on another
+# replica, but only if one exists.
+#
+# Q4 drain：minAvailable: 1 与整池 scale→0 冲突。PDB-AUTO 由 PoolReclaimService
+# drain 前自动删、wake 后按本清单重建；无需人工 kubectl delete。见 ops 备注。
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: pi-durable-host
+  labels: { app: pi-durable-host }
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels: { app: pi-durable-host }

@@ -1,0 +1,72 @@
+spring:
+  application:
+    name: weaver-platform-api
+  datasource:
+    url: ${WEAVER_DATABASE_URL:jdbc:postgresql://localhost:5432/weaver}
+    username: ${WEAVER_DATABASE_USERNAME:weaver}
+    password: ${WEAVER_DATABASE_PASSWORD:weaver}
+  flyway:
+    enabled: true
+    locations: classpath:db/migration
+  task:
+    scheduling:
+      pool:
+        size: 1
+
+weaver:
+  platform:
+    public-base-url: ${WEAVER_PLATFORM_PUBLIC_BASE_URL:http://localhost:8080}
+    dispatcher:
+      enabled: ${WEAVER_DISPATCHER_ENABLED:false}
+      fixed-delay: ${WEAVER_DISPATCHER_FIXED_DELAY:1000}
+      lease-duration: ${WEAVER_DISPATCHER_LEASE_DURATION:PT30S}
+      request-timeout: ${WEAVER_DISPATCHER_REQUEST_TIMEOUT:PT10S}
+      batch-size: ${WEAVER_DISPATCHER_BATCH_SIZE:10}
+    runtime:
+      connect-timeout: ${WEAVER_RUNTIME_CONNECT_TIMEOUT:PT2S}
+    local:
+      user-token: ${WEAVER_LOCAL_USER_TOKEN:local-user-token}
+      runtime-token: ${WEAVER_LOCAL_RUNTIME_TOKEN:local-runtime-token}
+      platform-token: ${WEAVER_LOCAL_PLATFORM_TOKEN:local-platform-token}
+    pi:
+      development:
+        enabled: ${WEAVER_PI_DEVELOPMENT_ENABLED:false}
+        runtime-id: ${WEAVER_PI_DEVELOPMENT_RUNTIME_ID:00000000-0000-0000-0000-000000000000}
+        endpoint: ${WEAVER_PI_DEVELOPMENT_ENDPOINT:http://127.0.0.1:8092}
+        readiness-timeout: ${WEAVER_PI_DEVELOPMENT_READINESS_TIMEOUT:PT2S}
+        dispatch-timeout: ${WEAVER_PI_DEVELOPMENT_DISPATCH_TIMEOUT:PT10S}
+        cancel-timeout: ${WEAVER_PI_DEVELOPMENT_CANCEL_TIMEOUT:PT10S}
+        recovery-timeout: ${WEAVER_PI_DEVELOPMENT_RECOVERY_TIMEOUT:PT10S}
+    pool:
+      reclaim:
+        enabled: ${WEAVER_POOL_RECLAIM_ENABLED:false}
+        fixed-delay: ${WEAVER_POOL_RECLAIM_FIXED_DELAY:15000}
+        lease-ttl: ${WEAVER_POOL_RECLAIM_LEASE_TTL:PT30S}
+        ready-timeout: ${WEAVER_POOL_RECLAIM_READY_TIMEOUT:PT120S}
+        hpa-max-replicas: ${WEAVER_POOL_RECLAIM_HPA_MAX_REPLICAS:6}
+      kubernetes:
+        enabled: ${WEAVER_POOL_KUBERNETES_ENABLED:false}
+        connect-timeout: ${WEAVER_POOL_KUBERNETES_CONNECT_TIMEOUT:PT2S}
+        request-timeout: ${WEAVER_POOL_KUBERNETES_REQUEST_TIMEOUT:PT10S}
+        # API 路径模板可配置，避免 Java 源码硬编码 URI（java:S1075）
+        scale-path: ${WEAVER_POOL_KUBERNETES_SCALE_PATH:/apis/apps/v1/namespaces/%s/deployments/%s/scale}
+        deploy-path: ${WEAVER_POOL_KUBERNETES_DEPLOY_PATH:/apis/apps/v1/namespaces/%s/deployments/%s}
+        hpa-path: ${WEAVER_POOL_KUBERNETES_HPA_PATH:/apis/autoscaling/v2/namespaces/%s/horizontalpodautoscalers/%s}
+        hpa-collection-path: ${WEAVER_POOL_KUBERNETES_HPA_COLLECTION_PATH:/apis/autoscaling/v2/namespaces/%s/horizontalpodautoscalers}
+        pdb-path: ${WEAVER_POOL_KUBERNETES_PDB_PATH:/apis/policy/v1/namespaces/%s/poddisruptionbudgets/%s}
+        pdb-collection-path: ${WEAVER_POOL_KUBERNETES_PDB_COLLECTION_PATH:/apis/policy/v1/namespaces/%s/poddisruptionbudgets}
+
+mybatis-plus:
+  mapper-locations: classpath*:mapper/*.xml
+  type-handlers-package: io.ecochain.weaver.platform.infrastructure.persistence.typehandler
+  configuration:
+    map-underscore-to-camel-case: true
+  global-config:
+    db-config:
+      id-type: input
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info

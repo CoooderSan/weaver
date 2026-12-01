@@ -1,0 +1,166 @@
+# 部署到 weaver 命名空间。
+# 将 REGISTRY 与 TAG 替换为你的镜像仓库后再 apply。
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: weaver-runtime-operator
+  namespace: weaver
+  labels:
+    app: weaver-runtime-operator
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: weaver-runtime-operator
+  namespace: weaver
+  labels:
+    app: weaver-runtime-operator
+rules:
+  - apiGroups: ["batch"]
+    resources: ["jobs"]
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+  - apiGroups: ["apps"]
+    resources: ["deployments"]
+    verbs: ["get", "list", "watch", "update", "patch"]
+  - apiGroups: ["coordination.k8s.io"]
+    resources: ["leases"]
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+  - apiGroups: [""]
+    resources: ["events"]
+    verbs: ["create", "patch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: weaver-runtime-operator
+  namespace: weaver
+  labels:
+    app: weaver-runtime-operator
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: weaver-runtime-operator
+subjects:
+  - kind: ServiceAccount
+    name: weaver-runtime-operator
+    namespace: weaver
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: weaver-runtime-operator
+  namespace: weaver
+  labels:
+    app: weaver-runtime-operator
+spec:
+  selector:
+    app: weaver-runtime-operator
+  ports:
+    - name: http
+      port: 8080
+      targetPort: http
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: weaver-runtime-operator
+  namespace: weaver
+  labels:
+    app: weaver-runtime-operator
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: weaver-runtime-operator
+  template:
+    metadata:
+      labels:
+        app: weaver-runtime-operator
+    spec:
+      serviceAccountName: weaver-runtime-operator
+      imagePullSecrets:
+        - name: registry-secret
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        fsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: operator
+          image: REGISTRY/weaver-runtime-operator:TAG
+          imagePullPolicy: Always
+          ports:
+            - name: http
+              containerPort: 8080
+            - name: health
+              containerPort: 8081
+          env:
+            - name: NAMESPACE
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.namespace
+            - name: LISTEN_ADDR
+              value: ":8080"
+            - name: RUNTIME_DEPLOYMENT
+              value: pi-durable-host
+            - name: RUNTIME_CONTAINER
+              value: host
+            - name: RUNTIME_IMAGE
+              value: REGISTRY/pi-durable-host
+            - name: RUNTIME_BASE_IMAGE
+              value: REGISTRY/pi-durable-host:TAG
+            - name: RUNTIME_WORKDIR
+              value: /app
+            - name: BUILDER_IMAGE
+              value: REGISTRY/weaver-runtime-builder:TAG
+            - name: WEAVER_BASE_URL
+              value: http://weaver-platform-api:8080
+            - name: WEAVER_RUNTIME_ID
+              valueFrom:
+                configMapKeyRef:
+                  name: pi-durable-host
+                  key: runtimeId
+            - name: OPERATOR_URL
+              value: http://weaver-runtime-operator.weaver.svc:8080
+            - name: REGISTRY_SECRET
+              value: registry-secret
+            - name: NPM_REGISTRY
+              value: https://registry.npmmirror.com
+            - name: WEAVER_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: weaver-platform-api
+                  key: WEAVER_LOCAL_RUNTIME_TOKEN
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+            readOnlyRootFilesystem: true
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+          resources:
+            requests:
+              cpu: 50m
+              memory: 64Mi
+            limits:
+              cpu: 500m
+              memory: 256Mi
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: health
+            initialDelaySeconds: 5
+            periodSeconds: 20
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: health
+            periodSeconds: 5
+      volumes:
+        - name: tmp
+          emptyDir:
+            sizeLimit: 32Mi
+---

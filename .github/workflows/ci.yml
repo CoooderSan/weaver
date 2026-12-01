@@ -1,0 +1,129 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  NODE_OPTIONS: --max-old-space-size=4096
+
+jobs:
+  node:
+    name: Node · lint / typecheck / test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 9.15.4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .node-version
+          cache: pnpm
+
+      - name: Install workspace
+        run: pnpm install --frozen-lockfile
+
+      # typecheck 依赖各 package 的 tsc 产物，必须先 build。
+      - name: Build
+        run: pnpm build
+
+      - name: Lint
+        run: pnpm lint
+
+      - name: Typecheck
+        run: pnpm typecheck
+
+      # 完整门禁：pi-durable 准入包校验 + lint + typecheck + 全部单元与契约测试。
+      - name: Verify
+        run: pnpm verify
+
+  java:
+    name: Java · platform-api verify
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: maven
+
+      # 宿主 Docker 引擎已拒绝 API < 1.40，而 docker-java 3.4 默认协商 1.32，
+      # Testcontainers 因此探测失败；显式抬高 API 版本作为兜底。
+      - name: Configure docker-java API version
+        run: |
+          mkdir -p "$HOME"
+          printf 'api.version=1.44\n' > "$HOME/.docker-java.properties"
+          cat "$HOME/.docker-java.properties"
+
+      - name: Verify
+        run: ./mvnw -B -f apps/platform-api/pom.xml verify
+
+      - name: Upload surefire reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: platform-api-surefire
+          path: apps/platform-api/target/surefire-reports/
+          if-no-files-found: ignore
+          retention-days: 7
+
+  operator:
+    name: Go · runtime-operator
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: runtime-operator/operator
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: runtime-operator/operator/go.mod
+          cache-dependency-path: runtime-operator/operator/go.sum
+
+      - name: Vet
+        run: go vet ./...
+
+      - name: Test
+        run: go test ./...
+
+      - name: Build
+        run: go build ./...
+
+  dco:
+    name: DCO sign-off
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Every commit needs a Signed-off-by trailer
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          missing=0
+          for sha in $(git rev-list --no-merges "$BASE_SHA..$HEAD_SHA"); do
+            if ! git log -1 --format=%B "$sha" | grep -qiE '^Signed-off-by: .+ <.+@.+>'; then
+              echo "::error title=缺少 DCO 签署::$sha 没有 Signed-off-by，请用 git commit -s 重做该提交"
+              missing=1
+            fi
+          done
+          exit "$missing"

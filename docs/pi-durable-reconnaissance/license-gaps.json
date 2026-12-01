@@ -1,0 +1,123 @@
+{
+  "capturedAt": "2026-10-20T04:20:00.000Z",
+  "scope": "the 11 packages whose npm tarball carries no LICENSE file",
+  "rows": [
+    {
+      "package": "@aws-sdk/credential-provider-http",
+      "version": "3.972.76",
+      "declaredSpdx": "Apache-2.0",
+      "textShippedInTarball": false,
+      "attachedText": "license-texts/aws-sdk-js-v3-Apache-2.0.txt",
+      "finding": "text is not shipped in the tarball; attached copy comes from the upstream source repository at the declared license",
+      "severity": "gap-closed-by-attachment"
+    },
+    {
+      "package": "@aws-sdk/credential-provider-login",
+      "version": "3.972.81",
+      "declaredSpdx": "Apache-2.0",
+      "textShippedInTarball": false,
+      "attachedText": "license-texts/aws-sdk-js-v3-Apache-2.0.txt",
+      "finding": "text is not shipped in the tarball; attached copy comes from the upstream source repository at the declared license",
+      "severity": "gap-closed-by-attachment"
+    },
+    {
+      "package": "@aws-sdk/nested-clients",
+      "version": "3.997.48",
+      "declaredSpdx": "Apache-2.0",
+      "textShippedInTarball": false,
+      "attachedText": "license-texts/aws-sdk-js-v3-Apache-2.0.txt",
+      "finding": "text is not shipped in the tarball; attached copy comes from the upstream source repository at the declared license",
+      "severity": "gap-closed-by-attachment"
+    },
+    {
+      "package": "@earendil-works/chord",
+      "version": "1.3.0",
+      "declaredSpdx": "MIT",
+      "textShippedInTarball": false,
+      "attachedText": "license-texts/earendil-pi-MIT.txt",
+      "finding": "text is not shipped in the tarball; attached copy comes from the upstream source repository at the declared license",
+      "severity": "gap-closed-by-attachment"
+    },
+    {
+      "package": "@earendil-works/pi-ai",
+      "version": "1.3.0",
+      "declaredSpdx": "MIT",
+      "textShippedInTarball": false,
+      "attachedText": "license-texts/earendil-pi-MIT.txt",
+      "finding": "text is not shipped in the tarball; attached copy comes from the upstream source repository at the declared license",
+      "severity": "gap-closed-by-attachment"
+    },
+    {
+      "package": "@earendil-works/pi-codemode",
+      "version": "1.3.0",
+      "declaredSpdx": "MIT",
+      "textShippedInTarball": false,
+      "attachedText": "license-texts/earendil-pi-MIT.txt",
+      "finding": "text is not shipped in the tarball; attached copy comes from the upstream source repository at the declared license",
+      "severity": "gap-closed-by-attachment"
+    },
+    {
+      "package": "@earendil-works/pi-durable",
+      "version": "1.3.0",
+      "declaredSpdx": "MIT",
+      "textShippedInTarball": false,
+      "attachedText": "license-texts/earendil-pi-MIT.txt",
+      "finding": "text is not shipped in the tarball; attached copy comes from the upstream source repository at the declared license",
+      "severity": "gap-closed-by-attachment"
+    },
+    {
+      "package": "@earendil-works/pi-telemetry",
+      "version": "1.3.0",
+      "declaredSpdx": "MIT",
+      "textShippedInTarball": false,
+      "attachedText": "license-texts/earendil-pi-MIT.txt",
+      "finding": "text is not shipped in the tarball; attached copy comes from the upstream source repository at the declared license",
+      "severity": "gap-closed-by-attachment"
+    },
+    {
+      "package": "data-uri-to-buffer",
+      "version": "4.0.1",
+      "declaredSpdx": "MIT",
+      "textShippedInTarball": false,
+      "attachedText": null,
+      "finding": "declared MIT but the upstream repository has no LICENSE file (GitHub reports license: none)",
+      "severity": "missing-upstream-text"
+    },
+    {
+      "package": "proxy-agent-negotiate",
+      "version": "1.1.0",
+      "declaredSpdx": "MIT",
+      "textShippedInTarball": false,
+      "attachedText": null,
+      "finding": "declared MIT but the upstream repository has no LICENSE file (GitHub reports license: none)",
+      "severity": "missing-upstream-text"
+    },
+    {
+      "package": "standardwebhooks",
+      "version": "1.1.1",
+      "declaredSpdx": "MIT",
+      "textShippedInTarball": false,
+      "attachedText": "license-texts/standard-webhooks-MIT.txt",
+      "finding": "declared MIT but the upstream repository LICENSE is Apache-2.0; treat as Apache-2.0 until upstream clarifies",
+      "severity": "mismatch"
+    }
+  ],
+  "summary": {
+    "total": 11,
+    "closedByAttachment": 8,
+    "mismatch": 1,
+    "missingUpstreamText": 2
+  },
+  "attachedTexts": {
+    "@aws-sdk/credential-provider-http": "sha256:edea91454b811f127fbdea3d86f378f6719bd372ed440abf82b232f6fca06c3d",
+    "@aws-sdk/credential-provider-login": "sha256:edea91454b811f127fbdea3d86f378f6719bd372ed440abf82b232f6fca06c3d",
+    "@aws-sdk/nested-clients": "sha256:edea91454b811f127fbdea3d86f378f6719bd372ed440abf82b232f6fca06c3d",
+    "@earendil-works/chord": "sha256:0457f5bcec3b3b211605dfb5d1a49042fd638f3686a410fe099c24a25af13c48",
+    "@earendil-works/pi-ai": "sha256:0457f5bcec3b3b211605dfb5d1a49042fd638f3686a410fe099c24a25af13c48",
+    "@earendil-works/pi-codemode": "sha256:0457f5bcec3b3b211605dfb5d1a49042fd638f3686a410fe099c24a25af13c48",
+    "@earendil-works/pi-durable": "sha256:0457f5bcec3b3b211605dfb5d1a49042fd638f3686a410fe099c24a25af13c48",
+    "@earendil-works/pi-telemetry": "sha256:0457f5bcec3b3b211605dfb5d1a49042fd638f3686a410fe099c24a25af13c48",
+    "standardwebhooks": "sha256:c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4"
+  },
+  "remaining": "The two packages with no upstream license text cannot be closed by attaching a text; admission must either accept them under the declared MIT identifier or reject the closure."
+}

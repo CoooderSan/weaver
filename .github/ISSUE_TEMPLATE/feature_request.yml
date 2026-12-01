@@ -1,0 +1,66 @@
+name: 功能建议
+description: 提出新能力或改进
+title: '[feat] '
+labels: ['enhancement']
+body:
+  - type: markdown
+    attributes:
+      value: |
+        请先确认这条建议落在 Weaver 的边界内。Pi Runtime 是唯一执行面；业务 Agent、Ops 发布语义属于独立的
+        协作仓，不在本仓库范围（见 README 的「仓库边界」）。
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: 要解决的问题
+      description: 你现在卡在哪一步，为什么现有能力不够用
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: 建议的方案
+      description: 你期望的接口、配置或行为是什么样
+    validations:
+      required: true
+
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: 考虑过的替代方案
+      description: 以及为什么它们不够好
+
+  - type: dropdown
+    id: area
+    attributes:
+      label: 影响面
+      options:
+        - platform-api（Java 控制面）
+        - platform-web（控制台）
+        - runtime-adapter / contracts
+        - pi-durable-host（Pi runtime host）
+        - runtime-operator（Go）
+        - 文档 / 脚本 / 其他
+    validations:
+      required: true
+
+  - type: dropdown
+    id: compatibility
+    attributes:
+      label: 是否涉及合同变更
+      description: 改 contracts/ 或 agent-release schema 属于破坏性变更，需要走 ADR
+      options:
+        - 不涉及
+        - 涉及，但向后兼容
+        - 涉及，且不兼容
+    validations:
+      required: true
+
+  - type: checkboxes
+    id: checklist
+    attributes:
+      label: 确认
+      options:
+        - label: 我已搜索过已有 issue，没有重复
+          required: true

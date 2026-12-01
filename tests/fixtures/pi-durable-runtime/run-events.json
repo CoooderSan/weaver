@@ -1,0 +1,23 @@
+[
+  {
+    "runId": "1baf2404-b561-4988-b09a-dfcdacf8c3b4",
+    "sessionId": "pi-durable-1baf2404-b561-4988-b09a-dfcdacf8c3b4",
+    "cursor": 0,
+    "type": "run.started",
+    "occurredAt": "2026-10-20T07:45:04.570Z",
+    "payload": {
+      "status": "running",
+      "mcpTools": 1
+    }
+  },
+  {
+    "runId": "1baf2404-b561-4988-b09a-dfcdacf8c3b4",
+    "sessionId": "pi-durable-1baf2404-b561-4988-b09a-dfcdacf8c3b4",
+    "cursor": 1,
+    "type": "run.completed",
+    "occurredAt": "2026-10-20T07:45:04.623Z",
+    "payload": {
+      "status": "succeeded"
+    }
+  }
+]

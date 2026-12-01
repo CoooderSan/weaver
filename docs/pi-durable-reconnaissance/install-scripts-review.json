@@ -1,0 +1,45 @@
+{
+  "capturedAt": "2026-10-20T03:20:00.000Z",
+  "installMode": "npm ci from the pinned lockfile; npm reported install scripts as not covered by allowScripts, so neither ran",
+  "packages": [
+    {
+      "package": "@google/genai",
+      "version": "2.21.0",
+      "hook": "preinstall",
+      "command": "echo 'preinstall: no-op'",
+      "verdict": "benign",
+      "reason": "a literal echo; no filesystem, network or process side effect"
+    },
+    {
+      "package": "protobufjs",
+      "version": "7.6.6",
+      "hook": "postinstall",
+      "command": "node scripts/postinstall",
+      "verdict": "benign",
+      "reason": "reads the dependent package.json and only writes a version-scheme warning to stderr; returns early when versionScheme is absent",
+      "scriptSha256": "sha256:5af8463b97ee8e309b4a2111f9479bacdf0c180de0ca0155527679b1fc6d9e6c",
+      "scriptBody": "\"use strict\";\n\nvar path = require(\"path\"),\n    fs   = require(\"fs\"),\n    pkg  = require(path.join(__dirname, \"..\", \"package.json\"));\n\n// check version scheme used by dependents\nif (!pkg.versionScheme)\n    return;\n\nvar warn = process.stderr.isTTY\n    ? \"\\x1b[30m\\x1b[43mWARN\\x1b[0m \\x1b[35m\" + path.basename(process.argv[1], \".js\") + \"\\x1b[0m\"\n    : \"WARN \" + path.basename(process.argv[1], \".js\");\n\nvar basePkg;\ntry {\n    basePkg = JSON.parse(fs.readFileSync(path.join(__dirname, \"..\", \"..\", \"package.json\")));\n} catch (e) {\n    return;\n}\n\n[\n    \"dependencies\",\n    \"devDependencies\",\n    \"optionalDependencies\",\n    \"peerDependencies\"\n]\n.forEach(function(check) {\n    var version = basePkg && basePkg[check] && basePkg[check][pkg.name];\n    if (typeof version === \"string\" && version.charAt(0) !== pkg.versionScheme)\n        process.stderr.write(pkg.name + \" \" + warn + \" \" + pkg.name + \"@\" + version + \" is configured as a dependency of \" + basePkg.name + \". use \" + pkg.name + \"@\" + pkg.versionScheme + version.substring(1) + \" instead for API compatibility.\\n\");\n});\n"
+    }
+  ],
+  "remaining": "Admission needs the organizational decision to allow these two reviewed scripts, or to keep --ignore-scripts and accept that they never run.",
+  "ignoreScriptsDiff": {
+    "command": "npm ci --ignore-scripts in /tmp/pi-durable-noscripts with the same package.json + package-lock.json",
+    "installedPackages": {
+      "withScripts": 91,
+      "ignoreScripts": 91
+    },
+    "onlyInScriptedTree": [],
+    "onlyInIgnoreScriptsTree": [],
+    "spotChecks": [
+      {
+        "file": "protobufjs/package.json",
+        "result": "identical"
+      },
+      {
+        "file": "@google/genai/package.json",
+        "result": "identical"
+      }
+    ],
+    "verdict": "the two reviewed scripts do not change the installed tree, so installing with --ignore-scripts is equivalent for this closure"
+  }
+}

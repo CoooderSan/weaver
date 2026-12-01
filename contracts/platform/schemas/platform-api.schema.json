@@ -1,0 +1,2212 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://weaver.ecochain.dev/contracts/platform/v1/platform-api.schema.json",
+  "title": "Weaver Platform API v1",
+  "$defs": {
+    "AgentTemplateProblem": {
+      "type": "object",
+      "required": [
+        "type",
+        "title",
+        "status",
+        "code"
+      ],
+      "properties": {
+        "type": {
+          "type": "string",
+          "format": "uri"
+        },
+        "title": {
+          "type": "string"
+        },
+        "status": {
+          "type": "integer",
+          "minimum": 400,
+          "maximum": 599
+        },
+        "code": {
+          "enum": [
+            "template-invalid-request",
+            "template-revision-conflict",
+            "template-idempotency-conflict",
+            "template-version-conflict",
+            "template-catalog-stale",
+            "template-source-not-approved",
+            "template-host-not-approved",
+            "template-host-unavailable",
+            "template-state-integrity"
+          ]
+        },
+        "instance": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    },
+    "AgentTemplateDraft": {
+      "type": "object",
+      "required": [
+        "compositionId",
+        "runtimeReleaseDigest",
+        "definition"
+      ],
+      "properties": {
+        "compositionId": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._:@/-]{0,127}(?![\\s\\S])"
+        },
+        "runtimeReleaseDigest": {
+          "type": "string",
+          "pattern": "^sha256:[a-f0-9]{64}(?![\\s\\S])"
+        },
+        "definition": {
+          "$ref": "#/$defs/AgentPublicationDefinition"
+        }
+      },
+      "additionalProperties": false
+    },
+    "CreateAgentTemplateRequest": {
+      "description": "Strict bounded Agent JSON. Names use UTF-16 limits, reject controls and blankness. Draft grammar is checked on save; trusted catalog approval occurs only on publication.",
+      "type": "object",
+      "required": [
+        "name",
+        "description",
+        "draft"
+      ],
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160,
+          "pattern": "^[\\u0020-\\u007e\\u00a0-\\u{10ffff}]+(?![\\s\\S])"
+        },
+        "description": {
+          "type": "string",
+          "maxLength": 4000,
+          "pattern": "^[^\\u0000]*(?![\\s\\S])"
+        },
+        "draft": {
+          "$ref": "#/$defs/AgentTemplateDraft"
+        }
+      },
+      "additionalProperties": false
+    },
+    "SaveAgentTemplateDraftRequest": {
+      "type": "object",
+      "required": [
+        "name",
+        "description",
+        "draft",
+        "expectedRevision"
+      ],
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160,
+          "pattern": "^[\\u0020-\\u007e\\u00a0-\\u{10ffff}]+(?![\\s\\S])"
+        },
+        "description": {
+          "type": "string",
+          "maxLength": 4000,
+          "pattern": "^[^\\u0000]*(?![\\s\\S])"
+        },
+        "draft": {
+          "$ref": "#/$defs/AgentTemplateDraft"
+        },
+        "expectedRevision": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        }
+      },
+      "additionalProperties": false
+    },
+    "CreateAgentTemplatePublicationRequest": {
+      "type": "object",
+      "required": [
+        "expectedRevision",
+        "version",
+        "runtimeId",
+        "catalogDigest"
+      ],
+      "properties": {
+        "expectedRevision": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "version": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100,
+          "pattern": "^[\\u0020-\\u007e\\u00a0-\\u{10ffff}]+(?![\\s\\S])"
+        },
+        "runtimeId": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "catalogDigest": {
+          "type": "string",
+          "pattern": "^sha256:[a-f0-9]{64}(?![\\s\\S])"
+        }
+      },
+      "additionalProperties": false
+    },
+    "AgentTemplate": {
+      "type": "object",
+      "required": [
+        "id",
+        "name",
+        "description",
+        "draftRevision",
+        "draft",
+        "createdAt",
+        "updatedAt"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "description": {
+          "type": "string",
+          "maxLength": 4000,
+          "pattern": "^[^\\u0000]*(?![\\s\\S])"
+        },
+        "draftRevision": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "draft": {
+          "$ref": "#/$defs/AgentTemplateDraft"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "additionalProperties": false
+    },
+    "AgentTemplateVersion": {
+      "type": "object",
+      "required": [
+        "id",
+        "templateId",
+        "version",
+        "name",
+        "description",
+        "draftRevision",
+        "draft",
+        "digest",
+        "runtimeId",
+        "catalogDigest",
+        "hostStateLineageId",
+        "createdAt"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "templateId": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "version": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "description": {
+          "type": "string",
+          "maxLength": 4000,
+          "pattern": "^[^\\u0000]*(?![\\s\\S])"
+        },
+        "draftRevision": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "draft": {
+          "$ref": "#/$defs/AgentTemplateDraft"
+        },
+        "digest": {
+          "type": "string",
+          "pattern": "^sha256:[a-f0-9]{64}(?![\\s\\S])"
+        },
+        "runtimeId": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "catalogDigest": {
+          "type": "string",
+          "pattern": "^sha256:[a-f0-9]{64}(?![\\s\\S])"
+        },
+        "hostStateLineageId": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "additionalProperties": false
+    },
+    "AgentTemplatePage": {
+      "description": "Keyset page with a 1 MiB aggregate target and at least one item when nonempty. A single bounded document may exceed that target. Follow nextCursor even when fewer than limit items are returned.",
+      "type": "object",
+      "required": [
+        "items",
+        "nextCursor"
+      ],
+      "properties": {
+        "items": {
+          "type": "array",
+          "maxItems": 100,
+          "items": {
+            "$ref": "#/$defs/AgentTemplate"
+          }
+        },
+        "nextCursor": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "AgentTemplateVersionPage": {
+      "description": "Keyset page with a 1 MiB aggregate target and at least one item when nonempty. Follow nextCursor for byte-budget short pages; null alone indicates end.",
+      "type": "object",
+      "required": [
+        "items",
+        "nextCursor"
+      ],
+      "properties": {
+        "items": {
+          "type": "array",
+          "maxItems": 100,
+          "items": {
+            "$ref": "#/$defs/AgentTemplateVersion"
+          }
+        },
+        "nextCursor": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "DeploymentInvocationKey": {
+      "description": "Optional instance-wide immutable invocation identity; null means unbound. Not a credential or mutable alias.",
+      "type": "object",
+      "required": [
+        "deploymentId",
+        "invocationKey"
+      ],
+      "properties": {
+        "deploymentId": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "invocationKey": {
+          "oneOf": [
+            {
+              "type": "string",
+              "minLength": 3,
+              "maxLength": 64,
+              "pattern": "^[a-z][a-z0-9-]{2,63}(?![\\s\\S])"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "BindDeploymentInvocationKeyRequest": {
+      "type": "object",
+      "required": [
+        "invocationKey"
+      ],
+      "properties": {
+        "invocationKey": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 64,
+          "pattern": "^[a-z][a-z0-9-]{2,63}(?![\\s\\S])"
+        }
+      },
+      "additionalProperties": false
+    },
+    "CreateRunByInvocationKeyRequest": {
+      "description": "Exactly input; any JSON value including null, with Agent-specific validation at execution. UTF-8 JSON <=4194304 bytes, depth <=33, number tokens <=1000 characters; duplicate fields and trailing tokens rejected. No credentials or header relay. Optional query waitSeconds is InvocationRunWaitQuery; 0 keeps the immediate 201/200 create projection, 1-30 waits for a terminal Run, timeout is 202 with the in-flight projection.",
+      "type": "object",
+      "required": [
+        "input"
+      ],
+      "properties": {
+        "input": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "number"
+            },
+            {
+              "type": "string"
+            },
+            {
+              "type": "array"
+            },
+            {
+              "type": "object"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "InvocationRunWaitQuery": {
+      "description": "Optional wait on POST /api/v1/deployments/by-key/{invocationKey}/runs. Default 0 is the current immediate create/replay. 1-30 waits without occupying a request thread; timeout returns 202 plus runId rather than an error.",
+      "type": "object",
+      "properties": {
+        "waitSeconds": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 30,
+          "default": 0
+        }
+      },
+      "additionalProperties": false
+    },
+    "RemoteMcpAuth": {
+      "description": "Remote MCP auth for Deployment mcpServers. secretRef and non-secret headers MAY coexist. mode=none is explicit no-auth and must not carry secretRef/headers. Empty both with mode≠none is rejected by validators (fail-closed).",
+      "type": "object",
+      "properties": {
+        "mode": {
+          "type": "string",
+          "enum": [
+            "none"
+          ]
+        },
+        "secretRef": {
+          "type": "string",
+          "pattern": "^[a-z0-9][a-z0-9._/-]{0,127}$",
+          "maxLength": 128
+        },
+        "headers": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 1024
+          },
+          "propertyNames": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9-]{1,64}$",
+            "maxLength": 64
+          },
+          "maxProperties": 32
+        }
+      },
+      "additionalProperties": false
+    },
+    "RemoteMcpServer": {
+      "description": "Deployment-final remote MCP mount value. Sibling of exact-4 policy configuration; never stuffed into RevisionPolicy. Capability being added for weaver-000062.",
+      "type": "object",
+      "required": [
+        "id",
+        "transport",
+        "url",
+        "auth",
+        "toolAllowlist"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._:@/-]{0,127}$",
+          "maxLength": 128
+        },
+        "transport": {
+          "type": "string",
+          "const": "streamable-http"
+        },
+        "url": {
+          "type": "string",
+          "format": "uri",
+          "maxLength": 2048,
+          "pattern": "^https?://"
+        },
+        "auth": {
+          "$ref": "#/$defs/RemoteMcpAuth"
+        },
+        "toolAllowlist": {
+          "type": "array",
+          "maxItems": 128,
+          "items": {
+            "type": "string",
+            "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._:@/-]{0,127}$",
+            "maxLength": 128
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "SafeRemoteMcpAuthProjection": {
+      "description": "Non-secret auth projection. secretRef is the reference name only; secret plaintext and header values are never echoed. headerNames / headersConfigured expose configured non-secret header names only.",
+      "type": "object",
+      "properties": {
+        "mode": {
+          "type": "string",
+          "enum": [
+            "none"
+          ]
+        },
+        "secretRef": {
+          "type": "string",
+          "pattern": "^[a-z0-9][a-z0-9._/-]{0,127}$",
+          "maxLength": 128
+        },
+        "secretConfigured": {
+          "type": "boolean"
+        },
+        "headerNames": {
+          "type": "array",
+          "maxItems": 32,
+          "items": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9-]{1,64}$",
+            "maxLength": 64
+          }
+        },
+        "headersConfigured": {
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false
+    },
+    "SafeRemoteMcpServerProjection": {
+      "description": "Safe read-back of a persisted mcpServers entry. No secret plaintext.",
+      "type": "object",
+      "required": [
+        "id",
+        "transport",
+        "url",
+        "auth",
+        "toolAllowlist"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._:@/-]{0,127}$",
+          "maxLength": 128
+        },
+        "transport": {
+          "type": "string",
+          "const": "streamable-http"
+        },
+        "url": {
+          "type": "string",
+          "format": "uri",
+          "maxLength": 2048
+        },
+        "auth": {
+          "$ref": "#/$defs/SafeRemoteMcpAuthProjection"
+        },
+        "toolAllowlist": {
+          "type": "array",
+          "maxItems": 128,
+          "items": {
+            "type": "string",
+            "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._:@/-]{0,127}$",
+            "maxLength": 128
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "RemoteMcpSlot": {
+      "description": "Extension-declared remote MCP config slot/template for Deploy UI/API fill. Control-plane metadata; not part of agent-data digest.",
+      "type": "object",
+      "required": [
+        "id",
+        "transport"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._:@/-]{0,127}$",
+          "maxLength": 128
+        },
+        "transport": {
+          "type": "string",
+          "const": "streamable-http"
+        },
+        "description": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "required": {
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false
+    },
+    "RemoteMcpSlotsResponse": {
+      "type": "object",
+      "required": [
+        "agentVersionId",
+        "remoteMcpSlots"
+      ],
+      "properties": {
+        "agentVersionId": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "remoteMcpSlots": {
+          "type": "array",
+          "maxItems": 32,
+          "items": {
+            "$ref": "#/$defs/RemoteMcpSlot"
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "ReplaceRemoteMcpSlotsRequest": {
+      "type": "object",
+      "required": [
+        "remoteMcpSlots"
+      ],
+      "properties": {
+        "remoteMcpSlots": {
+          "type": "array",
+          "maxItems": 32,
+          "items": {
+            "$ref": "#/$defs/RemoteMcpSlot"
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "CreateManagedDeploymentRequest": {
+      "description": "Subset of CreateDeploymentRequest for published managed Agent data. Idempotency-Key is required. Policy is checked against the exact trusted catalog; server-only endpoints, credentials, model and resource overrides are forbidden. Optional sibling mcpServers is being added for remote MCP mount (weaver-000062); never stuffed into RevisionPolicy exact-4.",
+      "type": "object",
+      "required": [
+        "name",
+        "agentVersionId",
+        "runtimeId",
+        "configuration"
+      ],
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "agentVersionId": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "runtimeId": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "configuration": {
+          "$ref": "runtime-adapter.schema.json#/$defs/RevisionPolicy"
+        },
+        "mcpServers": {
+          "type": "array",
+          "maxItems": 32,
+          "items": {
+            "$ref": "#/$defs/RemoteMcpServer"
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "DeploymentAdmissionReceiptSummary": {
+      "type": "object",
+      "required": [
+        "requestDigest",
+        "hostStateLineageId",
+        "admittedAt"
+      ],
+      "properties": {
+        "requestDigest": {
+          "type": "string",
+          "pattern": "^sha256:[a-f0-9]{64}$"
+        },
+        "hostStateLineageId": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "admittedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "additionalProperties": false
+    },
+    "DeploymentAdmission": {
+      "description": "Data-only admission observation for the exact revision, not Run-store health or inference proof. Optional fields are omitted, never null. Only ready is eligible for new Run creation, subject to current operator trust. No raw bundle, prompt, policy, endpoint or Host diagnostics are projected.",
+      "type": "object",
+      "required": [
+        "deploymentId",
+        "deploymentRevisionId",
+        "agentVersionId",
+        "runtimeId",
+        "requestDigest",
+        "admissionSource",
+        "status",
+        "attempts"
+      ],
+      "properties": {
+        "deploymentId": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "deploymentRevisionId": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "agentVersionId": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "runtimeId": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "requestDigest": {
+          "type": "string",
+          "pattern": "^sha256:[a-f0-9]{64}$"
+        },
+        "admissionSource": {
+          "enum": [
+            "host-receipt",
+            "trusted-installed-preset"
+          ]
+        },
+        "status": {
+          "enum": [
+            "pending",
+            "ready",
+            "unknown",
+            "rejected"
+          ]
+        },
+        "attempts": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "reasonCode": {
+          "enum": [
+            "host-unavailable",
+            "host-not-approved",
+            "host-rejected",
+            "host-conflict",
+            "host-invalid-response",
+            "state-integrity",
+            "attempts-exhausted"
+          ]
+        },
+        "observedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "receipt": {
+          "$ref": "#/$defs/DeploymentAdmissionReceiptSummary"
+        }
+      },
+      "additionalProperties": false
+    },
+    "DeploymentAdmissionProblem": {
+      "type": "object",
+      "required": [
+        "type",
+        "title",
+        "status",
+        "code"
+      ],
+      "properties": {
+        "type": {
+          "type": "string",
+          "format": "uri"
+        },
+        "title": {
+          "type": "string"
+        },
+        "status": {
+          "type": "integer",
+          "minimum": 400,
+          "maximum": 599
+        },
+        "code": {
+          "enum": [
+            "deployment-invalid-request",
+            "deployment-idempotency-conflict",
+            "deployment-source-mismatch",
+            "deployment-catalog-stale",
+            "deployment-policy-not-approved",
+            "deployment-host-unavailable",
+            "deployment-host-not-approved",
+            "managed-admission-required",
+            "deployment-state-integrity"
+          ]
+        },
+        "instance": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    },
+    "AgentPublicationDefinition": {
+      "description": "Data only. Java and Host enforce the shared Agent-data schema subset: object/array/string/integer/boolean/null, properties/required/additionalProperties=false/items/scalar enum; depth <=16, properties/required/enum <=128, integer-safe canonical JSON. No refs, code, defaults, coercion, credentials or endpoints. Tools must be sorted, unique and include the approved composition's required tools.",
+      "type": "object",
+      "required": [
+        "prompt",
+        "tools",
+        "inputSchema",
+        "outputSchema"
+      ],
+      "properties": {
+        "prompt": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64000
+        },
+        "tools": {
+          "type": "array",
+          "maxItems": 128,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._:@/-]{0,127}$"
+          }
+        },
+        "inputSchema": {
+          "type": "object"
+        },
+        "outputSchema": {
+          "type": "object"
+        }
+      },
+      "additionalProperties": false
+    },
+    "AgentPublicationSource": {
+      "oneOf": [
+        {
+          "type": "object",
+          "required": [
+            "kind",
+            "runtimeId",
+            "artifactId",
+            "catalogDigest"
+          ],
+          "properties": {
+            "kind": {
+              "const": "prebuilt"
+            },
+            "runtimeId": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+            },
+            "artifactId": {
+              "type": "string",
+              "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._:@/-]{0,127}$"
+            },
+            "catalogDigest": {
+              "type": "string",
+              "pattern": "^sha256:[a-f0-9]{64}$"
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "kind",
+            "runtimeId",
+            "compositionId",
+            "runtimeReleaseDigest",
+            "catalogDigest",
+            "definition"
+          ],
+          "properties": {
+            "kind": {
+              "const": "declarative"
+            },
+            "runtimeId": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+            },
+            "compositionId": {
+              "type": "string",
+              "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._:@/-]{0,127}$"
+            },
+            "runtimeReleaseDigest": {
+              "type": "string",
+              "pattern": "^sha256:[a-f0-9]{64}$"
+            },
+            "catalogDigest": {
+              "type": "string",
+              "pattern": "^sha256:[a-f0-9]{64}$"
+            },
+            "definition": {
+              "$ref": "#/$defs/AgentPublicationDefinition"
+            }
+          },
+          "additionalProperties": false
+        }
+      ]
+    },
+    "CreateAgentPublicationRequest": {
+      "description": "At most 4194304 UTF-8 bytes, depth32/100000 nodes. Reject duplicate keys, unknown fields, unsafe/fractional numbers and invalid Unicode. Hash includes agentId and the whole normalized request. Successful same-principal/key replay is independent of current Host availability. Version uses 1..100 UTF-16 units, nonblank, no ISO control characters.",
+      "type": "object",
+      "required": [
+        "version",
+        "source"
+      ],
+      "properties": {
+        "version": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100,
+          "pattern": "^[\\u0020-\\u007e\\u00a0-\\u{10ffff}]+(?![\\s\\S])",
+          "description": "Java and generated Zod additionally bound this label to 100 UTF-16 units; JSON Schema maxLength counts Unicode codepoints. Nonblank and valid Unicode remain server-owned requirements."
+        },
+        "source": {
+          "$ref": "#/$defs/AgentPublicationSource"
+        }
+      },
+      "additionalProperties": false
+    },
+    "PublicationProblem": {
+      "type": "object",
+      "required": [
+        "type",
+        "title",
+        "status",
+        "code"
+      ],
+      "properties": {
+        "type": {
+          "type": "string",
+          "format": "uri"
+        },
+        "title": {
+          "type": "string"
+        },
+        "status": {
+          "type": "integer",
+          "minimum": 400,
+          "maximum": 599
+        },
+        "code": {
+          "type": "string",
+          "enum": [
+            "publication-invalid-request",
+            "publication-source-not-approved",
+            "publication-catalog-stale",
+            "publication-idempotency-conflict",
+            "publication-version-conflict",
+            "publication-host-unavailable",
+            "publication-host-not-approved",
+            "publication-state-integrity",
+            "managed-publication-required",
+            "managed-admission-required"
+          ]
+        },
+        "instance": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    },
+    "AgentDefinition": {
+      "type": "object",
+      "required": [
+        "id",
+        "name",
+        "owner",
+        "createdAt"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "description": {
+          "type": "string",
+          "maxLength": 4000
+        },
+        "owner": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 255
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "additionalProperties": false
+    },
+    "CreateAgentRequest": {
+      "type": "object",
+      "required": [
+        "name",
+        "owner"
+      ],
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "description": {
+          "type": "string",
+          "maxLength": 4000,
+          "default": ""
+        },
+        "owner": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 255
+        }
+      },
+      "additionalProperties": false
+    },
+    "AgentCollection": {
+      "type": "object",
+      "required": [
+        "items"
+      ],
+      "properties": {
+        "items": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/AgentDefinition"
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "AgentVersion": {
+      "type": "object",
+      "required": [
+        "id",
+        "agentId",
+        "version",
+        "artifactUri",
+        "digest",
+        "manifest",
+        "createdAt"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "agentId": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "version": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "artifactUri": {
+          "type": "string",
+          "format": "uri",
+          "maxLength": 2048
+        },
+        "digest": {
+          "type": "string",
+          "pattern": "^sha256:[a-f0-9]{64}$"
+        },
+        "manifest": {
+          "type": "object"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "remoteMcpSlots": {
+          "type": "array",
+          "maxItems": 32,
+          "items": {
+            "$ref": "#/$defs/RemoteMcpSlot"
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "CreateAgentVersionRequest": {
+      "type": "object",
+      "required": [
+        "version",
+        "artifactUri",
+        "digest",
+        "manifest"
+      ],
+      "properties": {
+        "version": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "artifactUri": {
+          "type": "string",
+          "format": "uri",
+          "maxLength": 2048
+        },
+        "digest": {
+          "type": "string",
+          "pattern": "^sha256:[a-f0-9]{64}$"
+        },
+        "manifest": {
+          "type": "object"
+        }
+      },
+      "additionalProperties": false
+    },
+    "AgentVersionCollection": {
+      "type": "object",
+      "required": [
+        "items"
+      ],
+      "properties": {
+        "items": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/AgentVersion"
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "Deployment": {
+      "type": "object",
+      "required": [
+        "id",
+        "name",
+        "activeRevisionId",
+        "createdAt"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "activeRevisionId": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "additionalProperties": false
+    },
+    "CreateDeploymentRequest": {
+      "description": "Legacy configuration remains an object. For managed published Agent Versions, use CreateManagedDeploymentRequest's strict RevisionPolicy configuration and supply Idempotency-Key; arbitrary JSON configuration is rejected. Optional sibling mcpServers is being added for remote MCP mount (weaver-000062).",
+      "type": "object",
+      "required": [
+        "name",
+        "agentVersionId",
+        "runtimeId",
+        "configuration"
+      ],
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "agentVersionId": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "runtimeId": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "configuration": {
+          "type": "object"
+        },
+        "mcpServers": {
+          "type": "array",
+          "maxItems": 32,
+          "items": {
+            "$ref": "#/$defs/RemoteMcpServer"
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "DeploymentCollection": {
+      "type": "object",
+      "required": [
+        "items"
+      ],
+      "properties": {
+        "items": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Deployment"
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "CreateRunRequest": {
+      "type": "object",
+      "required": [
+        "deploymentId",
+        "input"
+      ],
+      "properties": {
+        "deploymentId": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "input": {}
+      },
+      "additionalProperties": false
+    },
+    "Run": {
+      "$comment": "Product-level Run projection. sessionId is retained as an optional adapter correlation identity for compatibility; it is not a requirement to persist or expose a provider Session.",
+      "type": "object",
+      "required": [
+        "id",
+        "deploymentRevisionId",
+        "agentVersionId",
+        "runtimeId",
+        "status",
+        "input",
+        "createdAt",
+        "updatedAt"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "deploymentRevisionId": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "agentVersionId": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "runtimeId": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "sessionId": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 255
+        },
+        "status": {
+          "$ref": "runtime-adapter.schema.json#/$defs/RunStatus"
+        },
+        "input": {},
+        "result": {
+          "oneOf": [
+            {
+              "$ref": "runtime-adapter.schema.json#/$defs/RunResult"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "additionalProperties": false
+    },
+    "RunListQuery": {
+      "type": "object",
+      "properties": {
+        "runId": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "status": {
+          "$ref": "runtime-adapter.schema.json#/$defs/RunStatus"
+        },
+        "agentId": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "deploymentId": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "runtimeId": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "createdAfter": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "createdBefore": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "cursor": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 2048
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100
+        }
+      },
+      "additionalProperties": false
+    },
+    "RunSummary": {
+      "type": "object",
+      "required": [
+        "id",
+        "agentId",
+        "agentName",
+        "agentVersionId",
+        "version",
+        "deploymentId",
+        "deploymentName",
+        "deploymentRevisionId",
+        "revision",
+        "runtimeId",
+        "runtimeName",
+        "status",
+        "createdAt",
+        "updatedAt"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "agentId": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "agentName": {
+          "type": "string"
+        },
+        "agentVersionId": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "version": {
+          "type": "string"
+        },
+        "deploymentId": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "deploymentName": {
+          "type": "string"
+        },
+        "deploymentRevisionId": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "revision": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "runtimeId": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "runtimeName": {
+          "type": "string"
+        },
+        "status": {
+          "$ref": "runtime-adapter.schema.json#/$defs/RunStatus"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "additionalProperties": false
+    },
+    "RunCollection": {
+      "type": "object",
+      "required": [
+        "items",
+        "nextCursor"
+      ],
+      "properties": {
+        "items": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/RunSummary"
+          }
+        },
+        "nextCursor": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 2048
+        }
+      },
+      "additionalProperties": false
+    },
+    "SafeDeploymentConfiguration": {
+      "type": "object",
+      "properties": {
+        "timeoutMs": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 3600000
+        },
+        "maxOutputTokens": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 1000000
+        }
+      },
+      "additionalProperties": false
+    },
+    "DeploymentDetail": {
+      "type": "object",
+      "required": [
+        "id",
+        "name",
+        "activeRevisionId",
+        "createdAt",
+        "agentId",
+        "agentName",
+        "agentVersionId",
+        "version",
+        "runtimeId",
+        "runtimeName",
+        "revision",
+        "configuration",
+        "configurationRedacted",
+        "admissionSource"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "name": {
+          "type": "string"
+        },
+        "activeRevisionId": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "agentId": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "agentName": {
+          "type": "string"
+        },
+        "agentVersionId": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "version": {
+          "type": "string"
+        },
+        "runtimeId": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "runtimeName": {
+          "type": "string"
+        },
+        "revision": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "configuration": {
+          "$ref": "#/$defs/SafeDeploymentConfiguration"
+        },
+        "configurationRedacted": {
+          "type": "boolean"
+        },
+        "admissionSource": {
+          "enum": [
+            "legacy",
+            "host-receipt",
+            "trusted-installed-preset"
+          ]
+        },
+        "mcpServers": {
+          "type": "array",
+          "maxItems": 32,
+          "items": {
+            "$ref": "#/$defs/SafeRemoteMcpServerProjection"
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "StudioLink": {
+      "$comment": "Optional UI convenience projection inherited from Studio integration. It is not part of the Run execution contract and Pi runtimes may report unavailable.",
+      "oneOf": [
+        {
+          "type": "object",
+          "required": [
+            "available",
+            "url",
+            "sessionId",
+            "directNavigation"
+          ],
+          "properties": {
+            "available": {
+              "const": true
+            },
+            "url": {
+              "type": "string",
+              "format": "uri"
+            },
+            "sessionId": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 255
+            },
+            "directNavigation": {
+              "const": false
+            },
+            "expiresAt": {
+              "type": "string",
+              "format": "date-time"
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "available",
+            "reason"
+          ],
+          "properties": {
+            "available": {
+              "const": false
+            },
+            "reason": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 500
+            },
+            "directNavigation": {
+              "const": false
+            }
+          },
+          "additionalProperties": false
+        }
+      ]
+    },
+    "Problem": {
+      "type": "object",
+      "required": [
+        "type",
+        "title",
+        "status"
+      ],
+      "properties": {
+        "type": {
+          "type": "string",
+          "format": "uri-reference"
+        },
+        "title": {
+          "type": "string"
+        },
+        "status": {
+          "type": "integer",
+          "minimum": 400,
+          "maximum": 599
+        },
+        "detail": {
+          "type": "string"
+        },
+        "instance": {
+          "type": "string",
+          "format": "uri-reference"
+        }
+      },
+      "additionalProperties": true
+    },
+    "Conversation": {
+      "$comment": "Platform-managed conversation. The deployment revision is frozen at creation; turn state is projected from the bound Run. idleTtlSeconds/idleTtlSource are the effective Q4 idle TTL (invoke > workload > platform).",
+      "type": "object",
+      "required": [
+        "id",
+        "deploymentId",
+        "deploymentRevisionId",
+        "agentVersionId",
+        "runtimeId",
+        "status",
+        "createdAt",
+        "lastActiveAt",
+        "idleTtlSeconds",
+        "idleTtlSource"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "deploymentId": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "deploymentRevisionId": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "agentVersionId": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "runtimeId": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "status": {
+          "type": "string",
+          "enum": [
+            "ACTIVE",
+            "IDLE",
+            "CLOSED"
+          ]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "lastActiveAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "idleTtlSeconds": {
+          "type": "integer",
+          "minimum": 60,
+          "maximum": 604800,
+          "description": "Effective idle TTL in seconds used by pool reclaim (invoke override wins)."
+        },
+        "idleTtlSource": {
+          "type": "string",
+          "enum": [
+            "INVOKE",
+            "WORKLOAD",
+            "PLATFORM"
+          ],
+          "description": "Where the effective idle TTL came from."
+        }
+      },
+      "additionalProperties": false
+    },
+    "ConversationTurn": {
+      "$comment": "One admitted turn. state is projected from the Run bound to runId and never stored twice.",
+      "type": "object",
+      "required": [
+        "id",
+        "conversationId",
+        "seq",
+        "runId",
+        "requestId",
+        "state",
+        "createdAt"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "conversationId": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "seq": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "runId": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "requestId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 255
+        },
+        "state": {
+          "type": "string",
+          "enum": [
+            "QUEUED",
+            "RUNNING",
+            "DONE",
+            "FAILED",
+            "CANCELLED"
+          ]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "additionalProperties": false
+    },
+    "ConversationTurnCollection": {
+      "type": "object",
+      "required": [
+        "items"
+      ],
+      "properties": {
+        "items": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ConversationTurn"
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "CreateConversationRequest": {
+      "type": "object",
+      "required": [
+        "deploymentId"
+      ],
+      "properties": {
+        "deploymentId": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "idleTtlSeconds": {
+          "type": "integer",
+          "minimum": 60,
+          "maximum": 604800,
+          "description": "Optional session-level idle TTL override (Q4 TC-01). Takes priority over workload and platform defaults."
+        }
+      },
+      "additionalProperties": false
+    },
+    "SubmitConversationTurnRequest": {
+      "type": "object",
+      "required": [
+        "input"
+      ],
+      "properties": {
+        "input": {
+          "type": "object",
+          "description": "Free-form Run input for this turn."
+        }
+      },
+      "additionalProperties": false
+    },
+    "ConversationEvent": {
+      "$comment": "One event of one turn. Ordering across a conversation is (turnSeq, cursor); payload stays Runtime-neutral.",
+      "type": "object",
+      "required": [
+        "turnSeq",
+        "runId",
+        "cursor",
+        "type",
+        "occurredAt",
+        "payload"
+      ],
+      "properties": {
+        "turnSeq": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "runId": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "cursor": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "type": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "occurredAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "payload": {
+          "type": "object"
+        }
+      },
+      "additionalProperties": false
+    },
+    "ConversationEventPage": {
+      "type": "object",
+      "description": "JSON GET /api/v1/conversations/{conversationId}/events page. The same ConversationEvent objects are also pushed as SSE data when Accept is text/event-stream; SSE id is the opaque <turnSeq>:<runCursor>.",
+      "required": [
+        "items",
+        "nextCursor"
+      ],
+      "properties": {
+        "items": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ConversationEvent"
+          }
+        },
+        "nextCursor": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 64,
+          "description": "Opaque <turnSeq>:<runCursor> position; null when the page is not full."
+        }
+      },
+      "additionalProperties": false
+    },
+    "LockfileContributionRequest": {
+      "$comment": "Platform-user lock contribution. Registration only changes current state; it does not allocate lockVersion.",
+      "type": "object",
+      "required": [
+        "sourceKind",
+        "sourceId",
+        "version",
+        "lockfile"
+      ],
+      "properties": {
+        "sourceKind": {
+          "type": "string",
+          "enum": [
+            "platform",
+            "agent-version"
+          ]
+        },
+        "sourceId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "version": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "lockfile": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4194304,
+          "description": "Raw pnpm-lock.yaml v9 text; exact pin required."
+        }
+      },
+      "additionalProperties": false
+    },
+    "LockfileContribution": {
+      "type": "object",
+      "required": [
+        "sourceKind",
+        "sourceId",
+        "version",
+        "contributionDigest",
+        "stateDigest",
+        "created",
+        "stateChanged"
+      ],
+      "properties": {
+        "sourceKind": {
+          "type": "string",
+          "enum": [
+            "platform",
+            "agent-version"
+          ]
+        },
+        "sourceId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "version": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "contributionDigest": {
+          "type": "string",
+          "pattern": "^sha256:[a-f0-9]{64}(?![\\s\\S])"
+        },
+        "stateDigest": {
+          "type": "string",
+          "pattern": "^sha256:[a-f0-9]{64}(?![\\s\\S])"
+        },
+        "created": {
+          "type": "boolean"
+        },
+        "stateChanged": {
+          "type": "boolean",
+          "description": "True when the union digest changed and lock.changed was emitted."
+        }
+      },
+      "additionalProperties": false
+    },
+    "LockfileLatest": {
+      "$comment": "B2: content/stateDigest are always the current union. lockVersion is the current digest's ready version or null; never the previous ready. lastReadyLockVersion is the last successful build.",
+      "type": "object",
+      "required": [
+        "stateDigest",
+        "content",
+        "status",
+        "lockVersion",
+        "lastReadyLockVersion",
+        "buildAttempts",
+        "lastFailureCode"
+      ],
+      "properties": {
+        "stateDigest": {
+          "type": "string",
+          "pattern": "^sha256:[a-f0-9]{64}(?![\\s\\S])"
+        },
+        "content": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4194304
+        },
+        "status": {
+          "type": "string",
+          "enum": [
+            "pending",
+            "building",
+            "ready",
+            "failed"
+          ]
+        },
+        "lockVersion": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 1,
+          "description": "Set only when the current digest is ready; otherwise null."
+        },
+        "lastReadyLockVersion": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 1
+        },
+        "buildAttempts": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "lastFailureCode": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "enum": [
+            "BUILD_FAILED",
+            "PUSH_FAILED",
+            "ROLL_TIMEOUT",
+            "DRAIN_TIMEOUT",
+            null
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "LockfileVersion": {
+      "$comment": "Historical ready artifact. lockVersion is assigned by Weaver, not by builder.",
+      "type": "object",
+      "required": [
+        "lockVersion",
+        "stateDigest",
+        "content",
+        "imageRef",
+        "createdAt"
+      ],
+      "properties": {
+        "lockVersion": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "stateDigest": {
+          "type": "string",
+          "pattern": "^sha256:[a-f0-9]{64}(?![\\s\\S])"
+        },
+        "content": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4194304
+        },
+        "imageRef": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9._:/-]+@sha256:[a-f0-9]{64}(?![\\s\\S])"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "additionalProperties": false
+    },
+    "LockfileEvent": {
+      "type": "object",
+      "required": [
+        "id",
+        "event",
+        "stateDigest",
+        "lockVersion",
+        "imageRef",
+        "at"
+      ],
+      "properties": {
+        "id": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "event": {
+          "type": "string",
+          "enum": [
+            "lock.changed",
+            "lock.updated"
+          ]
+        },
+        "stateDigest": {
+          "type": "string",
+          "pattern": "^sha256:[a-f0-9]{64}(?![\\s\\S])"
+        },
+        "lockVersion": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 1,
+          "description": "Present on lock.updated; null on lock.changed."
+        },
+        "imageRef": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^[A-Za-z0-9._:/-]+@sha256:[a-f0-9]{64}(?![\\s\\S])"
+        },
+        "at": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "additionalProperties": false
+    },
+    "LockfileEventList": {
+      "type": "object",
+      "required": [
+        "items"
+      ],
+      "properties": {
+        "items": {
+          "type": "array",
+          "maxItems": 1000,
+          "items": {
+            "$ref": "#/$defs/LockfileEvent"
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "LockfileBuildReadyRequest": {
+      "$comment": "B1: builder success callback must not include lockVersion.",
+      "type": "object",
+      "required": [
+        "stateDigest",
+        "buildStatus",
+        "imageRef"
+      ],
+      "properties": {
+        "stateDigest": {
+          "type": "string",
+          "pattern": "^sha256:[a-f0-9]{64}(?![\\s\\S])"
+        },
+        "buildStatus": {
+          "const": "ready"
+        },
+        "imageRef": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9._:/-]+@sha256:[a-f0-9]{64}(?![\\s\\S])"
+        }
+      },
+      "additionalProperties": false
+    },
+    "LockfileBuildFailedRequest": {
+      "$comment": "B1: builder failure callback must not include lockVersion.",
+      "type": "object",
+      "required": [
+        "stateDigest",
+        "buildStatus",
+        "failureCode"
+      ],
+      "properties": {
+        "stateDigest": {
+          "type": "string",
+          "pattern": "^sha256:[a-f0-9]{64}(?![\\s\\S])"
+        },
+        "buildStatus": {
+          "const": "failed"
+        },
+        "failureCode": {
+          "type": "string",
+          "enum": [
+            "BUILD_FAILED",
+            "PUSH_FAILED"
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "LockfileBuildRequest": {
+      "oneOf": [
+        {
+          "$ref": "#/$defs/LockfileBuildReadyRequest"
+        },
+        {
+          "$ref": "#/$defs/LockfileBuildFailedRequest"
+        }
+      ]
+    },
+    "LockfileBuildResult": {
+      "type": "object",
+      "required": [
+        "lockVersion",
+        "stateDigest",
+        "status"
+      ],
+      "properties": {
+        "lockVersion": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 1,
+          "description": "Weaver-assigned version on success or digest replay; null when the callback failed."
+        },
+        "stateDigest": {
+          "type": "string",
+          "pattern": "^sha256:[a-f0-9]{64}(?![\\s\\S])"
+        },
+        "status": {
+          "type": "string",
+          "enum": [
+            "ready",
+            "failed"
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "LockfileProblem": {
+      "type": "object",
+      "required": [
+        "type",
+        "title",
+        "status",
+        "code"
+      ],
+      "properties": {
+        "type": {
+          "type": "string",
+          "format": "uri"
+        },
+        "title": {
+          "type": "string"
+        },
+        "status": {
+          "type": "integer",
+          "minimum": 400,
+          "maximum": 599
+        },
+        "code": {
+          "enum": [
+            "lock-invalid-request",
+            "lock-pin-required",
+            "lock-version-immutable",
+            "lock-package-conflict",
+            "lock-digest-mismatch",
+            "lock-retry-exhausted"
+          ]
+        },
+        "instance": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    }
+  }
+}
