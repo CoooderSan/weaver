@@ -74,7 +74,7 @@ jobs:
 
       - name: Upload surefire reports
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: platform-api-surefire
           path: apps/platform-api/target/surefire-reports/
