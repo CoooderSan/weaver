@@ -19,5 +19,5 @@
     "test": "pnpm build && node --test test/*.test.mjs",
     "lint": "eslint src test bootstrap"
   },
-  "devDependencies": { "@types/node": "24.13.3" }
+  "devDependencies": { "@types/node": "22.20.7" }
 }
