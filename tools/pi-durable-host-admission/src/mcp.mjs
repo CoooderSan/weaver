@@ -3,24 +3,56 @@
  * tool with callers ["tools"], so the model never sees MCP tools directly and
  * codemode scripts reach them through the nested-call pipeline.
  *
- * Transport is MCP JSON-RPC over streamable HTTP.
+ * Transport is MCP JSON-RPC over streamable HTTP. Each RPC opens its own session and
+ * releases it with HTTP DELETE; notifications/cancelled is not the teardown signal.
+ *
+ * Call-time check re-derives server identity and allowlist. This file does not
+ * emit Issue #22 audit events. Optional options.runId stamps X-Weaver-Run-Id on
+ * tools/call only; initialize / tools/list / DELETE do not carry it.
  */
 import { Type } from "@earendil-works/pi-ai";
 import { defineExtension, defineTool } from "@earendil-works/pi-durable";
 
 const TIMEOUT_MS = 10_000;
+const TEARDOWN_FAILED = "PI_REMOTE_MCP_TEARDOWN_FAILED";
+
+/**
+ * 把外部 AbortSignal 和超时合成一个 signal，进行中的 POST/SSE 可以被取消
+ *
+ * @param {AbortSignal | undefined} parent 调用方的取消信号，可空
+ * @returns {{ signal: AbortSignal, cancel: () => void }}
+ */
+function abortAfter(parent) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), TIMEOUT_MS);
+  const onAbort = () => controller.abort();
+  if (parent) {
+    if (parent.aborted) controller.abort();
+    else parent.addEventListener("abort", onAbort, { once: true });
+  }
+  return {
+    signal: controller.signal,
+    cancel() {
+      clearTimeout(timer);
+      if (parent) parent.removeEventListener("abort", onAbort);
+    },
+  };
+}
 
 /**
  * One JSON-RPC exchange over streamable HTTP.
  *
  * The server may answer with a session id that every later request must carry; without it a
- * stateful server refuses even `tools/list`, which used to surface as "no tools" instead of an
- * error. The id is returned so the caller can persist it for subsequent calls.
+ * stateful server refuses even `tools/list`. The id is returned so the caller can DELETE it.
+ *
+ * @param {string} url MCP 端点
+ * @param {Record<string, string>} headers 已解析的鉴权头，可含 mcp-session-id
+ * @param {object} payload JSON-RPC 请求
+ * @param {AbortSignal | undefined} signal 取消进行中的 POST；可空
+ * @returns {Promise<{ result: unknown, sessionId: string | null }>}
  */
-async function rpc(url, headers, payload) {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), TIMEOUT_MS);
-  const carriesRunId = Object.keys(headers ?? {}).some((name) => isRunIdHeaderName(name));
+async function rpc(url, headers, payload, signal) {
+  const abort = abortAfter(signal);
   try {
     const res = await fetch(url, {
       method: "POST",
@@ -30,14 +62,17 @@ async function rpc(url, headers, payload) {
         ...headers,
       },
       body: JSON.stringify(payload),
-      signal: controller.signal,
-      // 带系统 Run ID 的请求不得跟随重定向，避免自定义头落到未授权目标。
-      redirect: carriesRunId ? "manual" : "follow",
+      signal: abort.signal,
+      redirect: Object.keys(headers ?? {}).some((name) => String(name).toLowerCase() === "x-weaver-run-id") ? "manual" : "follow",
     });
-    if (carriesRunId && res.status >= 300 && res.status < 400) {
+    if (Object.keys(headers ?? {}).some((name) => String(name).toLowerCase() === "x-weaver-run-id") && res.status >= 300 && res.status < 400) {
       throw new Error("mcp redirect refused while sending X-Weaver-Run-Id");
     }
-    if (!res.ok) throw new Error(`mcp http ${res.status}`);
+    if (!res.ok) {
+      const failure = new Error(`mcp http ${res.status}`);
+      failure.httpStatus = res.status;
+      throw failure;
+    }
     const text = (await res.text()).trim();
     // Notifications are acknowledged with an empty body; only a response carries JSON.
     if (text.length === 0) return { result: undefined, sessionId: res.headers.get("mcp-session-id") };
@@ -46,21 +81,102 @@ async function rpc(url, headers, payload) {
     if (body.error) throw new Error(body.error.message ?? "mcp error");
     return { result: body.result, sessionId: res.headers.get("mcp-session-id") };
   } finally {
-    clearTimeout(timer);
+    abort.cancel();
   }
 }
 
+/**
+ * 释放一次 streamable 会话。成功条件是 HTTP DELETE，不是 notifications/cancelled。
+ * 405 表示服务端不支持客户端主动关闭，404 表示会话已不存在，都视为可接受，不清空已成功的 tools/list。
+ *
+ * @param {string} url MCP 端点
+ * @param {string | null | undefined} sessionId initialize 返回的 mcp-session-id
+ * @param {Record<string, string>} headers 鉴权头，不含会话号
+ * @param {AbortSignal | undefined} signal 取消信号，可空
+ * @returns {Promise<void>}
+ */
+export async function deleteMcpSession(url, sessionId, headers = {}, signal) {
+  if (!sessionId) return;
+  const abort = abortAfter(signal);
+  try {
+    const res = await fetch(url, {
+      method: "DELETE",
+      headers: { ...headers, "mcp-session-id": sessionId },
+      signal: abort.signal,
+    });
+    // 405：服务端不支持客户端主动关闭。404：会话已经不在。两者都不是工具失败
+    if (res.status === 405 || res.status === 404) return;
+    if (!res.ok) {
+      const failure = new Error(`mcp session teardown failed: http ${res.status}`);
+      failure.code = TEARDOWN_FAILED;
+      throw failure;
+    }
+  } catch (error) {
+    if (error?.code === TEARDOWN_FAILED) throw error;
+    const failure = new Error(`mcp session teardown failed: ${error?.message ?? error}`);
+    failure.code = TEARDOWN_FAILED;
+    throw failure;
+  } finally {
+    abort.cancel();
+  }
+}
+
+/**
+ * Stateless per-call：握手、执行一次 RPC，然后用新的超时信号 DELETE 会话。传入的 signal 只取消进行中的 POST
+ *
+ * @param {string} url MCP 端点
+ * @param {Record<string, string>} headers 鉴权头
+ * @param {(sessionHeaders: Record<string, string>) => Promise<unknown>} run 带会话头的一次 RPC
+ * @param {AbortSignal | undefined} signal 取消信号，可空
+ * @param {{ preserveOutcome?: boolean } | undefined} options preserveOutcome 为真时，RPC 已成功则清理失败仍返回结果
+ * @returns {Promise<unknown>} run 的结果
+ */
+export async function withMcpSession(url, headers, run, signal, options) {
+  const initialized = await rpc(url, headers, {
+    jsonrpc: "2.0",
+    id: 1,
+    method: "initialize",
+    params: {
+      protocolVersion: "2025-06-18",
+      capabilities: {},
+      clientInfo: { name: "weaver-pi-durable-host", version: "0.0.0" },
+    },
+  }, signal);
+  const sessionId = initialized.sessionId;
+  const sessionHeaders = sessionId ? { ...headers, "mcp-session-id": sessionId } : headers;
+  let outcome;
+  let failure;
+  try {
+    // 协议要求 initialize 之后先发 initialized，再发 tools/list 或 tools/call
+    await rpc(url, sessionHeaders, { jsonrpc: "2.0", method: "notifications/initialized" }, signal);
+    outcome = await run(sessionHeaders);
+  } catch (error) {
+    failure = error;
+  }
+  try {
+    // Run 取消后传入的 signal 已经 abort。再拿它去 DELETE 会把会话释放一起取消，所以这里用新的超时信号。
+    await deleteMcpSession(url, sessionId, headers);
+  } catch (teardown) {
+    if (!failure && outcome !== undefined) {
+      // 调用路径：非 405 清理失败只附在结果上，不丢掉正文或 isError
+      if (outcome && typeof outcome === "object") {
+        outcome.teardownFailure = {
+          code: TEARDOWN_FAILED,
+          message: String(teardown?.message ?? teardown),
+        };
+        return outcome;
+      }
+      // 发现路径 preserveOutcome：非对象结果也要保住 tools/list
+      if (options?.preserveOutcome) return outcome;
+    }
+    if (!failure) failure = teardown;
+  }
+  if (failure) throw failure;
+  return outcome;
+}
+
 /** Headers a dispatch may never set: they belong to the connection or to the host. */
-const RESERVED_HEADERS = new Set([
-  "authorization",
-  "host",
-  "content-length",
-  "connection",
-  "transfer-encoding",
-  "upgrade",
-  "te",
-  "x-weaver-run-id",
-]);
+const RESERVED_HEADERS = new Set(["authorization", "host", "content-length", "connection", "transfer-encoding", "upgrade", "te", "x-weaver-run-id"]);
 
 export const WEAVER_RUN_ID_HEADER = "X-Weaver-Run-Id";
 
@@ -179,6 +295,7 @@ export function shouldSendRunIdHeader(server, options = {}, env = process.env) {
   return listed.some((entry) => entry.id === server.id && normalizeMcpUrl(entry.url) === serverUrl);
 }
 
+
 /**
  * Resolves the contract's auth block into request headers.
  *
@@ -204,42 +321,43 @@ export function resolveAuthHeaders(auth, env = process.env) {
   return headers;
 }
 
-/** Lists tools from one remote server, restricted to its allowlist. Fail closed on discovery errors. */
+/**
+ * 列出远程工具并按 allowlist 过滤；发现期只过滤，不写 call-time denial 事件。
+ *
+ * Fail closed on discovery errors（空数组）。工具对象不携带会话头：每次 call 重新握手。
+ * DELETE 405 / teardown 失败在 preserveOutcome 下不得丢掉已成功的 tools/list。
+ *
+ * @param {object} server RuntimeRemoteMcpServer
+ * @param {NodeJS.ProcessEnv} [env]
+ * @returns {Promise<object[]>} allowlist 命中的工具
+ */
 export async function discoverTools(server, env = process.env) {
   const headers = resolveAuthHeaders(server.auth, env);
   const allowlist = new Set(server.toolAllowlist ?? []);
   try {
-    const initialized = await rpc(server.url, headers, {
-      jsonrpc: "2.0",
-      id: 1,
-      method: "initialize",
-      params: {
-        // The protocol version travels as the server's own answer when it negotiates one.
-        protocolVersion: "2025-06-18",
-        capabilities: {},
-        clientInfo: { name: "weaver-pi-durable-host", version: "0.0.0" },
-      },
-    });
-    const sessionHeaders = initialized.sessionId
-      ? { ...headers, "mcp-session-id": initialized.sessionId }
-      : headers;
-    // Required by the protocol before any other request; servers may reject the call without it.
-    await rpc(server.url, sessionHeaders, { jsonrpc: "2.0", method: "notifications/initialized" });
-    const listed = await rpc(server.url, sessionHeaders, { jsonrpc: "2.0", id: 2, method: "tools/list", params: {} });
-    // Tool names are per contract id, and the allowlist is the authority on what may run.
+    const listed = await withMcpSession(server.url, headers, (sessionHeaders) =>
+      rpc(server.url, sessionHeaders, { jsonrpc: "2.0", id: 2, method: "tools/list", params: {} }),
+    undefined, { preserveOutcome: true });
+    // 会话已经 DELETE。后续 tools/call 会重新握手，不能复用这次的 mcp-session-id
     return (listed.result?.tools ?? [])
       .filter((tool) => allowlist.has(tool.name))
-      .map((tool) => ({ ...tool, server: server.id, url: server.url, headers: sessionHeaders }));
-  } catch {
+      .map((tool) => ({ ...tool, server: server.id, url: server.url, headers }));
+  } catch (error) {
+    // 发现失败仍 fail-closed 为空列表。403 入口拒绝单独打点，避免被当成“服务没有工具”
+    if (error?.httpStatus === 403) {
+      console.warn(`mcp entrance rejected for server ${server.id ?? "unknown"}`);
+    }
     return [];
   }
 }
 
 /**
- * Call-time authority check. Discovery happens once, long before a tool runs, so the server
- * identity and its allowlist are re-derived from the live configuration at call time: a
- * server removed or narrowed after registration, or a tool that changed namespace, fails
- * closed instead of riding a stale registration.
+ * 调用时再核对 live 配置：发现发生在注册前，服务器被摘掉、allowlist 收窄或改了命名空间都必须 fail-closed。
+ * 不含 Issue #22 审计载荷；拒绝只抛 mcp-call-denied。
+ *
+ * @param {object|undefined} server 当前 live 配置；可空
+ * @param {{name?: string, server?: string}|undefined} tool 注册时的工具身份；可空
+ * @returns {void} 放行时无返回
  */
 export function assertCallAllowed(server, tool) {
   const name = tool?.name;
@@ -249,29 +367,27 @@ export function assertCallAllowed(server, tool) {
 }
 
 /**
- * 为当前 Run 注册可调用的桥接工具。
+ * 注册本 Run 可调用的桥接工具。
  *
- * `agentTools` 是绑定 Agent 声明的工具列表：存在时它是外层边界，叠加各 server allowlist，
- * Agent 不能触达未声明的工具。空列表表示声明无工具，什么也不注册。
+ * 主线语义：`agent.tools` 出现时是外沿，与 Deployment `toolAllowlist` 取交集；
+ * 空数组表示未声明任何工具，不得注册远程 MCP。缺省（null/undefined）不加这层外沿。
+ * 本轮不把空列表改成新的默认放行，也不写 #22 审计事件。
+ * 可选 `options.runId` 只加在 tools/call 上，initialize / list / DELETE 不加。
  *
- * 第四参为 options 对象 `{ runId }`。有 `runId` 且 id+规范化 URL 命中
- * `WEAVER_MCP_SEND_RUN_ID` 时，只在 tools/call 发送 `X-Weaver-Run-Id`。
- * initialize / tools/list / teardown 不带头。纯 id 不是 opt-in。
- * auth.headers 不能夹带该保留头。带 Run ID 的请求不跟随重定向。
- * 忽略未知字段，不要改回位置参数。
- *
- * @param {object} registry - pi-durable 工具注册表
- * @param {Array<object>|undefined} mcpServers - 本次 Run 的远程 MCP 配置
- * @param {Array<string>|undefined|null} agentTools - Agent 声明的工具名；null/undefined 表示不额外收窄
- * @param {{ runId?: string, sendRunIdHeaderTo?: unknown[] }} [options] 读取 runId；其它字段忽略
- * @returns {Promise<number>} 实际注册的工具数量
+ * @param {object} registry pi-durable registry
+ * @param {Array<object>|undefined} mcpServers remote MCP mounts
+ * @param {Array<string>|undefined|null} agentTools agent-declared 预置工具；空数组不注册远程
+ * @param {{runId?: string}} [options] 运行时可选接口；未知字段忽略。runId 非空时仅 tools/call 带 X-Weaver-Run-Id
+ * @returns {Promise<number>} 实际注册的工具数
  */
 export async function registerMcpTools(registry, mcpServers, agentTools, options = {}) {
   if (!Array.isArray(mcpServers) || mcpServers.length === 0) return 0;
+  // 预置名单不是数组时无法解释，按未绑定处理并拒绝注册，避免把脏文档当成“全部放行”
+  if (agentTools != null && !Array.isArray(agentTools)) return 0;
   const declared = Array.isArray(agentTools) ? new Set(agentTools) : null;
+  // 空的 agent.tools 是空允许集，不能靠 Deployment allowlist 单独放行远程工具
   if (declared && declared.size === 0) return 0;
-  // 只从 options.runId 取归属头；未知字段忽略，保持可与后续选项字段并存。
-  const runId = options && typeof options === "object" ? options.runId : undefined;
+  const runId = options.runId != null && String(options.runId).trim() !== "" ? String(options.runId) : "";
   let registered = 0;
   for (const server of mcpServers) {
     const tools = (await discoverTools(server))
@@ -283,26 +399,52 @@ export async function registerMcpTools(registry, mcpServers, agentTools, options
         parameters: Type.Object({}, { additionalProperties: true }),
         callers: ["tools"],
         deferred: true,
-        execute: async (args) => {
+        execute: async (args, _api, context) => {
           assertCallAllowed(server, tool);
-          // 发现阶段的 tool.headers 可能来自 auth.headers，必须剥掉保留头。
-          const baseHeaders = stripRunIdHeader(tool.headers);
-          const urlMatches = normalizeMcpUrl(tool.url) === normalizeMcpUrl(server.url);
-          const sendRunId = urlMatches && shouldSendRunIdHeader(server, options);
-          const callHeaders = sendRunId && runId
-            ? { ...baseHeaders, [WEAVER_RUN_ID_HEADER]: String(runId) }
-            : baseHeaders;
-          const response = await rpc(tool.url, callHeaders, {
-            jsonrpc: "2.0",
-            id: 3,
-            method: "tools/call",
-            params: { name: tool.name, arguments: args ?? {} },
-          });
+          // Chord Context 上的取消信号是 abortSignal，对应这次 Run 的取消。只把它用于进行中的 POST。
+          // 会话 DELETE 在 withMcpSession 里另开信号，避免 Run 已经取消时把释放也掐掉。
+          const signal = context?.abortSignal;
+          // 只在 tools/call 上带 Run 归属头；握手与 list 不加，避免下游把 initialize 记成一次调用
+          const response = await withMcpSession(tool.url, tool.headers, (sessionHeaders) =>
+            rpc(tool.url, (() => {
+              const baseHeaders = stripRunIdHeader(sessionHeaders);
+              const urlMatches = normalizeMcpUrl(tool.url) === normalizeMcpUrl(server.url);
+              const sendRunId = urlMatches && shouldSendRunIdHeader(server, options);
+              return sendRunId && runId
+                ? { ...baseHeaders, [WEAVER_RUN_ID_HEADER]: String(runId) }
+                : baseHeaders;
+            })(), {
+              jsonrpc: "2.0",
+              id: 3,
+              method: "tools/call",
+              params: { name: tool.name, arguments: args ?? {} },
+            }, signal), signal);
           const text = (response.result?.content ?? [])
             .filter((item) => item.type === "text")
             .map((item) => item.text)
             .join("\n");
-          return { output: [{ type: "text", text: text || "(empty mcp result)" }], structuredOutput: response.result };
+          const body = text || (response.result?.isError === true ? "mcp tool failed" : "(empty mcp result)");
+          const diagnostics = [];
+          if (response.teardownFailure) {
+            // 宿主 diagnostics.severity 只使用 error 与 warning
+            diagnostics.push({
+              severity: "warning",
+              code: response.teardownFailure.code ?? TEARDOWN_FAILED,
+              message: response.teardownFailure.message,
+            });
+          }
+          // 没有 structuredOutputSchema。成功和失败都只回文本；失败必须带 isError，codemode 才会当成调用失败
+          if (response.result?.isError === true) {
+            diagnostics.unshift({ severity: "error", code: "mcp_tool_error", message: body });
+            return {
+              output: [{ type: "text", text: body }],
+              isError: true,
+              diagnostics,
+            };
+          }
+          return diagnostics.length > 0
+            ? { output: [{ type: "text", text: body }], diagnostics }
+            : { output: [{ type: "text", text: body }] };
         },
       }),
     );

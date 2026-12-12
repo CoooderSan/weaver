@@ -25,6 +25,10 @@ const seen = { discover: 0 };
 let log = "";
 
 const mcp = http.createServer(async (req, res) => {
+  if (req.method === "DELETE") {
+    res.writeHead(200).end();
+    return;
+  }
   const chunks = [];
   for await (const chunk of req) chunks.push(chunk);
   const body = JSON.parse(Buffer.concat(chunks).toString("utf8"));

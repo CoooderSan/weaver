@@ -20,6 +20,10 @@ const runs = new Map();
 const seen = { turn1: null, turn2: null, turn2WithTool: null, mcpCalls: 0 };
 
 const mcp = http.createServer(async (req, res) => {
+  if (req.method === "DELETE") {
+    res.writeHead(200).end();
+    return;
+  }
   const chunks = [];
   for await (const chunk of req) chunks.push(chunk);
   const body = JSON.parse(Buffer.concat(chunks).toString("utf8"));

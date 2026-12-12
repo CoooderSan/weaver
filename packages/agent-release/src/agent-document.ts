@@ -73,7 +73,17 @@ export function normalizeAgentDocument(value: unknown): AgentDocument {
 export function canonicalAgentDocument(value: unknown): string { return canonicalData(normalizeAgentDocument(value)); }
 export function agentDocumentDigest(value: unknown): string { return sha256(canonicalAgentDocument(value)); }
 
-/** Admission validation only. Host must enforce schemas and tools during actual execution. */
+/**
+ * Admission validation for an agent-data document only.
+ * document.tools must be a subset of approval.tools and must include approval.requiredTools.
+ * An empty approval.tools list still admits no extra names. This function does not evaluate
+ * Deployment toolAllowlist and does not register host MCP tools.
+ *
+ * @param text canonical agent-data document
+ * @param expectedDigest digest stored on the admission record; must match text
+ * @param approval composition capability set from the catalog
+ * @returns the verified document
+ */
 export function verifyAgentDocument(text: string, expectedDigest: string, approval: AgentDocumentApproval): AgentDocument {
   const document = normalizeAgentDocument(parseCanonicalData(text));
   requireCondition(canonicalAgentDocument(document) === text, 'noncanonical-agent-document');

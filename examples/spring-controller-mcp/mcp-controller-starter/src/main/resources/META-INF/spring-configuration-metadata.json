@@ -1,0 +1,78 @@
+{
+  "groups": [
+    {
+      "name": "mcp.controller",
+      "type": "io.ecochain.weaver.mcp.controller.McpControllerProperties",
+      "sourceType": "io.ecochain.weaver.mcp.controller.McpControllerProperties"
+    }
+  ],
+  "properties": [
+    {
+      "name": "mcp.controller.enabled",
+      "type": "java.lang.Boolean",
+      "defaultValue": false,
+      "description": "Scan Controller whitelist into MCP tools. Default off. Requires spring.ai.mcp.server.protocol=STREAMABLE."
+    },
+    {
+      "name": "mcp.controller.methods",
+      "type": "java.util.List<java.lang.String>",
+      "defaultValue": ["GET"],
+      "description": "HTTP methods that may be exposed. Default GET only. Invalid verbs fail startup."
+    },
+    {
+      "name": "mcp.controller.include",
+      "type": "java.util.List<java.lang.String>",
+      "description": "Ant-style path allowlist. Empty exposes nothing."
+    },
+    {
+      "name": "mcp.controller.exclude",
+      "type": "java.util.List<java.lang.String>",
+      "description": "Ant-style path denylist, evaluated at scan time and again on the actual request path."
+    },
+    {
+      "name": "mcp.controller.forward-headers",
+      "type": "java.util.List<java.lang.String>",
+      "defaultValue": ["Authorization"],
+      "description": "Headers copied from the MCP request onto the loopback call. Not a fixed identity. Cleared after the MCP request."
+    },
+    {
+      "name": "mcp.controller.overrides",
+      "type": "java.util.List<io.ecochain.weaver.mcp.controller.McpControllerOverride>",
+      "description": "Pin tool name/description or hide a mapping by exact path template and optional HTTP method."
+    },
+    {
+      "name": "mcp.controller.loopback-concurrency",
+      "type": "java.lang.Integer",
+      "defaultValue": 16,
+      "description": "MCP entrance in-flight limit. Exhaustion returns 503 immediately. Independent of loopback worker threads."
+    },
+    {
+      "name": "mcp.controller.loopback-threads",
+      "type": "java.lang.Integer",
+      "description": "Worker threads on the 127.0.0.1 extra Tomcat connector. Defaults to loopback-concurrency. Smaller values queue loopback HTTP; queued calls still expire before the controller runs."
+    },
+    {
+      "name": "mcp.controller.allowed-hosts",
+      "type": "java.util.List<java.lang.String>",
+      "defaultValue": ["127.0.0.1", "localhost", "::1"],
+      "description": "Host header names accepted on the public MCP entrance. Default is loopback only. A configured list replaces that default; it does not append. Keep 127.0.0.1 if local clients still need it. LAN/K8s/proxy must set the name clients send. Forwarded headers are not authoritative."
+    },
+    {
+      "name": "mcp.controller.allowed-origins",
+      "type": "java.util.List<java.lang.String>",
+      "description": "Extra browser Origins (scheme, host, port). Same-origin with the connector remains allowed. Missing Origin is allowed for non-browser clients. Empty Origin and literal null are rejected."
+    },
+    {
+      "name": "mcp.controller.max-response-bytes",
+      "type": "java.lang.Integer",
+      "defaultValue": 1048576,
+      "description": "Loopback response body cap in bytes. Default 1MiB, max 16MiB."
+    },
+    {
+      "name": "mcp.controller.loopback-timeout-ms",
+      "type": "java.lang.Integer",
+      "defaultValue": 30000,
+      "description": "Deadline from sending the loopback request to finishing the body, in milliseconds. Timeout before the controller starts cancels the ticket; after start the result is unknown and must not be retried blindly."
+    }
+  ]
+}

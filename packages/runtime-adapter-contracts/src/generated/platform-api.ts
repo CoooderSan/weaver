@@ -4,7 +4,7 @@
 import { z } from 'zod';
 import * as Runtime from './runtime-adapter.js';
 
-export const PLATFORM_API_SCHEMA_SHA256 = '9f2754be27b1ab391e4706632dbc8d9934c76351651ca9c70b363446368d5b01' as const;
+export const PLATFORM_API_SCHEMA_SHA256 = 'a0f7f3e6083d5258f1c1d6850d3d9d634cf48b92283d73ba1c23277734dfd582' as const;
 
 export const AgentTemplateProblemSchema = z.object({
   "type": z.string().url(),

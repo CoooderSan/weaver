@@ -101,8 +101,9 @@ What the foundation provides today:
   platform.
 - **MCP integration** — a deployment declares MCP servers (URL + tool allowlist); the runtime bridges
   them as tools, so an agent reaches existing business systems without modifying Weaver. Any MCP
-  server works today; for Spring services a thin in-process bridge (`mcp-controller-starter`) is on
-  the roadmap. Credentials stay host-bound, never in the agent document or run input.
+  server works today. Spring MVC services can expose a whitelist of existing controllers with
+  `mcp-controller-starter` (`examples/spring-controller-mcp`); calls still enter the original
+  controller and its auth chain. Credentials stay host-bound, never in the agent document or run input.
 
 ## What's in the box
 
@@ -185,7 +186,7 @@ Kubernetes-native platforms. Weaver targets the gap between them: self-hosted, w
 | Admission before running | platform-managed | readiness / compatibility conditions | binding / environment checks | **admission receipt + fencing lease on the exact bundle** |
 | Durable run record and recovery | yes | sessions and events in PostgreSQL; suspend / resume | session snapshots and event log | **cursor-ordered events, evidence, artifacts; crash recovery** |
 | Invocation for business callers | per-agent endpoint (vendor SDK / API) | A2A gateway, addressed by agent name | Session / Turn API with scoped keys | **plain REST by invocation key; idempotent, optional sync wait, SSE** |
-| Existing REST APIs as tools | gateway converts OpenAPI to MCP | via MCP servers / gateway | MCP | **any MCP server; Spring in-process bridge on the roadmap** |
+| Existing REST APIs as tools | gateway converts OpenAPI to MCP | via MCP servers / gateway | MCP | **any MCP server; Spring controllers via `mcp-controller-starter`** |
 
 ### Why Pi
 
@@ -272,6 +273,7 @@ recalls the earlier turns' context.
 | `runtime-operator/` | Go lockfile operator + BuildKit builder job (out of the pnpm workspace) |
 | `tests/fixtures/pi-durable-runtime` | Test fixture for the Pi durable runtime |
 | `examples/echo-agent` | A minimal provider-neutral demo agent |
+| `examples/spring-controller-mcp` | Publishable `mcp-controller-starter` and a Controller → MCP → Agent example |
 | `docs/pi-durable-*` | Supply-chain and admission evidence for the pinned Pi packages |
 
 ## A minimal demo agent
@@ -287,6 +289,22 @@ node examples/echo-agent/validate.mjs
 The script canonicalizes the document, computes its digest, and verifies the canonical document
 against an operator approval. It prints the artifact URI (`weaver-agent-data:sha256:…`) that the
 platform would use to address the immutable version.
+
+## Spring controllers as MCP tools
+
+[`examples/spring-controller-mcp`](examples/spring-controller-mcp) is a runnable
+Controller → MCP → Weaver Agent example (English guide:
+[`README.en.md`](examples/spring-controller-mcp/README.en.md)). `mcp-controller-starter`
+is its own Maven module (Spring Boot 3.5.3, Spring AI 1.1.8, Maven Central dependencies
+only). Enabling it requires `spring.ai.mcp.server.protocol=STREAMABLE`. It exposes mappings
+that match `mcp.controller.include` (GET only unless configured otherwise) and calls them
+with loopback HTTP, so the original filters and auth still run. The starter is not on
+Maven Central yet; merging it does not close issue #19. A deployment mounts the
+server with the existing `mcpServers` field.
+
+```bash
+./mvnw -B -f examples/spring-controller-mcp/pom.xml verify
+```
 
 ## External API flow
 
@@ -363,8 +381,8 @@ Roughly in priority order.
    - capability composition and template editing.
 
 3. **Open source**:
-   - publish the REST→MCP bridge (`mcp-controller-starter`) as a companion so a business service
-     becomes agent-callable without writing tool code;
+   - publish `mcp-controller-starter` to Maven Central (the module and the Controller → MCP example
+     already live in this repo and build from public dependencies only);
    - more business-agent examples.
 
 ## License

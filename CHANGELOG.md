@@ -5,6 +5,7 @@
 
 ## [Unreleased]
 
+
 ### Added
 
 - **Agent case regression evals** (`tools/agent-evals`): a standalone vitest-evals
@@ -36,6 +37,42 @@
   URL. `auth.headers` cannot set the reserved header. Requests that carry the Run
   ID do not follow redirects. `initialize` / `tools/list` / teardown never receive
   the header. Recovery uses the same env. This does not add destinations.
+
+### Added
+
+- **Spring Controller → MCP** `examples/spring-controller-mcp`：可独立构建的 `mcp-controller-starter`
+  按 `mcp.controller` 的 include / exclude 和默认仅 GET 的方法白名单暴露接口，工具名可用 overrides 钉死。
+  调用是到 `127.0.0.1` 实际端口的回环 HTTP，因此原过滤器、参数绑定和鉴权都会执行，并转发 Authorization。
+  示例 `catalog-service` 使用 Spring Boot 3.5.3 与 Spring AI 1.1.8。Weaver 侧只填现有 Deployment `mcpServers`
+
+### Fixed
+
+- **MCP 桥接** `tools/pi-durable-host-admission`：streamable 会话默认每次 RPC 后用
+  `HTTP DELETE` 加 `mcp-session-id` 释放。服务端返回 405 表示不支持主动关闭，已经成功的 `tools/list`
+  仍保留。进行中的 POST 使用 Run 的取消信号，释放会话时改用新的信号。
+  工具结果带上 MCP 的 `isError`，且不附带没有 schema 的 `structuredOutput`。
+  发现期入口 403 打拒绝日志后仍 fail-closed 为空列表。不含 Issue #22 审计事件链
+- **Controller MCP**：回环门禁在 DispatcherServlet 选定最终 handler 之后、业务方法之前执行，
+  覆盖 RouterFunction 等更高优先级的映射。工具名按路径模板和 HTTP 方法精确绑定，重名直接失败。
+  MCP 入口保持容器原 Servlet FilterChain；回环 HTTP 使用仅绑定 `127.0.0.1` 的 Tomcat 附加 connector
+  和独立线程池，避免与 Spring AI 1.1.8 WebMvc `Mono.block()` 抢同一条公共入口线程。
+  附加入口按容器真实 connector / 本地端口识别，没有有效绑定的请求 fail-closed，不能当全站 HTTP 口。
+  协议处理器不是 HTTP/1.1 时启动失败，避免留下未绑回环地址的 connector。
+  非嵌入式 Tomcat 在启用该集成时 fail-closed。过载由入口名额立即 503，随后可再接新请求。
+  Streamable HTTP GET 监听流由流本身结束，回环显式 `Redirect.NEVER` 且仅 2xx 视为成功（3xx 失败）。
+  路径段用 URI 路径编码，exclude 同时约束路由模板和实际请求路径。
+  入选的 `@RequestBody` 必须是可建模的 JSON，否则扫描期失败，不会无 body 执行；查询数组必须是 JSON 数组，空数组仍发出参数。
+  启用 Starter 时必须显式 `spring.ai.mcp.server.protocol=STREAMABLE`，默认 SSE 和其它协议拒绝启动，不宣称保护未接管的端点。
+  公共 MCP 入口与 `mcp-endpoint` 原值共用精确路径（显式尾斜杠保留，通配模式启动失败）。同源 Origin 始终可用，`allowed-origins` 再叠加额外源，不把转发头当权威，缺 Origin 的非浏览器客户端仍可进入。
+  查询编码把字面 `+` 写成 `%2B`，避免 `C++` 被解成空格。回环先核对映射与真实附加连接器，再在放行 handler 前原子把票据标为已开始。Callable / CompletableFuture 的 ASYNC 再派发只允许本请求已 STARTED 的同一张票据，不得再次 tryStart，也不得只凭 DispatcherType 开口。超时路径先作废尚未开始的票据（含服务端已 EXPIRED），再取消 HTTP 交换；已经开始或无法证明未执行的传输失败则结果未知、不得盲重试，不承诺回滚。
+  实际依赖是 Spring AI 1.1.8 → mcp-core 0.18.3，未单独升级到 1.0.0；入口防护不能宣称 GHSA-8jxr-pr72-r468 已根除。
+  回环响应有界且有时限；非 2xx 只报告状态。错误不含内部 URL；`methods` 规范成大写并拒绝无效动词。
+  示例 CSRF 豁免精确 `mcp-endpoint` 与 `/api/**`。附加 connector 仅 127.0.0.1 明文 HTTP，与公共入口 TLS 分开。
+  调用已经拿到结果后，会话 DELETE 的 405 / 404 视为可接受；其它失败只单独记录，不丢掉正文或 `isError`
+- **声明式发布**：`tools` 只表示预置能力，空列表不能声明额外名字。远程 MCP 仍受主线约束：
+  `agent.tools` 与 Deployment `toolAllowlist` 取交集；空的 `agent.tools` 不注册远程工具。
+  目录联调用隔离演示 composition 显式声明 `mcp__catalog__get_quote`，不把空列表改成默认放行。
+  默认 composition 若仍写 `tools: []` 加远程工具，等待维护者政策决策。Starter 尚未发布 Maven Central，合入不关闭 #19
 
 ## [0.1.1] - 2026-12-01
 
