@@ -96,6 +96,30 @@ class PublicationRequestTest {
                     .hasMessage("publication-invalid-request");
     }
 
+    /**
+     * 空的 catalog tools 仍是预置能力的空允许集，不能靠它发布远程工具名。远程 MCP 走 remoteMcpSlots
+     */
+    @Test void emptyHostToolListDoesNotAdmitARemoteToolName() {
+        UUID agent = UUID.randomUUID();
+        ObjectNode catalog = PublicationFixtures.catalog(UUID.randomUUID());
+        ObjectNode composition = (ObjectNode) catalog.path("compositions").get(0);
+        composition.putArray("tools");
+        composition.putArray("requiredTools");
+        catalog.remove("catalogDigest");
+        catalog.put("catalogDigest", WeaverCanonicalJson.digest(catalog));
+        ObjectNode empty = PublicationFixtures.request(catalog, "v1", "quote widget");
+        ((ObjectNode) empty.path("source")).put("catalogDigest", catalog.path("catalogDigest").asText());
+        ((ObjectNode) empty.path("source").path("definition")).putArray("tools");
+        var approved = PublicationRequest.parse(agent, empty.toString()).approve(catalog);
+        assertThat(AgentAdmissionProtocol.readJson(approved.canonical()).path("tools")).isEmpty();
+
+        ObjectNode remote = PublicationFixtures.request(catalog, "v2", "quote widget");
+        ((ObjectNode) remote.path("source")).put("catalogDigest", catalog.path("catalogDigest").asText());
+        ((ObjectNode) remote.path("source").path("definition")).putArray("tools").add("get_quote");
+        assertThatThrownBy(() -> PublicationRequest.parse(agent, remote.toString()).approve(catalog))
+                .hasMessage("publication-source-not-approved");
+    }
+
     @Test void capabilityAndSchemaBoundsAreSharedWithAdmission() {
         UUID agent = UUID.randomUUID(); var catalog = PublicationFixtures.catalog(UUID.randomUUID());
         for (String modification : new String[]{"tools", "schema", "prompt", "required"}) {

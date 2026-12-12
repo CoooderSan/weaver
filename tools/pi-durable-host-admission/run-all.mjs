@@ -22,6 +22,8 @@ const SMOKES = [
   ["smoke-mcp-contract.mjs", "mcpServers follows RuntimeRemoteMcpServer: allowlist enforced, secretRef fails closed"],
   ["smoke-mcp-session.mjs", "a stateful MCP server still yields tools because the session id is carried"],
   ["smoke-mcp-run-id-header.mjs", "X-Weaver-Run-Id is opt-in per id+normalized URL; same id different endpoint stays off"],
+  ["smoke-mcp-teardown.mjs", "each MCP RPC deletes its session; abort cancels an in-flight POST; 405 keeps tools; non-405 teardown keeps tool results"],
+  ["smoke-mcp-is-error.mjs", "an MCP isError result is not returned to codemode as ordinary success text"],
   ["smoke-runtime-auth.mjs", "every runtime surface requires the platform bearer while /health stays open"],
   ["smoke-agent.mjs", "the admitted agent document drives the model request and a tampered one is refused"],
   ["smoke-concurrency.mjs", "eight Runs in flight keep their own results and never cross identities"],

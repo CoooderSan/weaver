@@ -284,8 +284,18 @@ async function readAdmission(revisionId) {
 }
 
 /** Tools this host can offer outside an agent's own declaration; none are prebuilt today. */
+/**
+ * 本 host catalog 声明的预置能力。默认空数组。
+ * 本地演示可通过 WEAVER_COMPOSITION_TOOLS 显式写入受信工具名。
+ *
+ * @returns {string[]} 已排序的工具名；未配置时为空
+ */
 function installedAgentTools() {
-  return [];
+  const raw = process.env.WEAVER_COMPOSITION_TOOLS ?? "";
+  if (!raw.trim()) return [];
+  const unique = [...new Set(raw.split(",").map((item) => item.trim()).filter(Boolean))];
+  unique.sort((left, right) => (left < right ? -1 : left > right ? 1 : 0));
+  return unique;
 }
 
 /** Agents pre-installed on this host. The declarative publication path needs none. */

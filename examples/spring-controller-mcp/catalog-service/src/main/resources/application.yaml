@@ -1,0 +1,39 @@
+server:
+  address: 127.0.0.1
+  port: 8081
+
+spring:
+  application:
+    name: catalog-service
+  autoconfigure:
+    # 示例自己有 SecurityFilterChain，不需要 Boot 再生成一个开发用账号和密码
+    exclude: org.springframework.boot.autoconfigure.security.servlet.UserDetailsServiceAutoConfiguration
+  ai:
+    mcp:
+      server:
+        # Starter 只接管 STREAMABLE。缺省 SSE 会在启用 mcp.controller 时启动失败
+        protocol: STREAMABLE
+        name: catalog-mcp
+        version: 0.1.0
+        type: SYNC
+        stdio: false
+        instructions: Whitelisted catalog controller tools for a Weaver agent
+
+mcp:
+  controller:
+    enabled: true
+    methods:
+      - GET
+    include:
+      - /api/quotes/**
+    exclude:
+      - /api/admin/**
+    forward-headers:
+      - Authorization
+      - X-Catalog-Actor
+    overrides:
+      - path: /api/quotes/{sku}
+        name: get_quote
+        description: 按 sku 查询目录报价
+        parameter-descriptions:
+          sku: 目录编码

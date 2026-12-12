@@ -788,7 +788,7 @@
       "additionalProperties": false
     },
     "AgentPublicationDefinition": {
-      "description": "Data only. Java and Host enforce the shared Agent-data schema subset: object/array/string/integer/boolean/null, properties/required/additionalProperties=false/items/scalar enum; depth <=16, properties/required/enum <=128, integer-safe canonical JSON. No refs, code, defaults, coercion, credentials or endpoints. Tools must be sorted, unique and include the approved composition's required tools.",
+      "description": "Data only. This Agent-data document is checked by Java AgentAdmissionProtocol and the Host against the composition approval set: tools must be sorted unique identifiers, a subset of approval.tools, and include approval.requiredTools. That document/composition constraint is not the Host runtime intersection (admitted Agent tools ∩ Deployment toolAllowlist). tools:[] is an empty document allowlist and does not register remote MCP tools. Shared JSON subset: object/array/string/integer/boolean/null, properties/required/additionalProperties=false/items/scalar enum; depth <=16, properties/required/enum <=128, integer-safe canonical JSON. No refs, code, defaults, coercion, credentials or endpoints.",
       "type": "object",
       "required": [
         "prompt",

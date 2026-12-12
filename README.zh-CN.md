@@ -85,8 +85,9 @@ Run、会话）、执行面（Pi 模型会话：工具循环、continuation、co
 - **可接入的 runtime**：模型和 runtime 位于与具体厂商无关的 adapter 端口之后。目前只交付了 Pi；接入其他
   runtime 是写一个 adapter，而不是改平台。
 - **MCP 集成**：Deployment 声明 MCP server（URL + 工具白名单），runtime 把它们桥接成工具，Agent 不用改
-  Weaver 就能访问现有业务系统。现在任意 MCP server 都可以接；面向 Spring 服务的轻量进程内桥接
-  （`mcp-controller-starter`）在路线图中。凭据始终由宿主持有，不会出现在 Agent 文档或 Run 输入里。
+  Weaver 就能访问现有业务系统。现在任意 MCP server 都可以接。Spring 服务可以用
+  `examples/spring-controller-mcp` 里的 `mcp-controller-starter` 把选定的既有 Controller 暴露为工具，
+  调用仍进入原 Controller 和鉴权链。凭据始终由宿主持有，不会出现在 Agent 文档或 Run 输入里。
 
 ## 功能一览
 
@@ -157,7 +158,7 @@ Weaver 是控制面，不是 Agent 开发框架：LangGraph、AgentScope 和各�
 | 运行前准入 | 平台托管 | 就绪 / 兼容性条件 | 绑定 / 环境校验 | **针对精确制品的准入凭据 + fencing 租约** |
 | 持久运行记录与恢复 | 有 | 会话与事件存 PostgreSQL；挂起 / 恢复 | 会话快照与事件日志 | **按游标排序的事件、证据、产物；崩溃恢复** |
 | 业务方调用方式 | 每个 Agent 一个 endpoint（厂商 SDK / API） | A2A 网关，按 Agent 名寻址 | Session / Turn API，带权限范围的 key | **普通 REST + invocation key；幂等、可同步等待、SSE** |
-| 现有 REST 接口转工具 | 网关把 OpenAPI 转成 MCP | 通过 MCP server / 网关 | MCP | **任意 MCP server；Spring 进程内桥接在路线图中** |
+| 现有 REST 接口转工具 | 网关把 OpenAPI 转成 MCP | 通过 MCP server / 网关 | MCP | **任意 MCP server；Spring Controller 经 `mcp-controller-starter`** |
 
 ### 为什么选 Pi
 
@@ -237,6 +238,7 @@ Policy   （执行策略：超时 / token 上限）
 | `runtime-operator/` | Go lockfile operator + BuildKit 构建 Job（不在 pnpm workspace 内） |
 | `tests/fixtures/pi-durable-runtime` | Pi durable runtime 的测试 fixture |
 | `examples/echo-agent` | 最小的、与厂商无关的演示 Agent |
+| `examples/spring-controller-mcp` | 可独立构建的 `mcp-controller-starter`，以及 Controller → MCP → Agent 示例 |
 | `docs/pi-durable-*` | 版本钉死的 Pi 相关包的供应链与准入证据 |
 
 ## 一个最小的演示 Agent
@@ -250,6 +252,18 @@ node examples/echo-agent/validate.mjs
 
 脚本会规范化文档、计算 digest，并对照运营方的批准记录校验规范化后的文档。它会打印平台用来寻址该不可变
 版本的制品 URI（`weaver-agent-data:sha256:…`）。
+
+## 把 Spring Controller 暴露成 MCP 工具
+
+[`examples/spring-controller-mcp`](examples/spring-controller-mcp) 是一个可运行的
+Controller → MCP → Weaver Agent 示例。`mcp-controller-starter` 是独立 Maven 模块
+（Spring Boot 3.5.3、Spring AI 1.1.8，依赖只来自 Maven Central）。它按
+`mcp.controller.include` 暴露接口（默认只有 GET），并用回环 HTTP 调用，因此原过滤器和
+鉴权仍然生效。Deployment 用现有的 `mcpServers` 挂上这个服务。
+
+```bash
+./mvnw -B -f examples/spring-controller-mcp/pom.xml verify
+```
 
 ## 对外 API 流程
 
@@ -316,7 +330,7 @@ GET  /api/v1/conversations/{id}/events           会话事件流（SSE）
    - 能力组合与模板编辑。
 
 3. **开源**：
-   - 发布 REST→MCP 桥接（`mcp-controller-starter`）作为配套组件，让业务服务不用写工具代码就能被 Agent 调用；
+   - 把 `mcp-controller-starter` 发布到 Maven Central（模块和 Controller → MCP 示例已经在本仓库，且只使用公开依赖构建）；
    - 更多业务 Agent 示例。
 
 ## 许可证

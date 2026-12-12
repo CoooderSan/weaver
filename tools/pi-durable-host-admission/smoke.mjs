@@ -17,6 +17,10 @@ const received = { events: [], result: null, mcpCalls: 0 };
 
 // Minimal MCP server: initialize + tools/list + tools/call over JSON-RPC/HTTP.
 const mcp = http.createServer(async (req, res) => {
+  if (req.method === "DELETE") {
+    res.writeHead(200).end();
+    return;
+  }
   const chunks = [];
   for await (const chunk of req) chunks.push(chunk);
   const body = JSON.parse(Buffer.concat(chunks).toString("utf8"));

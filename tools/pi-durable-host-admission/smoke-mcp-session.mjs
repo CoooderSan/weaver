@@ -14,6 +14,11 @@ const RUN_ID = "bbbbbbbb-bbbb-4ccc-8ddd-eeeeeeeeeeee";
 const requests = [];
 
 const server = http.createServer(async (req, res) => {
+  if (req.method === "DELETE") {
+    requests.push({ method: "DELETE", session: req.headers["mcp-session-id"] ?? null });
+    res.writeHead(200).end();
+    return;
+  }
   const chunks = [];
   for await (const chunk of req) chunks.push(chunk);
   const body = chunks.length ? JSON.parse(Buffer.concat(chunks).toString("utf8")) : {};

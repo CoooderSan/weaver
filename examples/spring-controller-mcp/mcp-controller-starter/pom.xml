@@ -1,0 +1,98 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
+  <modelVersion>4.0.0</modelVersion>
+
+  <!-- 独立 parent：不挂 Weaver 根 POM，才能单独 install / deploy 到公开仓库。
+       版本钉在兼容基线 Spring Boot 3.5.3；运行期由使用方的 3.5.x BOM 对齐。 -->
+  <parent>
+    <groupId>org.springframework.boot</groupId>
+    <artifactId>spring-boot-starter-parent</artifactId>
+    <version>3.5.3</version>
+    <relativePath/>
+  </parent>
+
+  <groupId>io.ecochain.weaver</groupId>
+  <artifactId>mcp-controller-starter</artifactId>
+  <version>0.1.0-SNAPSHOT</version>
+  <name>mcp-controller-starter</name>
+  <description>Expose a whitelist of existing Spring MVC controllers as MCP tools without a second business implementation.</description>
+  <url>https://github.com/CoooderSan/weaver</url>
+
+  <licenses>
+    <license>
+      <name>Apache License, Version 2.0</name>
+      <url>https://www.apache.org/licenses/LICENSE-2.0.txt</url>
+      <distribution>repo</distribution>
+    </license>
+  </licenses>
+
+  <developers>
+    <developer>
+      <name>Weaver contributors</name>
+      <url>https://github.com/CoooderSan/weaver</url>
+    </developer>
+  </developers>
+
+  <scm>
+    <connection>scm:git:https://github.com/CoooderSan/weaver.git</connection>
+    <developerConnection>scm:git:https://github.com/CoooderSan/weaver.git</developerConnection>
+    <url>https://github.com/CoooderSan/weaver</url>
+  </scm>
+
+  <properties>
+    <java.version>21</java.version>
+    <spring-ai.version>1.1.8</spring-ai.version>
+    <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
+  </properties>
+
+  <!-- 不声明 repositories。依赖只从 Maven Central 解析。 -->
+  <dependencies>
+    <dependency>
+      <groupId>org.springframework.ai</groupId>
+      <artifactId>spring-ai-starter-mcp-server-webmvc</artifactId>
+      <version>${spring-ai.version}</version>
+    </dependency>
+    <!-- 回环隔离依赖嵌入式 Tomcat 附加 connector；optional 不传递给 Jetty/Undertow 使用方 -->
+    <dependency>
+      <groupId>org.springframework.boot</groupId>
+      <artifactId>spring-boot-starter-tomcat</artifactId>
+      <optional>true</optional>
+    </dependency>
+  </dependencies>
+
+  <build>
+    <plugins>
+      <plugin>
+        <groupId>org.apache.maven.plugins</groupId>
+        <artifactId>maven-source-plugin</artifactId>
+        <executions>
+          <execution>
+            <id>attach-sources</id>
+            <goals>
+              <goal>jar-no-fork</goal>
+            </goals>
+          </execution>
+        </executions>
+      </plugin>
+      <plugin>
+        <groupId>org.apache.maven.plugins</groupId>
+        <artifactId>maven-javadoc-plugin</artifactId>
+        <configuration>
+          <doclint>none</doclint>
+          <charset>UTF-8</charset>
+          <encoding>UTF-8</encoding>
+        </configuration>
+        <executions>
+          <execution>
+            <id>attach-javadocs</id>
+            <goals>
+              <goal>jar</goal>
+            </goals>
+          </execution>
+        </executions>
+      </plugin>
+    </plugins>
+  </build>
+</project>

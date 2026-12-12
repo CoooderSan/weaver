@@ -177,7 +177,11 @@ public final class AgentAdmissionProtocol {
         schema(definition.get("outputSchema"), 0);
     }
 
-    /** Structural validity is not catalog approval; callers must still verify trusted capabilities. */
+    /**
+     * 只核对 agent-data 文档与 composition 审批集。
+     * document.tools 必须是 approval.tools 的子集，且包含 approval.requiredTools。
+     * 空的 approval.tools 仍是空允许集。本方法不判断 Deployment toolAllowlist，也不注册宿主工具
+     */
     public static void approvedArtifact(JsonNode value, String documentText, JsonNode approval) {
         String code = digest(string(approval.get("runtimeReleaseDigest"), 71));
         String composition = identifier(approval.get("compositionId"));
