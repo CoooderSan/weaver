@@ -376,15 +376,14 @@ export function waitSecondsForBudget(configuredWaitSeconds: number, remainingBud
 }
 
 /**
- * Builds the create-Run path for the selected Deployment target.
+ * 构造创建 Run 的路径。
+ * 管理面保持原 URL；invoker 走 `/api/v1/invocations/by-key|by-id/.../runs`。
+ * 读取已创建的 Run 不走这条路径，而是 `GET /api/v1/runs/{id}` 加凭证头。
  *
- * Default is the existing management surface. `invoker` uses the Issue #22
- * external entry and must not be mixed with a management Bearer.
- *
- * @param target - Invocation key or Deployment UUID
- * @param waitSeconds - Optional short synchronous wait for by-key creates
- * @param entry - management keeps old URLs; invoker uses /api/v1/invocations
- * @returns Absolute API path beginning with /api/v1
+ * @param target - invocation key 或 Deployment UUID
+ * @param waitSeconds - 同步等待秒数；>0 时 by-key 与 invoker by-id 都带查询参数
+ * @param entry - management 用旧 URL；invoker 用外部调用入口
+ * @returns 以 /api/v1 开头的路径
  */
 export function createPath(
   target: WeaverEvalTarget,
@@ -396,7 +395,8 @@ export function createPath(
     if (target.kind === "invocation-key") {
       return `/api/v1/invocations/by-key/${encodeURIComponent(target.invocationKey)}/runs${query}`;
     }
-    return `/api/v1/invocations/by-id/${encodeURIComponent(target.deploymentId)}/runs`;
+    // by-id 与 by-key 一样支持 waitSeconds；ExternalInvocationController.createById 读取该查询参数
+    return `/api/v1/invocations/by-id/${encodeURIComponent(target.deploymentId)}/runs${query}`;
   }
   if (target.kind === "invocation-key") {
     return `/api/v1/deployments/by-key/${encodeURIComponent(target.invocationKey)}/runs${query}`;

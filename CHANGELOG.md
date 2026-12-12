@@ -61,6 +61,7 @@
 
 - **Mobile navigation**: keeps labels on one line and leaves room to scroll the full Key detail integration example above the bottom navigation.
 
+- **Agent evals** `tools/agent-evals`：invoker 按 Deployment ID 创建 Run 会带上 `waitSeconds`（原先只给 by-key）。文档中的 invoker 读回改为实际的 `GET /api/v1/runs/{id}` 加凭证头，不再写成 `/api/v1/invocations/by-key|by-id`。MCP 用例只复述输入 recordId 不再通过，必须出现工具结果 `source=weaver-agent-evals` 且 `tools/call` 归属只认 `X-Weaver-Run-Id`。`cases/baseline.suite.json` 由 `src/cases.ts` 生成。配方 `recipes/eval-deployment.mjs` 在同一测试 Deployment 上一次跑满两条问候和一条 `lookup_synthetic`
 - **MCP 桥接** `tools/pi-durable-host-admission`：streamable 会话默认每次 RPC 后用
   `HTTP DELETE` 加 `mcp-session-id` 释放。服务端返回 405 表示不支持主动关闭，已经成功的 `tools/list`
   仍保留。进行中的 POST 使用 Run 的取消信号，释放会话时改用新的信号。
