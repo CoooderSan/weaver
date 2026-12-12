@@ -33,4 +33,23 @@ public interface DeploymentAdmissions {
     Optional<UUID> replayRun(UUID deploymentId, String inputJson, String scope, String key);
     /** Locks selected revision and returns its ID; validates managed readiness under that same transaction. */
     UUID selectForRun(UUID deploymentId);
+
+    /**
+     * 拒绝落链用的修订锁：Deployment 必须存在且有 active revision，不要求 READY / runtime OPEN
+     *
+     * <p>原因：401/403 审计不能走派发选路；未就绪仍要留下可回读链。缺失 Deployment 仍 404。</p>
+     *
+     * @param deploymentId Deployment；不可空
+     * @return 当前 active revision 身份
+     */
+    LockedRevision lockRevisionForDeniedAudit(UUID deploymentId);
+
+    /**
+     * 拒绝落链锁定的修订身份
+     *
+     * @param revisionId     修订 ID
+     * @param agentVersionId Agent 版本
+     * @param runtimeId      Runtime
+     */
+    record LockedRevision(UUID revisionId, UUID agentVersionId, UUID runtimeId) {}
 }

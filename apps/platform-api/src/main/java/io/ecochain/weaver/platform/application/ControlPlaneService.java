@@ -3,6 +3,12 @@ package io.ecochain.weaver.platform.application;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ArrayNode;
+import com.fasterxml.jackson.databind.node.ObjectNode;
+import io.ecochain.weaver.platform.application.invocation.CallChainEventEnricher;
+import io.ecochain.weaver.platform.application.invocation.InvocationAuthDecision;
+import io.ecochain.weaver.platform.application.invocation.RunCallerEvidence;
+import io.ecochain.weaver.platform.application.invocation.RunCallerEvidenceFactory;
 import io.ecochain.weaver.platform.application.security.Authorizer;
 import io.ecochain.weaver.platform.application.security.IdentityProvider;
 import io.ecochain.weaver.platform.application.security.RuntimeAuthenticator;
@@ -14,12 +20,15 @@ import io.ecochain.weaver.platform.domain.model.Deployment;
 import io.ecochain.weaver.platform.domain.model.DeploymentRevision;
 import io.ecochain.weaver.platform.domain.model.Run;
 import io.ecochain.weaver.platform.domain.model.RunEvent;
+import io.ecochain.weaver.platform.domain.model.RunStatus;
 import io.ecochain.weaver.platform.domain.model.RuntimeResource;
 import io.ecochain.weaver.platform.domain.model.StudioMetadata;
 import io.ecochain.weaver.platform.domain.repository.AgentVersionRepository;
 import io.ecochain.weaver.platform.domain.repository.AuditRepository;
 import io.ecochain.weaver.platform.domain.repository.PlatformRepository;
+import io.ecochain.weaver.platform.domain.repository.RunCallerEvidenceRepository;
 import io.ecochain.weaver.platform.domain.repository.RunRepository;
+import org.springframework.security.access.AccessDeniedException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -46,6 +55,9 @@ public class ControlPlaneService {
     private final Clock clock;
     private final Supplier<UUID> ids;
     private final io.ecochain.weaver.platform.application.admission.DeploymentAdmissions admissions;
+    private final RunCallerEvidenceFactory callerEvidenceFactory;
+    private final RunCallerEvidenceRepository callerEvidence;
+    private final CallChainEventEnricher callChainEnricher;
 
     public ControlPlaneService(PlatformRepository platform, AgentVersionRepository versions,
                                RunRepository runs, CreateAgentVersionService createVersions,
@@ -54,7 +66,10 @@ public class ControlPlaneService {
                                Authorizer authorizer,
                                IdentityProvider identities, RuntimeAuthenticator runtimeAuthenticator,
                                ObjectMapper json, Clock clock, Supplier<UUID> ids,
-                               io.ecochain.weaver.platform.application.admission.DeploymentAdmissions admissions) {
+                               io.ecochain.weaver.platform.application.admission.DeploymentAdmissions admissions,
+                               RunCallerEvidenceFactory callerEvidenceFactory,
+                               RunCallerEvidenceRepository callerEvidence,
+                               CallChainEventEnricher callChainEnricher) {
         this.platform = platform;
         this.versions = versions;
         this.runs = runs;
@@ -69,6 +84,9 @@ public class ControlPlaneService {
         this.clock = clock;
         this.ids = ids;
         this.admissions = admissions;
+        this.callerEvidenceFactory = callerEvidenceFactory;
+        this.callerEvidence = callerEvidence;
+        this.callChainEnricher = callChainEnricher;
     }
 
     @Transactional
@@ -152,11 +170,51 @@ public class ControlPlaneService {
         return platform.listDeployments();
     }
 
+    /**
+     * UUID 入口创建 Run；调用方按 by-id + 当时绑定的 invocation key 记录
+     *
+     * @param deploymentId   Deployment ID
+     * @param input          Run 输入
+     * @param idempotencyKey 幂等键
+     * @return 新建或重放结果
+     */
     @Transactional
     public RunRepository.CreationResult createRun(UUID deploymentId, JsonNode input, String idempotencyKey) {
+        return createRun(deploymentId, input, idempotencyKey,
+                callerEvidenceFactory.forById(deploymentId, actor()));
+    }
+
+    /**
+     * 创建 Run，并把非密调用方身份写入同一条调用链证据
+     *
+     * @param deploymentId   Deployment ID
+     * @param input          Run 输入
+     * @param idempotencyKey 幂等键
+     * @param caller         创建时的调用方快照；不可空
+     * @return 新建或重放结果
+     */
+    @Transactional
+    public RunRepository.CreationResult createRun(UUID deploymentId, JsonNode input, String idempotencyKey,
+                                                   RunCallerEvidence caller) {
+        return createRun(deploymentId, input, idempotencyKey, caller, null);
+    }
+
+    /**
+     * 外部允许调用：按已验证 invoker 隔离幂等，并写入当时授权快照
+     *
+     * @param deploymentId   Deployment ID
+     * @param input          Run 输入
+     * @param idempotencyKey 幂等键
+     * @param caller         非密调用方快照；不可空
+     * @param decision       允许决定；外部调用不可空，内部会话传 null
+     * @return 新建或重放结果
+     */
+    @Transactional
+    public RunRepository.CreationResult createRun(UUID deploymentId, JsonNode input, String idempotencyKey,
+                                                   RunCallerEvidence caller, InvocationAuthDecision decision) {
         authorizer.require("create", "run", "new");
-        String subject = actor();
-        var replay = admissions.replayRun(deploymentId, stringify(input), "principal:" + subject, idempotencyKey);
+        String scope = allowIdempotencyScope(caller);
+        var replay = admissions.replayRun(deploymentId, stringify(input), scope, idempotencyKey);
         if (replay.isPresent()) return new RunRepository.CreationResult(
                 runs.findById(replay.get()).orElseThrow(() -> new ResourceNotFoundException("run")), false);
         UUID selectedRevision = admissions.selectForRun(deploymentId);
@@ -166,18 +224,123 @@ public class ControlPlaneService {
         Instant now = Instant.now(clock);
         Run run = new Run(ids.get(), revision.id(), revision.agentVersionId(), revision.runtimeId(),
                 stringify(input), now);
-        RunRepository.CreationResult result = runs.createIdempotently(
-                run, "principal:" + subject, idempotencyKey);
+        RunRepository.CreationResult result = runs.createIdempotently(run, scope, idempotencyKey);
         if (result.created()) {
+            // 调用方身份与当时授权判断同事务落库，随后合并进 run.started；不写入业务 MCP 鉴权
+            String evidenceJson = callerEvidenceFactory.toJson(caller, decision);
+            callerEvidence.insert(result.run().id(), evidenceJson, now);
             platform.enqueueDispatch(result.run().id(), now);
-            audit("run.created", "run", result.run().id().toString(), now);
+            audits.append(ids.get(), auditActor(), "run.created", "run", result.run().id().toString(),
+                    evidenceJson, now);
         }
         return result;
     }
 
+    /**
+     * 外部调用 Deployment 被凭证拦截时仍落一条 FAILED 调用链，不派发宿主。
+     * 幂等作用域与成功创建分开，避免 401/403 占用随后带凭证重试的同一 Idempotency-Key。
+     *
+     * @param deploymentId   目标 Deployment；不可空
+     * @param input          请求 input；可空
+     * @param idempotencyKey 客户端幂等键；不可空
+     * @param caller         当时能确定的非密身份；不可空
+     * @param decision       拒绝决定；必须是 deny
+     * @return 拒绝记录对应的 Run（新建或同键重放）
+     */
+    @Transactional
+    public Run recordDeniedInvocation(UUID deploymentId, JsonNode input, String idempotencyKey,
+            RunCallerEvidence caller, InvocationAuthDecision decision) {
+        if (decision == null || decision.allowed()) {
+            throw new IllegalArgumentException("denied invocation requires a deny decision");
+        }
+        // 拒绝落链不是管理动作，匿名缺失凭证也必须能记；不走 selectForRun
+        String denyScope = denyIdempotencyScope(decision);
+        var replay = admissions.replayRun(deploymentId, stringify(input), denyScope, idempotencyKey);
+        if (replay.isPresent()) {
+            return runs.findById(replay.get()).orElseThrow(() -> new ResourceNotFoundException("run"));
+        }
+        var revision = admissions.lockRevisionForDeniedAudit(deploymentId);
+        Instant now = Instant.now(clock);
+        UUID runId = ids.get();
+        String sessionId = "weaver-denied-" + runId;
+        Run run = new Run(runId, revision.revisionId(), revision.agentVersionId(), revision.runtimeId(),
+                stringify(input), RunStatus.FAILED, sessionId, 0, now, now);
+        RunRepository.CreationResult result = runs.createIdempotently(run, denyScope, idempotencyKey);
+        if (result.created()) {
+            String evidenceJson = callerEvidenceFactory.toJson(caller, decision);
+            callerEvidence.insert(result.run().id(), evidenceJson, now);
+            appendDeniedCallChain(result.run(), caller, decision, now);
+            audits.append(ids.get(), auditActor(), "invocation.authorization.denied", "run",
+                    result.run().id().toString(), evidenceJson, now);
+        }
+        return result.run();
+    }
+
+    /**
+     * 在拒绝 Run 上写入 run.started 与 invocation.authorization.denied，同 session、不含密钥。
+     *
+     * @param run      已落库的 FAILED Run
+     * @param caller   非密调用方
+     * @param decision 拒绝决定
+     * @param now      事件时间
+     */
+    private void appendDeniedCallChain(Run run, RunCallerEvidence caller, InvocationAuthDecision decision,
+            Instant now) {
+        ObjectNode started = json.createObjectNode();
+        started.put("status", "failed");
+        started.put("admission", "denied");
+        started.set("authorizationScope", invocationScope(caller, decision));
+        RunEvent startedEvent = callChainEnricher.enrich(run.id(),
+                new RunEvent(run.id(), run.sessionId(), 0, "run.started", now, started.toString()));
+        requireInserted(platform.appendEvent(startedEvent));
+        ObjectNode denied = json.createObjectNode();
+        denied.put("schemaVersion", "weaver.invocation-authorization.v1");
+        denied.put("decision", "deny");
+        ObjectNode matched = denied.putObject("matched");
+        matched.put("reason", decision.reason());
+        matched.put("targetDeploymentId", caller.deploymentId().toString());
+        matched.put("entry", caller.entry());
+        requireInserted(platform.appendEvent(new RunEvent(run.id(), run.sessionId(), 1,
+                "invocation.authorization.denied", now, denied.toString())));
+    }
+
+    /**
+     * 拒绝当时的授权范围：目标 Deployment 与该凭证已绑定的 Deployment 列表。
+     *
+     * @param caller   非密身份
+     * @param decision 拒绝决定
+     * @return 不含密钥的 authorizationScope
+     */
+    private ObjectNode invocationScope(RunCallerEvidence caller, InvocationAuthDecision decision) {
+        ObjectNode scope = json.createObjectNode();
+        scope.put("schemaVersion", "weaver.invocation-authorization-scope.v1");
+        scope.put("targetDeploymentId", caller.deploymentId().toString());
+        scope.put("reason", decision.reason());
+        ArrayNode bound = scope.putArray("boundDeploymentIds");
+        if (decision.invoker() != null) {
+            for (UUID deploymentId : decision.invoker().deploymentIds()) {
+                bound.add(deploymentId.toString());
+            }
+        }
+        return scope;
+    }
+
+    /**
+     * 平台自写事件必须实际插入；重放/冲突表示拒绝链未按预期落库。
+     *
+     * @param outcome append 结果；不可空
+     */
+    private void requireInserted(PlatformRepository.EventAppendOutcome outcome) {
+        if (outcome != PlatformRepository.EventAppendOutcome.INSERTED) {
+            throw new IllegalStateException("denied invocation events were not inserted: " + outcome);
+        }
+    }
+
     public Run getRun(UUID runId) {
         authorizer.require("read", "run", runId.toString());
-        return platform.findRun(runId).orElseThrow(() -> new ResourceNotFoundException("run"));
+        Run run = platform.findRun(runId).orElseThrow(() -> new ResourceNotFoundException("run"));
+        assertInvokerMayRead(runId);
+        return run;
     }
 
     public JsonNode getRunResult(UUID runId) {
@@ -237,7 +400,9 @@ public class ControlPlaneService {
             if (!event.runId().equals(runId) || !event.sessionId().equals(run.sessionId())) {
                 callbackConflict(runId, "callback identity does not match the Run");
             }
-            PlatformRepository.EventAppendOutcome outcome = platform.appendEvent(event);
+            // 把创建时的调用方身份并进 run.started，与授权范围/工具动作同链可见
+            RunEvent toStore = callChainEnricher.enrich(runId, event);
+            PlatformRepository.EventAppendOutcome outcome = platform.appendEvent(toStore);
             if (outcome == PlatformRepository.EventAppendOutcome.CONFLICT
                     || outcome == PlatformRepository.EventAppendOutcome.NON_MONOTONIC) {
                 callbackConflict(runId, "event cursor was reused or delivered out of order");
@@ -289,6 +454,72 @@ public class ControlPlaneService {
 
     private void audit(String action, String resourceType, String resourceId, Instant now) {
         audits.append(ids.get(), actor(), action, resourceType, resourceId, "{}", now);
+    }
+
+    /**
+     * 允许路径的幂等作用域：已验证调用方按 invokerId 隔离；内部会话仍用平台主体
+     *
+     * @param caller 非密快照；不可空
+     * @return 作用域
+     */
+    private String allowIdempotencyScope(RunCallerEvidence caller) {
+        if (caller.invokerId() != null) {
+            return "invoker:" + caller.invokerId();
+        }
+        return "principal:" + actor();
+    }
+
+    /**
+     * 拒绝路径按已验证调用方隔离；缺失/无效不信任客户端声称的身份
+     *
+     * @param decision 拒绝决定；不可空
+     * @return 作用域
+     */
+    private String denyIdempotencyScope(InvocationAuthDecision decision) {
+        if (decision.invoker() != null) {
+            return "invoker:" + decision.invoker().id() + ":invocation-denied";
+        }
+        return "invoker:anonymous:" + decision.reason() + ":invocation-denied";
+    }
+
+    /**
+     * 调用方凭证主体只能读自己落链的 Run，避免枚举别人的事件
+     *
+     * @param runId Run
+     */
+    private void assertInvokerMayRead(UUID runId) {
+        var identity = identities.currentIdentity();
+        if (!identity.roles().contains("ROLE_INVOKER") || identity.roles().contains("ROLE_PLATFORM_USER")) {
+            return;
+        }
+        String subject = identity.subject();
+        String prefix = "invoker:";
+        if (!subject.startsWith(prefix)) {
+            throw new ResourceNotFoundException("run");
+        }
+        String expected = subject.substring(prefix.length());
+        String raw = callerEvidence.find(runId).orElseThrow(() -> new ResourceNotFoundException("run"));
+        try {
+            String actual = json.readTree(raw).path("invokerId").asText("");
+            if (!expected.equals(actual)) {
+                throw new ResourceNotFoundException("run");
+            }
+        } catch (JsonProcessingException failure) {
+            throw new ResourceNotFoundException("run");
+        }
+    }
+
+    /**
+     * 审计主体；匿名拒绝落链不能调用 currentIdentity
+     *
+     * @return 非密主体
+     */
+    private String auditActor() {
+        try {
+            return actor();
+        } catch (AccessDeniedException missing) {
+            return "invoker:anonymous";
+        }
     }
 
     private String actor() { return identities.currentIdentity().subject(); }

@@ -39,6 +39,12 @@ export type WeaverEvalConfig = {
   apiBaseUrl: string;
   /** Bearer token for Platform user calls */
   token: string;
+  /**
+   * Optional invoker credential. When set, create Run and GET that Run use the
+   * external invocation entry and this header instead of the management Bearer.
+   * Runtime metadata still uses `token`.
+   */
+  invokerCredential?: string;
   /** Selected Deployment target */
   target: WeaverEvalTarget;
   /**
@@ -120,6 +126,7 @@ function optionalPositiveInt(
 export function loadEvalConfig(env: NodeJS.ProcessEnv = process.env): WeaverEvalConfig {
   const apiBaseUrl = required("WEAVER_API_BASE_URL", env.WEAVER_API_BASE_URL).replace(/\/$/, "");
   const token = required("WEAVER_TOKEN", env.WEAVER_TOKEN);
+  const invokerCredential = env.WEAVER_INVOKER_CREDENTIAL?.trim() || undefined;
   const invocationKey = env.WEAVER_INVOCATION_KEY?.trim();
   const deploymentId = env.WEAVER_DEPLOYMENT_ID?.trim();
   if ((invocationKey ? 1 : 0) + (deploymentId ? 1 : 0) !== 1) {
@@ -136,6 +143,7 @@ export function loadEvalConfig(env: NodeJS.ProcessEnv = process.env): WeaverEval
   return {
     apiBaseUrl,
     token,
+    ...(invokerCredential ? { invokerCredential } : {}),
     target: invocationKey
       ? { kind: "invocation-key", invocationKey }
       : { kind: "deployment-id", deploymentId: deploymentId! },

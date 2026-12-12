@@ -1,6 +1,7 @@
 package io.ecochain.weaver.platform.interfaces.http;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import io.ecochain.weaver.platform.application.invocation.InvokerService;
 import io.ecochain.weaver.platform.application.publication.AgentAdmissionException;
 import io.ecochain.weaver.platform.application.publication.AgentHostGateway;
 import io.ecochain.weaver.platform.infrastructure.security.SecurityConfiguration;
@@ -33,6 +34,8 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 class AgentCatalogControllerTest {
     @Autowired MockMvc mvc;
     @MockitoBean AgentHostGateway gateway;
+    /** local 安全链现在依赖调用方过滤器，切片测试需提供 InvokerService */
+    @MockitoBean InvokerService invokers;
     private final UUID runtime = UUID.fromString("00000000-0000-0000-0000-000000000001");
 
     @Test void userCanReadButAnonymousAndWorkloadCredentialsCannot() throws Exception {

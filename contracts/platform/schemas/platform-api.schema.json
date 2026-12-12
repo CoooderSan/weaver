@@ -1214,6 +1214,85 @@
       },
       "additionalProperties": false
     },
+    "CreateInvokerRequest": {
+      "description": "Open a caller identity. Subject is public; never a secret.",
+      "type": "object",
+      "required": [
+        "subject"
+      ],
+      "properties": {
+        "subject": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        }
+      },
+      "additionalProperties": false
+    },
+    "Invoker": {
+      "description": "Caller identity and bound deployments. Secrets and hashes are omitted.",
+      "type": "object",
+      "required": [
+        "id",
+        "subject",
+        "createdAt",
+        "deploymentIds"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "subject": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "deploymentIds": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "format": "uuid"
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "IssuedInvokerCredential": {
+      "description": "One-time issue response. The secret is never stored or replayed on GET.",
+      "type": "object",
+      "required": [
+        "credentialId",
+        "invokerId",
+        "subject",
+        "secret"
+      ],
+      "properties": {
+        "credentialId": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "invokerId": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "subject": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "secret": {
+          "type": "string",
+          "pattern": "^wvk_[a-f0-9]{64}$"
+        }
+      },
+      "additionalProperties": false
+    },
+
     "Run": {
       "$comment": "Product-level Run projection. sessionId is retained as an optional adapter correlation identity for compatibility; it is not a requirement to persist or expose a provider Session.",
       "type": "object",

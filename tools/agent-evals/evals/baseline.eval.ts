@@ -7,7 +7,8 @@
  *
  * Optional:
  *   WEAVER_CONSOLE_BASE_URL, WEAVER_EVAL_MCP_BASE_URL,
- *   WEAVER_EVAL_BASELINE_RUNTIME (default pi-durable-1.3.0)
+ *   WEAVER_EVAL_BASELINE_RUNTIME (default pi-durable-1.3.0),
+ *   WEAVER_INVOKER_CREDENTIAL (invoker-only create/get Run; token still for getRuntime)
  */
 
 import { beforeAll, expect } from "vitest";

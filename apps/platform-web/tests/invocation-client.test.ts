@@ -13,9 +13,10 @@ describe('Deployment invocation client', () => {
     await expect(client.bindDeploymentInvocationKey(deploymentId, { invocationKey: 'report-test' })).resolves.toEqual({ deploymentId, invocationKey: 'report-test' });
     expect(fetcher.mock.calls[1]).toEqual([`/api/v1/deployments/${deploymentId}/invocation-key`, expect.objectContaining({ method: 'PUT', body: '{"invocationKey":"report-test"}' })]);
     await expect(client.createRunByInvocationKey('report-test', { input: null }, 'same-operation')).resolves.toEqual(run);
-    expect(fetcher.mock.calls[2]).toEqual(['/api/v1/deployments/by-key/report-test/runs', expect.objectContaining({ method: 'POST', body: '{"input":null}', headers: expect.objectContaining({ 'Idempotency-Key': 'same-operation' }) })]);
+    expect(fetcher.mock.calls[2]).toEqual(['/api/v1/invocations/by-key/report-test/runs', expect.objectContaining({ method: 'POST', body: '{"input":null}', headers: expect.objectContaining({ 'Idempotency-Key': 'same-operation' }) })]);
     await expect(client.createRun({ deploymentId, input: null }, 'same-operation')).resolves.toEqual(run);
-    expect(fetcher.mock.calls[3]?.[0]).toBe('/api/v1/runs');
+    expect(fetcher.mock.calls[3]?.[0]).toBe(`/api/v1/invocations/by-id/${deploymentId}/runs`);
+    expect(fetcher.mock.calls[3]?.[1]).toEqual(expect.objectContaining({ method: 'POST', body: '{"input":null}' }));
   });
 
   it('fails closed for malformed/wrong-identity binding responses and escapes path segments', async () => {
@@ -25,7 +26,7 @@ describe('Deployment invocation client', () => {
     fetcher.mockImplementation(async () => new Response(JSON.stringify({ deploymentId, invocationKey: null, credential: 'never-expose' })));
     await expect(createPlatformClient(fetcher).getDeploymentInvocationKey(deploymentId)).rejects.toThrow();
     await expect(createPlatformClient(fetcher).createRunByInvocationKey('invalid/key', { input: {} }, 'operation')).rejects.toThrow();
-    expect(fetcher.mock.calls.at(-1)?.[0]).toBe('/api/v1/deployments/by-key/invalid%2Fkey/runs');
+    expect(fetcher.mock.calls.at(-1)?.[0]).toBe('/api/v1/invocations/by-key/invalid%2Fkey/runs');
   });
 
   it('does not treat a PUT response for another key or null as successful binding', async () => {

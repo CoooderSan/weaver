@@ -5,7 +5,8 @@
  * 不改共享生产默认，也不放宽空 tools: []。本脚本用隔离演示 composition，经
  * WEAVER_COMPOSITION_TOOLS 把唯一工具 mcp__catalog__get_quote 写入 host catalog，
  * definition.tools / composition.tools / Deployment allowlist 走同一条发布校验。
- * Run 走公开的 by-key API，报价从平台 Run 详情读回。
+ * 管理 Bearer 只做 fixture（runtime/agent/publication/deployment/bind key/签发 invoker）。
+ * 真正创建 Run 与读回详情走 `/api/v1/invocations/by-key/...` 和 invoker 凭证，不带管理 Bearer。
  *
  * 用法（仓库根目录）：
  *   ./mvnw -B -f examples/spring-controller-mcp/pom.xml -DskipTests package
@@ -189,6 +190,31 @@ async function http(method, path, body, idempotencyKey = randomUUID()) {
   return text ? JSON.parse(text) : {};
 }
 
+/**
+ * 外部访客路径：只带调用方凭证，不带管理 Bearer。
+ *
+ * @param {string} method HTTP 方法
+ * @param {string} path 以 /api 开头
+ * @param {object|undefined} body JSON 体；GET 省略
+ * @param {string} secret 一次性 invoker 明文
+ * @param {string} [idempotencyKey] 幂等键
+ * @returns {Promise<object>} 解析后的 JSON
+ */
+async function invokeHttp(method, path, body, secret, idempotencyKey = randomUUID()) {
+  const response = await fetch(BASE + path, {
+    method,
+    headers: {
+      "Content-Type": "application/json",
+      "Idempotency-Key": idempotencyKey,
+      "X-Weaver-Invoker-Credential": secret,
+    },
+    ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
+  });
+  const text = await response.text();
+  if (!response.ok) throw new Error(`${method} ${path} -> ${response.status}: ${text}`);
+  return text ? JSON.parse(text) : {};
+}
+
 async function main() {
   process.on("SIGINT", () => { cleanup(); process.exit(130); });
   process.on("SIGTERM", () => { cleanup(); process.exit(143); });
@@ -319,30 +345,55 @@ async function main() {
     throw new Error(`deployment did not keep mcpServers: ${JSON.stringify(stored.mcpServers)}`);
   }
 
-  const run = await http("POST", `/api/v1/deployments/by-key/${INVOCATION_KEY}/runs`, { input: {} });
+  const invoker = await http("POST", "/api/v1/invokers", { subject: `catalog-quote-${SUFFIX}` });
+  const issued = await http("POST", `/api/v1/invokers/${invoker.id}/credentials`);
+  await http("PUT", `/api/v1/invokers/${invoker.id}/deployments/${deployment.id}`);
+  if (!issued.secret || !String(issued.secret).startsWith("wvk_")) {
+    throw new Error("fixture did not issue an invoker credential");
+  }
+
+  const run = await invokeHttp(
+    "POST",
+    `/api/v1/invocations/by-key/${INVOCATION_KEY}/runs`,
+    { input: {} },
+    issued.secret,
+  );
   let terminal;
   await waitFor(async () => {
-    const current = await http("GET", `/api/v1/runs/${run.id}`);
+    const current = await invokeHttp("GET", `/api/v1/runs/${run.id}`, undefined, issued.secret);
     if (["succeeded", "failed", "cancelled"].includes(current.status)) {
       terminal = current;
       return true;
     }
     return false;
   }, "run terminal state", 180_000);
-  const events = await http("GET", `/api/v1/runs/${run.id}/events`);
+  const events = await invokeHttp("GET", `/api/v1/runs/${run.id}/events`, undefined, issued.secret);
   const output = JSON.stringify(terminal.result?.output ?? "");
   const started = (events.events ?? []).find((event) => event.type === "run.started");
+  const completed = (events.events ?? []).find((event) => event.type === "tool.call.completed");
+  const denied = (events.events ?? []).find((event) => event.type === "tool.authorization.denied");
+  const invocationDenied = (events.events ?? []).find((event) => event.type === "invocation.authorization.denied");
+  const chainText = JSON.stringify(events);
   const report = {
     deploymentId: deployment.id,
     runId: run.id,
+    invokerId: invoker.id,
+    entry: "invocations/by-key",
     status: terminal.status,
     deploymentRevisionId: run.deploymentRevisionId,
     output: terminal.result?.output ?? null,
     summary: terminal.result?.summary ?? null,
     eventTypes: (events.events ?? []).map((event) => event.type),
     mcpTools: started?.payload?.mcpTools ?? null,
+    discovery: started?.payload?.authorizationScope?.discovery ?? null,
+    toolCompleted: completed?.payload ?? null,
+    hostAttemptedDenied: denied?.payload ?? null,
+    entryDenied: invocationDenied?.type ?? null,
   };
   console.log(JSON.stringify(report, null, 2));
+  if (chainText.includes(issued.secret) || chainText.includes("wvk_")) {
+    throw new Error("invoker secret leaked onto the readable chain");
+  }
   if (output.includes("Script failed") || output.includes("Script error")) {
     throw new Error("platform Run details classified the controller result as a script failure");
   }
@@ -350,7 +401,22 @@ async function main() {
     throw new Error("platform Run details did not include the controller quote");
   }
   if (report.mcpTools !== 1) throw new Error(`expected one MCP tool, got ${report.mcpTools}`);
-  log(`platform run ${run.id} shows the controller quote`);
+  if (started?.payload?.authorizationScope?.discovery !== "filter-only") {
+    throw new Error("run.started missing discovery filter-only authorizationScope from Host");
+  }
+  const scopeText = JSON.stringify(started?.payload?.authorizationScope ?? {});
+  if (scopeText.includes("listedTools") || scopeText.includes("filteredAtDiscovery")) {
+    throw new Error("readable scope must not enumerate hidden discovery names");
+  }
+  if (completed?.payload?.decision !== "allow"
+    || completed?.payload?.matched?.layer !== "host-attempted"
+    || completed?.payload?.toolName !== "get_quote") {
+    throw new Error("platform did not read back Host tool.call.completed for get_quote");
+  }
+  if (denied) {
+    throw new Error("quote success path must not record a Host-attempted tool deny");
+  }
+  log(`platform run ${run.id} shows the controller quote via invoker`);
 }
 
 main()

@@ -154,14 +154,16 @@ async function startApi(databasePort) {
   log(`control plane up on :${API_PORT}`);
 }
 
-async function http(method, path, body, idempotencyKey = randomUUID()) {
+async function http(method, path, body, idempotencyKey = randomUUID(), extraHeaders = {}) {
+  const headers = {
+    "Content-Type": "application/json",
+    Authorization: `Bearer ${USER_TOKEN}`,
+    "Idempotency-Key": idempotencyKey,
+    ...extraHeaders,
+  };
   const res = await fetch(BASE + path, {
     method,
-    headers: {
-      "Content-Type": "application/json",
-      Authorization: `Bearer ${USER_TOKEN}`,
-      "Idempotency-Key": idempotencyKey,
-    },
+    headers,
     ...(body ? { body: JSON.stringify(body) } : {}),
   });
   const text = await res.text();
@@ -201,7 +203,6 @@ async function startHost(runtimeId) {
       ? { WEAVER_MODEL_MODE: "real", WEAVER_MODEL_ID: MODEL_ID }
       : { WEAVER_MODEL_MODE: "loopback", WEAVER_LOOPBACK_BASE_URL: await startFauxModel() }),
     WEAVER_DATA_DIR: dataDir,
-    // 默认不发 X-Weaver-Run-Id。评测 recorder 时设置 WEAVER_MCP_SEND_RUN_ID=<id>=<exact url>。
     WEAVER_RUNTIME_RELEASE_DIGEST: RELEASE_DIGEST,
     WEAVER_COMPOSITION_ID: COMPOSITION_ID,
     WEAVER_POLICY_ID: POLICY_ID,
@@ -305,11 +306,16 @@ async function main() {
   log("deployment admitted (host-receipt ready)");
 
   await http("PUT", `/api/v1/deployments/${deployment.id}/invocation-key`, { invocationKey: INVOCATION_KEY });
-  const path = `/api/v1/deployments/by-key/${INVOCATION_KEY}/runs`;
+  const invoker = await http("POST", "/api/v1/invokers", { subject: "local-dev" });
+  const issued = await http("POST", `/api/v1/invokers/${invoker.id}/credentials`);
+  await http("PUT", `/api/v1/invokers/${invoker.id}/deployments/${deployment.id}`);
+  log(`issued invoker ${invoker.id} (secret only in this process, not logged)`);
+  const invokerHeader = { "X-Weaver-Invoker-Credential": issued.secret };
+  const path = `/api/v1/invocations/by-key/${INVOCATION_KEY}/runs`;
   const idempotencyKey = randomUUID();
   const request = { input: {} };
-  const run = await http("POST", path, request, idempotencyKey);
-  const replay = await http("POST", path, request, idempotencyKey);
+  const run = await http("POST", path, request, idempotencyKey, invokerHeader);
+  const replay = await http("POST", path, request, idempotencyKey, invokerHeader);
   if (!run.id || replay.id !== run.id) throw new Error("retry did not return the same Run");
   if (run.deploymentRevisionId !== deployment.activeRevisionId) throw new Error("Run revision does not match the deployment");
   log(`submitted run ${run.id}`);

@@ -99,6 +99,18 @@ Published managed data cannot use the raw registration or legacy deployment/Run
 paths. A 201 publication response is not permission to execute; managed deployment
 admission and the two bilingual UI flows have separate verification gates.
 
+## Run call-chain evidence
+
+`GET /api/v1/runs/{runId}/events` is the durable call chain for one external
+deployment invocation. Payloads must stay free of secrets and full credentials.
+HTTP Run create (by-id or by-key) always leaves a chain: allowed calls dispatch;
+rejected calls persist a FAILED Run with `run.started` and
+`invocation.authorization.denied` (matched reason `missing-credential` /
+`invalid-credential` / `not-bound`) and do not dispatch. The 401/403 problem
+includes `runId`. Platform merges non-secret `caller` identity into `run.started`.
+The invocation key remains an address. Business tool ACLs stay in business MCP.
+Production `!local` stays deny-all.
+
 ## Managed deployment admission
 
 The Java implementation has independent offline PostgreSQL/API verification;

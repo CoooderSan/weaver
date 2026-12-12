@@ -41,6 +41,7 @@ describe("createWeaverRunHarness", () => {
     const client = {
       getRun: vi.fn(),
       getRuntime: vi.fn(),
+      getRunEvents: vi.fn(),
       createRun: vi.fn(),
       waitForTerminal: vi.fn(),
       createAndWait: vi.fn(async () => ({
@@ -71,6 +72,7 @@ describe("createWeaverRunHarness", () => {
     const client = {
       getRun: vi.fn(),
       getRuntime: vi.fn(),
+      getRunEvents: vi.fn(),
       createRun: vi.fn(),
       waitForTerminal: vi.fn(),
       createAndWait: vi.fn()
@@ -110,6 +112,7 @@ describe("createWeaverRunHarness", () => {
     const client = {
       getRun: vi.fn(),
       getRuntime: vi.fn(),
+      getRunEvents: vi.fn(),
       createRun: vi.fn(),
       waitForTerminal: vi.fn(),
       createAndWait: vi.fn(async () => {
@@ -146,6 +149,7 @@ describe("createWeaverRunHarness", () => {
       const client = {
         getRun: vi.fn(),
         getRuntime: vi.fn(),
+        getRunEvents: vi.fn(),
         createRun: vi.fn(),
         waitForTerminal: vi.fn(),
         createAndWait: vi.fn(async () => {
@@ -217,6 +221,7 @@ describe("createWeaverRunHarness", () => {
       const client = {
         getRun: vi.fn(),
         getRuntime: vi.fn(),
+        getRunEvents: vi.fn(),
         createRun: vi.fn(),
         waitForTerminal: vi.fn(),
         createAndWait: vi.fn(async () => {

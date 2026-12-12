@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { StudioLinkSchema } from '@ecochain/weaver-runtime-adapter-contracts';
 import { routePaths } from '../src/app/routes';
-import { resolveStudioRoot } from '../src/pages/RunDetailPage';
+import { extractCallChainView, resolveStudioRoot } from '../src/pages/RunDetailPage';
+import type { RunEvent } from '../src/api/contracts';
 
 describe('Run detail page contract', () => {
   it('keeps all MVP information architecture destinations reachable', () => {
@@ -53,5 +54,128 @@ describe('Run detail page contract', () => {
   it('surfaces the Platform-provided unavailable reason', () => {
     expect(resolveStudioRoot({ available: false, reason: 'Studio disabled by environment policy.' }))
       .toEqual({ reason: 'Studio disabled by environment policy.' });
+  });
+
+  it('reads caller, scope, grant gaps and tool actions from the same Run events', () => {
+    const sessionId = 'pi-durable-10000000-0000-4000-8000-000000000091';
+    const events: RunEvent[] = [
+      {
+        runId: '10000000-0000-4000-8000-000000000091',
+        sessionId,
+        cursor: 0,
+        type: 'run.started',
+        occurredAt: '2026-09-05T00:00:00Z',
+        payload: {
+          caller: {
+            schemaVersion: 'weaver.run-caller.v1',
+            actorSubject: 'local-developer',
+            invokerSubject: 'billing-bot',
+            invokerId: '00000000-0000-4000-8000-0000000000bb',
+            entry: 'by-id',
+            secret: 'must-not-surface',
+          },
+          authorizationScope: {
+            schemaVersion: 'weaver.tool-authorization-scope.v1',
+            mcpServers: [{
+              id: 'fake',
+              toolAllowlist: ['allowed_tool', 'shadow_tool'],
+              effectiveToolAllowlist: ['allowed_tool'],
+            }],
+          },
+        },
+      },
+      {
+        runId: '10000000-0000-4000-8000-000000000091',
+        sessionId,
+        cursor: 1,
+        type: 'tool.call.completed',
+        occurredAt: '2026-09-05T00:00:01Z',
+        payload: { toolName: 'allowed_tool', decision: 'allow', matched: { reason: 'allowlist-hit' } },
+      },
+      {
+        runId: '10000000-0000-4000-8000-000000000091',
+        sessionId,
+        cursor: 2,
+        type: 'invocation.authorization.denied',
+        occurredAt: '2026-09-05T00:00:02Z',
+        payload: { decision: 'deny', matched: { reason: 'not-bound' } },
+      },
+      {
+        runId: '10000000-0000-4000-8000-000000000091',
+        sessionId,
+        cursor: 3,
+        type: 'tool.authorization.denied',
+        occurredAt: '2026-09-05T00:00:03Z',
+        payload: { toolName: 'allowed_tool', decision: 'deny', matched: { reason: 'not-in-allowlist' } },
+      },
+    ];
+    const view = extractCallChainView(events);
+    expect(view.caller?.invokerSubject).toBe('billing-bot');
+    expect(view.caller?.actorSubject).toBe('local-developer');
+    expect(view.caller).not.toHaveProperty('secret');
+    expect(view.grantGaps).toEqual([{ serverId: 'fake', missingFromEffective: ['shadow_tool'] }]);
+    expect(view.actions.map((action) => action.type)).toEqual([
+      'tool.call.completed',
+      'invocation.authorization.denied',
+      'tool.authorization.denied',
+    ]);
+    expect(view.denials.map((denial) => denial.reason)).toEqual(['not-bound', 'not-in-allowlist']);
+  });
+
+  it('reads a rejected external invocation from the same Run events', () => {
+    const runId = '10000000-0000-4000-8000-000000000092';
+    const sessionId = `weaver-denied-${runId}`;
+    const target = '10000000-0000-4000-8000-0000000000aa';
+    const bound = '10000000-0000-4000-8000-0000000000bb';
+    const events: RunEvent[] = [
+      {
+        runId,
+        sessionId,
+        cursor: 0,
+        type: 'run.started',
+        occurredAt: '2026-09-05T00:00:00Z',
+        payload: {
+          caller: {
+            schemaVersion: 'weaver.run-caller.v1',
+            actorSubject: 'local-developer',
+            invokerSubject: 'billing-bot',
+            invokerId: '00000000-0000-4000-8000-0000000000cc',
+            entry: 'by-id',
+          },
+          authorizationScope: {
+            schemaVersion: 'weaver.invocation-authorization-scope.v1',
+            targetDeploymentId: target,
+            reason: 'not-bound',
+            boundDeploymentIds: [bound],
+          },
+        },
+      },
+      {
+        runId,
+        sessionId,
+        cursor: 1,
+        type: 'invocation.authorization.denied',
+        occurredAt: '2026-09-05T00:00:00Z',
+        payload: {
+          schemaVersion: 'weaver.invocation-authorization.v1',
+          decision: 'deny',
+          matched: { reason: 'not-bound', targetDeploymentId: target, entry: 'by-id' },
+        },
+      },
+    ];
+    const view = extractCallChainView(events);
+    expect(view.caller?.invokerSubject).toBe('billing-bot');
+    expect(view.grantGaps).toEqual([{ serverId: target, missingFromEffective: [target] }]);
+    expect(view.actions).toEqual([
+      {
+        cursor: 1,
+        sessionId,
+        type: 'invocation.authorization.denied',
+        toolName: null,
+        decision: 'deny',
+        reason: 'not-bound',
+      },
+    ]);
+    expect(view.denials.map((denial) => denial.reason)).toEqual(['not-bound']);
   });
 });

@@ -1,0 +1,224 @@
+package io.ecochain.weaver.platform.application.invocation;
+
+import io.ecochain.weaver.platform.application.ResourceNotFoundException;
+import io.ecochain.weaver.platform.application.security.Authorizer;
+import io.ecochain.weaver.platform.application.security.IdentityProvider;
+import io.ecochain.weaver.platform.domain.repository.AuditRepository;
+import io.ecochain.weaver.platform.domain.repository.PlatformReadRepository;
+import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ObjectNode;
+import org.springframework.http.HttpStatus;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.security.SecureRandom;
+import java.time.Clock;
+import java.time.Instant;
+import java.util.HexFormat;
+import java.util.UUID;
+import java.util.function.Supplier;
+
+/**
+ * 开通调用方、签发哈希存储的凭证、绑定 Deployment。明文密钥只在签发响应出现一次。
+ */
+@Service
+public class InvokerService {
+    static final String SECRET_PREFIX = "wvk_";
+    private static final int SECRET_BYTES = 32;
+
+    private final InvokerRepository invokers;
+    private final PlatformReadRepository platform;
+    private final Authorizer authorizer;
+    private final IdentityProvider identities;
+    private final AuditRepository audits;
+    private final Clock clock;
+    private final Supplier<UUID> ids;
+    private final ObjectMapper json;
+    private final SecureRandom random = new SecureRandom();
+
+    /**
+     * @param invokers   存储；不可空
+     * @param platform   Deployment 存在性；不可空
+     * @param authorizer 操作鉴权；不可空
+     * @param identities 当前主体；不可空
+     * @param audits     审计；不可空
+     * @param clock      时钟；不可空
+     * @param ids        ID 工厂；不可空
+     * @param json       审计 JSON；不可空
+     */
+    public InvokerService(InvokerRepository invokers, PlatformReadRepository platform,
+            Authorizer authorizer, IdentityProvider identities, AuditRepository audits,
+            Clock clock, Supplier<UUID> ids, ObjectMapper json) {
+        this.invokers = invokers;
+        this.platform = platform;
+        this.authorizer = authorizer;
+        this.identities = identities;
+        this.audits = audits;
+        this.clock = clock;
+        this.ids = ids;
+        this.json = json;
+    }
+
+    /**
+     * 开通调用方身份。
+     *
+     * @param subject 公开主体；不可空
+     * @return 新建的调用方
+     */
+    @Transactional
+    public Invoker create(String subject) {
+        authorizer.require("create", "invoker", "new");
+        InvokerSubjects.requireValid(subject);
+        Instant now = Instant.now(clock);
+        UUID id = ids.get();
+        invokers.insertInvoker(id, subject, now);
+        Invoker created = new Invoker(id, subject, now, java.util.List.of());
+        audits.append(ids.get(), actor(), "invoker.created", "invoker", id.toString(),
+                details("subject", subject), now);
+        return created;
+    }
+
+    /**
+     * 签发一把新凭证。响应含明文 secret，库中只存 SHA-256。
+     *
+     * @param invokerId 调用方
+     * @return 一次性明文凭证
+     */
+    @Transactional
+    public IssuedInvokerCredential issue(UUID invokerId) {
+        authorizer.require("create", "invoker-credential", invokerId.toString());
+        Invoker invoker = requireInvoker(invokerId);
+        String secret = SECRET_PREFIX + HexFormat.of().formatHex(randomBytes());
+        Instant now = Instant.now(clock);
+        UUID credentialId = ids.get();
+        invokers.insertCredential(credentialId, invokerId, sha256(secret), now);
+        audits.append(ids.get(), actor(), "invoker.credential-issued", "invoker", invokerId.toString(),
+                details("credentialId", credentialId.toString()), now);
+        return new IssuedInvokerCredential(credentialId, invoker, secret);
+    }
+
+    /**
+     * 把调用方绑定到 Deployment。相同主键重放 200。
+     *
+     * @param invokerId    调用方
+     * @param deploymentId Deployment
+     * @return 绑定结果；created 表示首次插入
+     */
+    @Transactional
+    public Binding bind(UUID invokerId, UUID deploymentId) {
+        authorizer.require("update", "invoker", invokerId.toString());
+        requireInvoker(invokerId);
+        platform.findDeployment(deploymentId).orElseThrow(() -> new ResourceNotFoundException("deployment"));
+        Instant now = Instant.now(clock);
+        boolean created = invokers.insertBinding(invokerId, deploymentId, now);
+        if (created) {
+            audits.append(ids.get(), actor(), "invoker.deployment-bound", "invoker", invokerId.toString(),
+                    details("deploymentId", deploymentId.toString()), now);
+        }
+        return new Binding(requireInvoker(invokerId), deploymentId, created);
+    }
+
+    /**
+     * @param invokerId 调用方
+     * @return 含绑定列表的身份
+     */
+    public Invoker get(UUID invokerId) {
+        authorizer.require("read", "invoker", invokerId.toString());
+        return requireInvoker(invokerId);
+    }
+
+    /**
+     * 用明文密钥解析调用方。未知或格式非法一律 401，不区分哈希是否存在。
+     *
+     * @param secret 请求携带的凭证；可空
+     * @return 调用方
+     */
+    public Invoker authenticate(String secret) {
+        if (secret == null || !secret.startsWith(SECRET_PREFIX) || secret.length() != SECRET_PREFIX.length() + 64) {
+            throw new InvokerAccessException(HttpStatus.UNAUTHORIZED, "invoker credential required");
+        }
+        return invokers.findBySecretHash(sha256(secret))
+                .orElseThrow(() -> new InvokerAccessException(HttpStatus.UNAUTHORIZED, "invoker credential required"));
+    }
+
+    /**
+     * 已认证调用方必须绑定目标 Deployment，否则 403。
+     *
+     * @param invoker      已认证调用方
+     * @param deploymentId 目标 Deployment
+     */
+    public void requireBound(Invoker invoker, UUID deploymentId) {
+        if (!invokers.isBound(invoker.id(), deploymentId)) {
+            throw new InvokerAccessException(HttpStatus.FORBIDDEN, "invoker is not bound to this deployment");
+        }
+    }
+
+    /**
+     * @param invokerId    调用方
+     * @param deploymentId Deployment
+     * @return 是否绑定
+     */
+    public boolean isBound(UUID invokerId, UUID deploymentId) {
+        return invokers.isBound(invokerId, deploymentId);
+    }
+
+    private Invoker requireInvoker(UUID id) {
+        return invokers.find(id).orElseThrow(() -> new ResourceNotFoundException("invoker"));
+    }
+
+    private String actor() {
+        return identities.currentIdentity().subject();
+    }
+
+    private byte[] randomBytes() {
+        byte[] bytes = new byte[SECRET_BYTES];
+        random.nextBytes(bytes);
+        return bytes;
+    }
+
+    /**
+     * 非密审计 JSON。不得写入密钥。
+     *
+     * @param field 字段名
+     * @param value 字段值
+     * @return JSON 对象文本
+     */
+    private String details(String field, String value) {
+        ObjectNode node = json.createObjectNode();
+        node.put(field, value);
+        try {
+            return json.writeValueAsString(node);
+        } catch (JsonProcessingException failure) {
+            throw new IllegalStateException("failed to serialize invoker audit details", failure);
+        }
+    }
+
+    /**
+     * SHA-256 小写十六进制。只用于存储与查找，不回写事件。
+     *
+     * @param secret 明文密钥
+     * @return 64 位 hex
+     */
+    static String sha256(String secret) {
+        try {
+            byte[] digest = MessageDigest.getInstance("SHA-256").digest(secret.getBytes(StandardCharsets.UTF_8));
+            return HexFormat.of().formatHex(digest);
+        } catch (NoSuchAlgorithmException failure) {
+            throw new IllegalStateException("SHA-256 unavailable", failure);
+        }
+    }
+
+    /**
+     * 绑定结果。
+     *
+     * @param invoker      调用方（含最新绑定列表）
+     * @param deploymentId 本次目标
+     * @param created      是否首次插入
+     */
+    public record Binding(Invoker invoker, UUID deploymentId, boolean created) {
+    }
+}

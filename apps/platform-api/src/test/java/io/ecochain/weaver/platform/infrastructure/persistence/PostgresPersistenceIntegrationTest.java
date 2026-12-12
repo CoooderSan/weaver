@@ -77,7 +77,8 @@ class PostgresPersistenceIntegrationTest {
 
     @BeforeEach
     void seedReferences() {
-        jdbc.execute("TRUNCATE audit_record, outbox_event, run_event, run_result, platform_run, "
+        jdbc.execute("TRUNCATE audit_record, outbox_event, run_event, run_result, run_caller_evidence, platform_run, "
+                + "invoker_deployment_binding, invoker_credential, invoker, "
                 + "deployment_revision, deployment, runtime_registration, agent_version, agent_definition CASCADE");
 
         OffsetDateTime now = Instant.parse("2026-09-04T00:00:00Z").atOffset(ZoneOffset.UTC);

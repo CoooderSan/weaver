@@ -146,6 +146,19 @@ public class MyBatisDeploymentAdmissions implements DeploymentAdmissions {
         return selected;
     }
 
+    @Override
+    @Transactional(propagation = Propagation.MANDATORY)
+    public LockedRevision lockRevisionForDeniedAudit(UUID deploymentId) {
+        if (mapper.lockDeployment(deploymentId) == null) {
+            throw new ResourceNotFoundException("deployment");
+        }
+        var identity = mapper.selectedRevision(deploymentId);
+        if (identity == null) {
+            throw new ResourceNotFoundException("deployment");
+        }
+        return new LockedRevision(identity.revisionId(), identity.agentVersionId(), identity.runtimeId());
+    }
+
 
     private JsonNode verifyAuthority(UUID runtimeId,String endpoint,String canonical) {
         JsonNode bundle=verifiedStoredBundle(runtimeId,canonical);
