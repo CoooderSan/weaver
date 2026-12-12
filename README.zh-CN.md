@@ -232,6 +232,7 @@ Policy   （执行策略：超时 / token 上限）
 | `packages/agent-release` | 标准 Agent 文档、schema 与校验 SDK |
 | `packages/runtime-adapter-contracts` | 控制面与 runtime adapter 之间的版本化协议合同 |
 | `tools/pi-durable-host-admission` | pi-durable runtime host（准入候选），供冒烟测试和 `scripts/local-dev.mjs` 使用 |
+| `tools/agent-evals` | 独立的 Agent 用例回归评测（vitest-evals），通过 Run API 对选定 Deployment 批量跑固定合成用例 |
 | `contracts/platform` | JSON schema（OpenAPI 与 platform/runtime-adapter schema） |
 | `runtime-operator/` | Go lockfile operator + BuildKit 构建 Job（不在 pnpm workspace 内） |
 | `tests/fixtures/pi-durable-runtime` | Pi durable runtime 的测试 fixture |

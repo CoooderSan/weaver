@@ -38,7 +38,8 @@
     "smoke:turn-lease": "node smoke-turn-lease.mjs",
     "smoke:replica-failover": "node smoke-replica-failover.mjs",
     "smoke:heartbeat": "node smoke-heartbeat.mjs",
-    "smoke:mcp-session": "node smoke-mcp-session.mjs"
+    "smoke:mcp-session": "node smoke-mcp-session.mjs",
+    "smoke:mcp-run-id-header": "node smoke-mcp-run-id-header.mjs"
   },
   "dependencies": {
     "@earendil-works/pi-durable": "1.3.0",

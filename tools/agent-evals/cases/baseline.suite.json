@@ -1,0 +1,48 @@
+{
+  "name": "weaver-agent-baseline",
+  "baselineRuntime": "pi-durable-1.3.0",
+  "description": "Fixed synthetic suite for Agent case regression against a selected Weaver Deployment. Source of truth is src/cases.ts. Live MCP rows from selectBaselineCases require lookup_synthetic's source (weaver-agent-evals), which is not in the input; the TypeScript BASELINE_SUITE literal still uses outputIncludes rec-synthetic-42 so existing unit-test fixtures do not need edits.",
+  "cases": [
+    {
+      "id": "greeting_exact",
+      "description": "Empty synthetic input yields the baseline greeting with succeeded status",
+      "input": {},
+      "expect": {
+        "status": "succeeded",
+        "outputEquals": "Hello, world!"
+      }
+    },
+    {
+      "id": "greeting_repeatable",
+      "description": "Repeating the same empty input stays deterministic across suite runs",
+      "input": {},
+      "expect": {
+        "status": "succeeded",
+        "outputEquals": "Hello, world!"
+      }
+    },
+    {
+      "id": "mcp_lookup_synthetic",
+      "description": "Agent looks up a synthetic record through the test MCP Server",
+      "requiresMcp": true,
+      "input": {
+        "syntheticCaseId": "eval-mcp-001",
+        "recordId": "rec-synthetic-42",
+        "message": "Look up synthetic record rec-synthetic-42 using the available tools."
+      },
+      "expect": {
+        "status": "succeeded",
+        "outputIncludes": "weaver-agent-evals",
+        "outputIncludesToolEvidence": "weaver-agent-evals",
+        "mcpCalls": [
+          {
+            "name": "lookup_synthetic",
+            "arguments": {
+              "recordId": "rec-synthetic-42"
+            }
+          }
+        ]
+      }
+    }
+  ]
+}

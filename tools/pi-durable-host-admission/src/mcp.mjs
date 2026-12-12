@@ -20,6 +20,7 @@ const TIMEOUT_MS = 10_000;
 async function rpc(url, headers, payload) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), TIMEOUT_MS);
+  const carriesRunId = Object.keys(headers ?? {}).some((name) => isRunIdHeaderName(name));
   try {
     const res = await fetch(url, {
       method: "POST",
@@ -30,7 +31,12 @@ async function rpc(url, headers, payload) {
       },
       body: JSON.stringify(payload),
       signal: controller.signal,
+      // 带系统 Run ID 的请求不得跟随重定向，避免自定义头落到未授权目标。
+      redirect: carriesRunId ? "manual" : "follow",
     });
+    if (carriesRunId && res.status >= 300 && res.status < 400) {
+      throw new Error("mcp redirect refused while sending X-Weaver-Run-Id");
+    }
     if (!res.ok) throw new Error(`mcp http ${res.status}`);
     const text = (await res.text()).trim();
     // Notifications are acknowledged with an empty body; only a response carries JSON.
@@ -45,7 +51,133 @@ async function rpc(url, headers, payload) {
 }
 
 /** Headers a dispatch may never set: they belong to the connection or to the host. */
-const RESERVED_HEADERS = new Set(["authorization", "host", "content-length", "connection", "transfer-encoding", "upgrade", "te"]);
+const RESERVED_HEADERS = new Set([
+  "authorization",
+  "host",
+  "content-length",
+  "connection",
+  "transfer-encoding",
+  "upgrade",
+  "te",
+  "x-weaver-run-id",
+]);
+
+export const WEAVER_RUN_ID_HEADER = "X-Weaver-Run-Id";
+
+/**
+ * host opt-in：绑定 mcpServers[].id 与精确规范化 URL。
+ * 只写 id、不写 URL 不能打开发送。默认空。恢复路径与 #25 共用本文件。
+ */
+export const SEND_RUN_ID_ENV = "WEAVER_MCP_SEND_RUN_ID";
+
+/**
+ * 判断是否为系统 Run 归属头（大小写不敏感）。
+ *
+ * @param {string} name - HTTP 头名
+ * @returns {boolean}
+ */
+export function isRunIdHeaderName(name) {
+  return String(name).toLowerCase() === "x-weaver-run-id";
+}
+
+/**
+ * 规范化 MCP URL，用作 opt-in 身份。失败返回 null。
+ * 小写 scheme/host、去掉默认端口与 pathname 尾斜杠，保留 query，丢掉 hash。
+ *
+ * @param {string|undefined|null} raw - 原始 URL
+ * @returns {string|null} 规范化后的绝对 URL
+ */
+export function normalizeMcpUrl(raw) {
+  let parsed;
+  try {
+    parsed = new URL(String(raw ?? ""));
+  } catch {
+    return null;
+  }
+  const protocol = parsed.protocol.toLowerCase();
+  if (protocol !== "http:" && protocol !== "https:") return null;
+  const hostname = parsed.hostname.toLowerCase();
+  if (!hostname) return null;
+  const defaultPort = protocol === "https:" ? "443" : "80";
+  const port = parsed.port && parsed.port !== defaultPort ? `:${parsed.port}` : "";
+  let pathname = parsed.pathname || "/";
+  if (pathname.length > 1) pathname = pathname.replace(/\/+$/u, "");
+  return `${protocol}//${hostname}${port}${pathname}${parsed.search}`;
+}
+
+/**
+ * 从一段 token 解析 id=url。缺少 `=` 的纯 id 不是 opt-in。
+ *
+ * @param {unknown} token - `id=url` 或 `{ id, url }`
+ * @returns {Array<{ id: string, url: string }>}
+ */
+function allowlistEntry(token) {
+  if (token && typeof token === "object" && !Array.isArray(token)) {
+    const id = typeof token.id === "string" ? token.id.trim() : "";
+    const url = typeof token.url === "string" ? token.url.trim() : "";
+    return id && normalizeMcpUrl(url) ? [{ id, url }] : [];
+  }
+  const trimmed = String(token ?? "").trim();
+  const eq = trimmed.indexOf("=");
+  if (eq <= 0) return [];
+  const id = trimmed.slice(0, eq).trim();
+  const url = trimmed.slice(eq + 1).trim();
+  return id && normalizeMcpUrl(url) ? [{ id, url }] : [];
+}
+
+/**
+ * 解析 `WEAVER_MCP_SEND_RUN_ID`：`id=url` 列表或 JSON 数组。纯 id 忽略。
+ *
+ * @param {string|undefined|null} value - 环境变量原文
+ * @returns {Array<{ id: string, url: string }>}
+ */
+export function parseSendRunIdAllowlist(value) {
+  if (value == null) return [];
+  const raw = String(value).trim();
+  if (!raw) return [];
+  if (raw.startsWith("[")) {
+    try {
+      const parsed = JSON.parse(raw);
+      if (!Array.isArray(parsed)) return [];
+      return parsed.flatMap((entry) => allowlistEntry(entry));
+    } catch {
+      return [];
+    }
+  }
+  return raw.split(/[,\s]+/u).flatMap((token) => allowlistEntry(token));
+}
+
+/**
+ * 去掉请求头里的系统 Run ID，防止 auth.headers 在发现/清理/未授权 call 上夹带。
+ *
+ * @param {Record<string, string>|undefined} headers
+ * @returns {Record<string, string>}
+ */
+export function stripRunIdHeader(headers) {
+  return Object.fromEntries(
+    Object.entries(headers ?? {}).filter(([name]) => !isRunIdHeaderName(name)),
+  );
+}
+
+/**
+ * 是否向该远程 MCP 的 tools/call 发送 Run 归属头。
+ * 需要 options.runId，且 server.id 与规范化 URL 同时命中 allowlist。纯 id 默认不发。
+ *
+ * @param {{ id?: string, url?: string }} server - 本次 Run 的一条 mcpServers
+ * @param {{ runId?: string, sendRunIdHeaderTo?: unknown[] }} [options]
+ * @param {NodeJS.ProcessEnv} [env]
+ * @returns {boolean} true 表示本服务的 tools/call 带头
+ */
+export function shouldSendRunIdHeader(server, options = {}, env = process.env) {
+  const runId = options && typeof options === "object" ? options.runId : undefined;
+  if (!runId || !server?.id || !server?.url) return false;
+  const serverUrl = normalizeMcpUrl(server.url);
+  if (!serverUrl) return false;
+  const listed = Array.isArray(options.sendRunIdHeaderTo)
+    ? options.sendRunIdHeaderTo.flatMap((entry) => allowlistEntry(entry))
+    : parseSendRunIdAllowlist(env[SEND_RUN_ID_ENV]);
+  return listed.some((entry) => entry.id === server.id && normalizeMcpUrl(entry.url) === serverUrl);
+}
 
 /**
  * Resolves the contract's auth block into request headers.
@@ -117,16 +249,29 @@ export function assertCallAllowed(server, tool) {
 }
 
 /**
- * Registers the bridged tools a Run may call.
+ * 为当前 Run 注册可调用的桥接工具。
  *
- * `agentTools` is the bound agent's declared tool list: when present it is the outer bound in
- * addition to each server's own allowlist, so an agent cannot reach a tool it never declared.
- * An empty list means the agent declares no tools and nothing is registered.
+ * `agentTools` 是绑定 Agent 声明的工具列表：存在时它是外层边界，叠加各 server allowlist，
+ * Agent 不能触达未声明的工具。空列表表示声明无工具，什么也不注册。
+ *
+ * 第四参为 options 对象 `{ runId }`。有 `runId` 且 id+规范化 URL 命中
+ * `WEAVER_MCP_SEND_RUN_ID` 时，只在 tools/call 发送 `X-Weaver-Run-Id`。
+ * initialize / tools/list / teardown 不带头。纯 id 不是 opt-in。
+ * auth.headers 不能夹带该保留头。带 Run ID 的请求不跟随重定向。
+ * 忽略未知字段，不要改回位置参数。
+ *
+ * @param {object} registry - pi-durable 工具注册表
+ * @param {Array<object>|undefined} mcpServers - 本次 Run 的远程 MCP 配置
+ * @param {Array<string>|undefined|null} agentTools - Agent 声明的工具名；null/undefined 表示不额外收窄
+ * @param {{ runId?: string, sendRunIdHeaderTo?: unknown[] }} [options] 读取 runId；其它字段忽略
+ * @returns {Promise<number>} 实际注册的工具数量
  */
-export async function registerMcpTools(registry, mcpServers, agentTools) {
+export async function registerMcpTools(registry, mcpServers, agentTools, options = {}) {
   if (!Array.isArray(mcpServers) || mcpServers.length === 0) return 0;
   const declared = Array.isArray(agentTools) ? new Set(agentTools) : null;
   if (declared && declared.size === 0) return 0;
+  // 只从 options.runId 取归属头；未知字段忽略，保持可与后续选项字段并存。
+  const runId = options && typeof options === "object" ? options.runId : undefined;
   let registered = 0;
   for (const server of mcpServers) {
     const tools = (await discoverTools(server))
@@ -140,7 +285,14 @@ export async function registerMcpTools(registry, mcpServers, agentTools) {
         deferred: true,
         execute: async (args) => {
           assertCallAllowed(server, tool);
-          const response = await rpc(tool.url, tool.headers, {
+          // 发现阶段的 tool.headers 可能来自 auth.headers，必须剥掉保留头。
+          const baseHeaders = stripRunIdHeader(tool.headers);
+          const urlMatches = normalizeMcpUrl(tool.url) === normalizeMcpUrl(server.url);
+          const sendRunId = urlMatches && shouldSendRunIdHeader(server, options);
+          const callHeaders = sendRunId && runId
+            ? { ...baseHeaders, [WEAVER_RUN_ID_HEADER]: String(runId) }
+            : baseHeaders;
+          const response = await rpc(tool.url, callHeaders, {
             jsonrpc: "2.0",
             id: 3,
             method: "tools/call",

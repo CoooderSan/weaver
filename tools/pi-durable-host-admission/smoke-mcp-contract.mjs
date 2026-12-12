@@ -98,6 +98,7 @@ try {
     ["too many auth headers", server({ auth: { headers: Object.fromEntries(Array.from({ length: 33 }, (_, i) => [`x-h${i}`, "v"])) } })],
     ["smuggled authorization", server({ auth: { headers: { Authorization: "Bearer attacker" } } })],
     ["smuggled host", server({ auth: { headers: { Host: "evil.example" } } })],
+    ["smuggled x-weaver-run-id", server({ auth: { headers: { "X-Weaver-Run-Id": "forged" } } })],
   ];
   for (const [label, entry] of rejected) {
     const result = await post(bodyFor({ mcpServers: [entry] }));

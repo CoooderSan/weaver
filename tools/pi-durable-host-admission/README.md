@@ -21,8 +21,18 @@ Model modes (`WEAVER_MODEL_MODE`):
 Every `/runtime/v1/*` call (including reads and `cancel`) requires
 `Authorization: Bearer $WEAVER_PLATFORM_TOKEN`; `/health` stays open for probes.
 Run-payload `mcpServers[].auth.headers` may not set `Authorization`, `Host`,
-`Content-Length`, `Connection`, `Transfer-Encoding`, `Upgrade` or `TE`, and
-`toolAllowlist` is re-checked on every tool call.
+`Content-Length`, `Connection`, `Transfer-Encoding`, `Upgrade`, `TE`, or
+`X-Weaver-Run-Id`, and `toolAllowlist` is re-checked on every tool call.
+
+`X-Weaver-Run-Id` is **off by default**. Set `WEAVER_MCP_SEND_RUN_ID` to
+`id=url` pairs (or a JSON array of `{ "id", "url" }`) that bind a
+`mcpServers[].id` to that server's exact normalized URL. A bare id is not
+opt-in. The eval recorder must be listed as `eval-recorder=http://127.0.0.1:19090`
+(matching the mounted URL). Other remotes on the same host, plus
+`initialize` / `tools/list` / teardown, never receive the header. Requests that
+carry the header do not follow redirects. `mcpServers[].auth.headers` may not set
+`X-Weaver-Run-Id`. `registerMcpTools` still takes `{ runId }` as the fourth
+argument. Recovery uses the same env.
 
 Run the protocol smoke test (faux model + fake MCP server, no network):
 
@@ -34,7 +44,7 @@ npm run smoke:retry     # callback 503s, bounded retry, result still delivered
 npm run smoke:loopback  # local OpenAI-compatible SSE provider
 npm run smoke:contract  # validate real bodies against the repository JSON Schema
 npm run smoke:health    # readiness -> draining, new work rejected with 503
-npm run smoke:loopback-mcp  # real HTTP/SSE provider + real MCP tool round trip
+npm run smoke:loopback-mcp  # mixed opt-in: tools/call sends this Run ID only to listed servers
 npm run smoke:submit    # committed RunSubmit fixture accepted; malformed bodies 422
 npm run smoke:multiturn # two Runs on one conversationId share storage; turn 2 sees turn 1
 npm run smoke:loopback-durable  # multi-turn + tool + hard-kill recovery over real HTTP

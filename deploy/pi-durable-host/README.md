@@ -56,6 +56,7 @@ Only the `pi-durable-host` workload is in scope for this deploy.
 | `WEAVER_HOST_LINEAGE_ID` | optional seed; otherwise host registers with platform |
 | `WEAVER_BIND_HOST` | `0.0.0.0` in a cluster; the default stays `127.0.0.1` |
 | `WEAVER_MODEL_MODE` | `real` in production; `faux`/`loopback` only for tests |
+| `WEAVER_MCP_SEND_RUN_ID` | `id=url` pairs (or JSON `[{id,url}]`) that may receive `X-Weaver-Run-Id` on `tools/call`. Bare id is ignored. Empty/unset = send to none. Eval recorder must bind id to its exact URL. Recovery uses the same value. |
 | `DEEPSEEK_API_KEY` | model credential, from a Secret |
 
 ## Rollout

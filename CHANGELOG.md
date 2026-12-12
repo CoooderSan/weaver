@@ -5,6 +5,38 @@
 
 ## [Unreleased]
 
+### Added
+
+- **Agent case regression evals** (`tools/agent-evals`): a standalone vitest-evals
+  harness that selects a test Deployment and re-runs a fixed synthetic suite through
+  the Weaver Run API. Cases assert status and output; MCP cases also require
+  `lookup_synthetic` call records attributed at `tools/call` time from the runtime
+  `X-Weaver-Run-Id` header, plus the tool result `source` (`weaver-agent-evals`) in
+  the answer so restating the input record id is not a pass. Failures after a Run
+  is created keep the known Run ID, Deployment Revision, details link, and reason;
+  missing IDs are not invented. Suite reports pin one Deployment Revision per batch,
+  require a Run-bound `runtimeId`, and do not treat a live registry `adapterVersion`
+  as proven execution evidence. `--retry` keeps only the final attempt per case
+  (earlier attempts stay on `attempts`). An unhandled suite error is never reported
+  as all-green. Missing MCP configuration is `[NOT EXECUTED]`, not a pass. Fork
+  workers read the process environment; credentials are not copied into serializable
+  Vitest `test.env`. `?runId=` on the test MCP recorder only filters `/__eval__/calls`
+  reads and cannot stamp `tools/call` attribution. The Vitest 180s `testTimeout`
+  covers create POST (including `waitSeconds` up to 30s and its body), Run GET/poll,
+  MCP record reads, and a cleanup/report reserve. Create and poll share one remaining
+  budget; `waitSeconds` is truncated to remaining whole seconds. After a Run id is
+  returned it is kept on later failure; a create that never returns an id does not
+  invent one. Polling does not GET past the deadline. MCP record HTTP/body reads are
+  bounded by leftover case budget; a missing record is a fail, not a pass.
+- **Pi durable host Run attribution**: `tools/pi-durable-host-admission` sends
+  `X-Weaver-Run-Id` only on `tools/call` when `WEAVER_MCP_SEND_RUN_ID` lists an
+  `id=url` pair whose id and normalized URL both match that `mcpServers` entry
+  (`registerMcpTools(..., { runId })`). A bare id is not opt-in. Default is off,
+  including other remotes on the same host and the same id pointed at a different
+  URL. `auth.headers` cannot set the reserved header. Requests that carry the Run
+  ID do not follow redirects. `initialize` / `tools/list` / teardown never receive
+  the header. Recovery uses the same env. This does not add destinations.
+
 ## [0.1.1] - 2026-12-01
 
 首个公开快照。仓库以 Apache-2.0 授权，不含内部部署地址、私有镜像仓库与业务实现。

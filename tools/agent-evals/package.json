@@ -1,0 +1,25 @@
+{
+  "name": "@ecochain/weaver-agent-evals",
+  "private": true,
+  "version": "0.0.0",
+  "type": "module",
+  "description": "Standalone Agent case regression evals for Weaver Deployments via the Run API. Not part of the pnpm workspace.",
+  "license": "Apache-2.0",
+  "engines": {
+    "node": "^22.19.0 || >=24.0.0"
+  },
+  "scripts": {
+    "test": "vitest run --config vitest.test.config.ts",
+    "eval": "vitest run --config vitest.evals.config.ts",
+    "start-mcp": "node --experimental-strip-types src/start-mcp.ts",
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "verify": "npm run typecheck && npm test"
+  },
+  "devDependencies": {
+    "@types/node": "22.12.0",
+    "tinyrainbow": "3.2.0",
+    "typescript": "5.7.2",
+    "vitest": "4.1.12",
+    "vitest-evals": "0.15.0"
+  }
+}
