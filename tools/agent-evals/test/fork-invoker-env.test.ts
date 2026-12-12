@@ -22,6 +22,8 @@ function runForkInvokerFixture(): { status: number | null; output: string } {
       encoding: "utf8",
       env: {
         ...process.env,
+        NO_COLOR: "1",
+        FORCE_COLOR: "0",
         WEAVER_API_BASE_URL: "http://127.0.0.1:18080",
         WEAVER_TOKEN: "test-token",
         WEAVER_DEPLOYMENT_ID: "11111111-1111-4111-8111-111111111111",
@@ -46,6 +48,6 @@ describe("fork pool invoker credential", () => {
   it("lets a fork worker load WEAVER_INVOKER_CREDENTIAL from process.env", () => {
     const result = runForkInvokerFixture();
     expect(result.status, result.output).toBe(0);
-    expect(result.output).toMatch(/Test Files\s+1 passed/);
+    expect(result.output.replace(/\u001b\[[0-9;]*m/g, "")).toMatch(/1 passed/);
   });
 });
