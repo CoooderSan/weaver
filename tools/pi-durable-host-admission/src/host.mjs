@@ -10,7 +10,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSy
 import { join, resolve, sep } from "node:path";
 import { randomUUID } from "node:crypto";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
-import { AssistantEntry, Harness, createRegistry } from "@earendil-works/pi-durable";
+import { AssistantEntry, GenerationTask, Harness, createRegistry, defineExtension, hook } from "@earendil-works/pi-durable";
 import { createCodemodeExtension } from "@earendil-works/pi-durable/codemode";
 import { NodeExecutionEnv } from "@earendil-works/pi-durable/env/node";
 import { CodemodeSandbox } from "@earendil-works/pi-codemode";
@@ -27,7 +27,7 @@ import { admittedAgent, digestOf } from "./agent.mjs";
 import { collectArtifacts } from "./artifacts.mjs";
 import { validate } from "./schema-lite.mjs";
 import { redactCredentials, sanitize } from "./sanitize.mjs";
-import { registerMcpTools } from "./mcp.mjs";
+import { buildLookupDenyIndex, lookupWeaverBoundaryDeny, registerMcpTools, toolAuditPayload } from "./mcp.mjs";
 
 const PORT = Number(process.env.PORT ?? 8092);
 const PLATFORM_TOKEN = process.env.WEAVER_PLATFORM_TOKEN ?? "";
@@ -660,6 +660,51 @@ async function waitWithinBudget(submission, policy, ctx) {
   }
 }
 
+/**
+ * 在 Generation 收到模型 structured toolCall 之后、按 offered 集合分发之前判定。
+ * 查找表来自 Host 内存 lookup，不读可回读 scope。只有唯一可证明的
+ * 已列出未注册限定名才写 host-attempted deny；未知名与冲突名保持 tool_unavailable。
+ * 事件只记这一次拒绝，不附带整份隐藏清单。不 await flush。
+ *
+ * @param {object} registry pi-durable registry
+ * @param {object} run 当前 Run
+ * @param {object|undefined} lookupAdmission Host 内存过滤索引
+ * @returns {void}
+ */
+function installWeaverLookupAdmission(registry, run, lookupAdmission) {
+  const index = buildLookupDenyIndex(lookupAdmission);
+  const registeredQualified = new Set(lookupAdmission?.registeredQualified ?? []);
+  registry.install(defineExtension({
+    name: "weaver-tool-lookup-admission",
+    hooks: [
+      hook(GenerationTask, {
+        afterResponse: (message) => {
+          const calls = Array.isArray(message?.content) ? message.content : [];
+          for (let offset = 0; offset < calls.length; offset += 1) {
+            const block = calls[offset];
+            if (block?.type !== "toolCall") continue;
+            // offered 集合此处拿不到同步快照；已注册限定名足以排除会落到已放行工具的冲突名
+            const judged = lookupWeaverBoundaryDeny(block.name, index, { registeredQualified });
+            if (!judged) continue;
+            run.lookupDenySeen ??= new Set();
+            const key = block.id ? `id:${block.id}` : `idx:${offset}:${block.name}`;
+            if (run.lookupDenySeen.has(key)) continue;
+            run.lookupDenySeen.add(key);
+            appendEvent(run, "tool.authorization.denied", toolAuditPayload(
+              "deny",
+              judged.serverId,
+              judged.toolName,
+              judged.reason,
+              { seam: "model-offered-lookup" },
+            ));
+            flush(run).catch(() => {});
+          }
+        },
+      }),
+    ],
+  }));
+}
+
 async function execute(run) {
   try {
     // Conversation-scoped storage is what makes turn N+1 see turn N.
@@ -704,7 +749,33 @@ async function execute(run) {
     // The agent's tool list bounds what the model can reach; an empty list means none.
     // 只传 { runId }；是否发送由 WEAVER_MCP_SEND_RUN_ID 的 id=url 绑定决定。
     // 恢复 execute() 走同一调用：纯 id 或 URL 对不上默认不发头。不要改回位置参数。
-    const mcpCount = await registerMcpTools(registry, run.mcpServers, agent?.tools, { runId: run.runId });
+    // onAudit 只入队已被尝试的 Weaver 边界决定；发现期过滤走 scope，不写成 denied。
+    // 传输不得 await：审计 POST 失败不能把已成功的 tools/call 变成模型可见失败。
+    let authorizationScope;
+    let lookupAdmission;
+    const mcpCount = await registerMcpTools(registry, run.mcpServers, agent?.tools, {
+      runId: run.runId,
+      onAudit: (event) => {
+        if (event?.kind === "scope") {
+          authorizationScope = event.payload;
+          return;
+        }
+        if (event?.kind === "lookup") {
+          // 过滤名索引留在进程内，不得写入可被 invoker GET 的事件
+          lookupAdmission = event.payload;
+          return;
+        }
+        if (
+          event?.kind !== "tool.call.completed"
+          && event?.kind !== "tool.authorization.denied"
+          && event?.kind !== "tool.call.failed"
+        ) return;
+        appendEvent(run, event.kind, event.payload);
+        flush(run).catch(() => {});
+      },
+    });
+    // 查找接缝只消费结构化 toolCall 名；无权工具仍不注册、不进入 ALL_TOOLS
+    installWeaverLookupAdmission(registry, run, lookupAdmission);
     const { models, modelRef } = buildModels(mcpCount);
     const sandbox = new CodemodeSandbox({ timeoutMs: 60_000 });
     registry.install(createCodemodeExtension({ sandbox, models: false }));
@@ -736,7 +807,11 @@ async function execute(run) {
     run.harness = harness;
     run.conversation = conversation;
     run.status = "running";
-    appendEvent(run, "run.started", { status: "running", mcpTools: mcpCount });
+    appendEvent(run, "run.started", {
+      status: "running",
+      mcpTools: mcpCount,
+      ...(authorizationScope ? { authorizationScope } : {}),
+    });
     // Deliver liveness before generation so a crash mid-run is observable.
     await flush(run);
     const submission = await conversation.submit(
@@ -803,13 +878,44 @@ async function execute(run) {
   }
 }
 
+/**
+ * 同一 Run 的回调互斥：上一拍完全结束后再发。工具处 fire-and-forget 也占这把锁。
+ *
+ * @param {object} run 当前 Run
+ * @returns {Promise<void>} 本拍排空完成或失败
+ */
 async function flush(run) {
   if (!run.callbackBaseUrl) return;
+  const prev = run.flushTail ?? Promise.resolve();
+  let release;
+  const mine = new Promise((resolve) => {
+    release = resolve;
+  });
+  run.flushTail = mine;
+  await prev.catch(() => {});
+  try {
+    await drainCallbacks(run);
+  } finally {
+    release();
+  }
+}
+
+/**
+ * 反复发送未 ACK 批次，每批只把 flushed 推进 pending.length。
+ * 发 result 之前再看一眼队列，避免等待网络时新入队的工具事件被终态抢先。
+ *
+ * @param {object} run 当前 Run
+ * @returns {Promise<void>}
+ */
+async function drainCallbacks(run) {
+  if (!run.callbackBaseUrl) return;
   const base = run.callbackBaseUrl.replace(/\/$/, "");
-  const pending = run.events.slice(run.flushed);
-  if (pending.length > 0) {
+  for (;;) {
+    const from = run.flushed ?? 0;
+    const pending = run.events.slice(from);
+    if (pending.length === 0) break;
     await postJson(`${base}/internal/v1/runs/${run.runId}/events`, { events: pending });
-    run.flushed = run.events.length;
+    run.flushed = from + pending.length;
   }
   if (run.result && !run.resultSent) {
     await postJson(`${base}/internal/v1/runs/${run.runId}/result`, run.result);

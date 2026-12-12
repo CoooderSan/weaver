@@ -1,0 +1,332 @@
+package io.ecochain.weaver.platform.interfaces.http;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.http.MediaType;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.test.context.ActiveProfiles;
+import org.springframework.test.context.DynamicPropertyRegistry;
+import org.springframework.test.context.DynamicPropertySource;
+import org.springframework.test.web.servlet.MockMvc;
+import org.testcontainers.containers.PostgreSQLContainer;
+import org.testcontainers.junit.jupiter.Container;
+import org.testcontainers.junit.jupiter.Testcontainers;
+
+import java.util.UUID;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+
+/**
+ * Issue #22：外部调用入口的凭证绑定、幂等隔离与完整调用链，含 401/403 拒绝记录。
+ */
+@SpringBootTest
+@AutoConfigureMockMvc
+@ActiveProfiles("local")
+@Testcontainers(disabledWithoutDocker = true)
+class InvokerCredentialIntegrationTest {
+    private static final String USER = "invoker-user-fixture";
+    private static final String RUNTIME = "invoker-runtime-fixture";
+
+    @Container
+    static final PostgreSQLContainer<?> POSTGRES = new PostgreSQLContainer<>("postgres:16-alpine");
+
+    @DynamicPropertySource
+    static void configure(DynamicPropertyRegistry registry) {
+        registry.add("spring.datasource.url", POSTGRES::getJdbcUrl);
+        registry.add("spring.datasource.username", POSTGRES::getUsername);
+        registry.add("spring.datasource.password", POSTGRES::getPassword);
+        registry.add("weaver.platform.local.user-token", () -> USER);
+        registry.add("weaver.platform.local.runtime-token", () -> RUNTIME);
+        registry.add("weaver.platform.local.platform-token", () -> "invoker-platform-fixture");
+        registry.add("weaver.platform.dispatcher.enabled", () -> false);
+        registry.add("weaver.platform.admission.worker-enabled", () -> false);
+    }
+
+    @Autowired MockMvc mvc;
+    @Autowired ObjectMapper json;
+    @Autowired JdbcTemplate jdbc;
+
+    @Test
+    void issueBindInvokeRejectUnboundAndKeepSecretsOffTheChain() throws Exception {
+        UUID deploymentId = seedLegacyDeployment("bound");
+        UUID otherId = seedLegacyDeployment("other");
+        InvokerHttpSupport.Issued issued = InvokerHttpSupport.issueAndBind(mvc, json, USER, deploymentId, "billing-bot");
+
+        JsonNode stored = json.readTree(mvc.perform(get("/api/v1/invokers/" + issued.invokerId())
+                        .header("Authorization", "Bearer " + USER))
+                .andExpect(status().isOk()).andReturn().getResponse().getContentAsString());
+        assertThat(stored.toString()).doesNotContain(issued.secret(), "wvk_", "Bearer");
+        assertThat(stored.path("deploymentIds").get(0).asText()).isEqualTo(deploymentId.toString());
+
+        Long dispatchBefore = jdbc.queryForObject("SELECT count(*) FROM outbox_event WHERE event_type='run.dispatch'",
+                Long.class);
+        JsonNode missing = json.readTree(invoke(deploymentId, "missing-cred", null)
+                .andExpect(status().isUnauthorized()).andReturn().getResponse().getContentAsString());
+        assertDeniedCallChain(missing, USER, "missing-credential", null, issued.secret());
+
+        JsonNode invalid = json.readTree(invoke(deploymentId, "invalid-cred", "wvk_" + "f".repeat(64))
+                .andExpect(status().isUnauthorized()).andReturn().getResponse().getContentAsString());
+        assertDeniedCallChain(invalid, USER, "invalid-credential", null, issued.secret());
+
+        JsonNode unbound = json.readTree(invoke(otherId, "unbound", issued.secret())
+                .andExpect(status().isForbidden()).andReturn().getResponse().getContentAsString());
+        assertDeniedCallChain(unbound, USER, "not-bound", issued.invokerId(), issued.secret());
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM outbox_event WHERE event_type='run.dispatch'",
+                Long.class)).isEqualTo(dispatchBefore);
+
+        // 拒绝占用独立幂等作用域：同一 Idempotency-Key 补上凭证后仍可创建并派发
+        invoke(deploymentId, "missing-cred", issued.secret()).andExpect(status().isCreated());
+
+        String runBody = invoke(deploymentId, "allowed", issued.secret(), "{\"prompt\":\"ok\"}")
+                .andExpect(status().isCreated()).andReturn().getResponse().getContentAsString();
+        String runId = json.readTree(runBody).path("id").asText();
+        String runtimeId = json.readTree(runBody).path("runtimeId").asText();
+        assertThat(runBody).doesNotContain(issued.secret());
+        JsonNode evidence = json.readTree(jdbc.queryForObject(
+                "SELECT evidence::text FROM run_caller_evidence WHERE run_id=?",
+                String.class, UUID.fromString(runId)));
+        assertThat(evidence.path("authorization").path("decision").asText()).isEqualTo("allow");
+        assertThat(evidence.path("invokerId").asText()).isEqualTo(issued.invokerId().toString());
+        assertThat(evidence.toString()).doesNotContain(issued.secret());
+
+        mvc.perform(put("/api/v1/deployments/" + deploymentId + "/invocation-key")
+                        .header("Authorization", "Bearer " + USER)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"invocationKey\":\"billing-bot-key\"}"))
+                .andExpect(status().isCreated());
+        String byKeyBody = mvc.perform(post("/api/v1/invocations/by-key/billing-bot-key/runs")
+                        .header("X-Weaver-Invoker-Credential", issued.secret())
+                        .header("Idempotency-Key", "by-key-allowed")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"input\":{}}"))
+                .andExpect(status().isCreated()).andReturn().getResponse().getContentAsString();
+        assertThat(byKeyBody).doesNotContain(issued.secret());
+        JsonNode byKeyMissing = json.readTree(mvc.perform(post("/api/v1/invocations/by-key/billing-bot-key/runs")
+                        .header("Idempotency-Key", "by-key-missing")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"input\":{}}"))
+                .andExpect(status().isUnauthorized()).andReturn().getResponse().getContentAsString());
+        assertDeniedCallChain(byKeyMissing, USER, "missing-credential", null, issued.secret());
+
+        jdbc.update("UPDATE platform_run SET status='RUNNING', session_id='pi-durable-" + runId + "' WHERE id=?",
+                UUID.fromString(runId));
+        String session = "pi-durable-" + runId;
+        String events = """
+                {"events":[
+                  {"runId":"%s","sessionId":"%s","cursor":0,"type":"run.started","occurredAt":"2026-09-05T00:00:01Z",
+                   "payload":{"authorizationScope":{"schemaVersion":"weaver.tool-authorization-scope.v1",
+                     "mcpServers":[{"id":"fake","toolAllowlist":["allowed_tool","shadow_tool"],
+                       "effectiveToolAllowlist":["allowed_tool"]}],
+                     "agentTools":["allowed_tool"]}}},
+                  {"runId":"%s","sessionId":"%s","cursor":1,"type":"tool.call.completed","occurredAt":"2026-09-05T00:00:02Z",
+                   "payload":{"schemaVersion":"weaver.tool-authorization.v1","serverId":"fake","toolName":"allowed_tool",
+                     "decision":"allow","matched":{"reason":"allowlist-hit"}}},
+                  {"runId":"%s","sessionId":"%s","cursor":2,"type":"tool.authorization.denied","occurredAt":"2026-09-05T00:00:03Z",
+                   "payload":{"schemaVersion":"weaver.tool-authorization.v1","serverId":"fake","toolName":"allowed_tool",
+                     "decision":"deny","matched":{"reason":"not-in-allowlist"}}}]
+                }
+                """.formatted(runId, session, runId, session, runId, session);
+        mvc.perform(post("/internal/v1/runs/" + runId + "/events")
+                        .header("Authorization", "Bearer " + RUNTIME)
+                        .header("X-Weaver-Runtime-Id", runtimeId)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(events))
+                .andExpect(status().isNoContent());
+
+        JsonNode chain = json.readTree(mvc.perform(get("/api/v1/runs/" + runId + "/events")
+                        .header("X-Weaver-Invoker-Credential", issued.secret()))
+                .andExpect(status().isOk()).andReturn().getResponse().getContentAsString());
+        assertThat(chain.path("events")).hasSize(3);
+        JsonNode started = chain.path("events").get(0);
+        JsonNode completed = chain.path("events").get(1);
+        JsonNode denied = chain.path("events").get(2);
+        assertThat(started.path("sessionId").asText()).isEqualTo(session);
+        assertThat(completed.path("sessionId").asText()).isEqualTo(session);
+        assertThat(denied.path("sessionId").asText()).isEqualTo(session);
+        assertThat(started.path("payload").path("caller").path("invokerSubject").asText()).isEqualTo("billing-bot");
+        assertThat(started.path("payload").path("caller").path("invokerId").asText())
+                .isEqualTo(issued.invokerId().toString());
+        assertThat(started.path("payload").path("caller").path("entry").asText()).isEqualTo("by-id");
+        assertThat(started.path("payload").path("caller").path("authorization").path("decision").asText())
+                .isEqualTo("allow");
+        JsonNode mcpScope = started.path("payload").path("authorizationScope").path("mcpServers").get(0);
+        assertThat(mcpScope.path("toolAllowlist").get(1).asText()).isEqualTo("shadow_tool");
+        assertThat(mcpScope.path("effectiveToolAllowlist").get(0).asText()).isEqualTo("allowed_tool");
+        assertThat(completed.path("type").asText()).isEqualTo("tool.call.completed");
+        assertThat(completed.path("payload").path("decision").asText()).isEqualTo("allow");
+        assertThat(denied.path("type").asText()).isEqualTo("tool.authorization.denied");
+        assertThat(denied.path("payload").path("matched").path("reason").asText()).isEqualTo("not-in-allowlist");
+        assertThat(chain.toString()).doesNotContain(issued.secret(), "wvk_", "Bearer", "password");
+    }
+
+    @Test
+    void isolatesAllowAndDenyByVerifiedInvokerAndHidesOthersRuns() throws Exception {
+        UUID deploymentId = seedLegacyDeployment("shared");
+        InvokerHttpSupport.Issued first = InvokerHttpSupport.issueAndBind(mvc, json, USER, deploymentId, "caller-a");
+        InvokerHttpSupport.Issued second = InvokerHttpSupport.issueAndBind(mvc, json, USER, deploymentId, "caller-b");
+
+        String firstRun = json.readTree(invoke(deploymentId, "shared-key", first.secret())
+                .andExpect(status().isCreated()).andReturn().getResponse().getContentAsString())
+                .path("id").asText();
+        String secondRun = json.readTree(invoke(deploymentId, "shared-key", second.secret())
+                .andExpect(status().isCreated()).andReturn().getResponse().getContentAsString())
+                .path("id").asText();
+        assertThat(secondRun).isNotEqualTo(firstRun);
+        invoke(deploymentId, "shared-key", first.secret()).andExpect(status().isOk());
+
+        mvc.perform(get("/api/v1/runs/" + firstRun)
+                        .header("X-Weaver-Invoker-Credential", first.secret()))
+                .andExpect(status().isOk());
+        mvc.perform(get("/api/v1/runs/" + firstRun)
+                        .header("X-Weaver-Invoker-Credential", second.secret()))
+                .andExpect(status().isNotFound());
+        mvc.perform(get("/api/v1/deployments")
+                        .header("X-Weaver-Invoker-Credential", first.secret()))
+                .andExpect(status().isForbidden());
+        mvc.perform(post("/api/v1/runs")
+                        .header("X-Weaver-Invoker-Credential", first.secret())
+                        .header("Idempotency-Key", "mgmt-blocked")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"deploymentId\":\"" + deploymentId + "\",\"input\":{}}"))
+                .andExpect(status().isForbidden());
+    }
+
+    @Test
+    void unreadyDeploymentStillPersistsDeniedChainWithoutDispatch() throws Exception {
+        UUID deploymentId = seedLegacyDeployment("unready");
+        UUID runtimeId = jdbc.queryForObject("""
+                SELECT r.runtime_id FROM deployment d
+                JOIN deployment_revision r ON r.id=d.active_revision_id
+                WHERE d.id=?
+                """, UUID.class, deploymentId);
+        jdbc.update("""
+                INSERT INTO runtime_catalog_generation(id, runtime_id, generation, catalog_digest, generation_state, created_at)
+                VALUES (?, ?, 1, ?, 'PREPARED', now())
+                """, UUID.randomUUID(), runtimeId, "sha256:" + "c".repeat(64));
+        mvc.perform(post("/api/v1/runs")
+                        .header("Authorization", "Bearer " + USER)
+                        .header("Idempotency-Key", "mgmt-unready")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"deploymentId\":\"" + deploymentId + "\",\"input\":{}}"))
+                .andExpect(status().isConflict());
+        Long dispatchBefore = jdbc.queryForObject("SELECT count(*) FROM outbox_event WHERE event_type='run.dispatch'",
+                Long.class);
+        JsonNode missing = json.readTree(invoke(deploymentId, "unready-missing", null)
+                .andExpect(status().isUnauthorized()).andReturn().getResponse().getContentAsString());
+        assertDeniedCallChain(missing, USER, "missing-credential", null, "wvk_" + "a".repeat(64));
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM outbox_event WHERE event_type='run.dispatch'",
+                Long.class)).isEqualTo(dispatchBefore);
+    }
+
+    /**
+     * 外部调用被拒后必须留下同链记录：FAILED、invocation.authorization.denied、无派发、无密钥。
+     *
+     * @param problem      401/403 问题详情
+     * @param userToken    读链用的管理 Bearer
+     * @param reason       链上匹配原因
+     * @param invokerId    已知调用方；缺失/无效时为 null
+     * @param secret       明文凭证，不得出现在链上
+     */
+    private void assertDeniedCallChain(JsonNode problem, String userToken, String reason, UUID invokerId, String secret)
+            throws Exception {
+        String runId = problem.path("runId").asText();
+        assertThat(runId).isNotBlank();
+        JsonNode run = json.readTree(mvc.perform(get("/api/v1/runs/" + runId)
+                        .header("Authorization", "Bearer " + userToken))
+                .andExpect(status().isOk()).andReturn().getResponse().getContentAsString());
+        assertThat(run.path("status").asText()).isEqualTo("failed");
+        JsonNode chain = json.readTree(mvc.perform(get("/api/v1/runs/" + runId + "/events")
+                        .header("Authorization", "Bearer " + userToken))
+                .andExpect(status().isOk()).andReturn().getResponse().getContentAsString());
+        assertThat(chain.path("events")).hasSize(2);
+        JsonNode started = chain.path("events").get(0);
+        JsonNode denied = chain.path("events").get(1);
+        assertThat(started.path("type").asText()).isEqualTo("run.started");
+        assertThat(started.path("sessionId").asText()).isEqualTo("weaver-denied-" + runId);
+        assertThat(denied.path("sessionId").asText()).isEqualTo(started.path("sessionId").asText());
+        assertThat(denied.path("type").asText()).isEqualTo("invocation.authorization.denied");
+        assertThat(denied.path("payload").path("decision").asText()).isEqualTo("deny");
+        assertThat(denied.path("payload").path("matched").path("reason").asText()).isEqualTo(reason);
+        assertThat(started.path("payload").path("authorizationScope").path("reason").asText()).isEqualTo(reason);
+        assertThat(started.path("payload").path("caller").path("actorSubject").asText()).isNotBlank();
+        assertThat(started.path("payload").path("caller").path("authorization").path("decision").asText())
+                .isEqualTo("deny");
+        if (invokerId != null) {
+            assertThat(started.path("payload").path("caller").path("invokerId").asText())
+                    .isEqualTo(invokerId.toString());
+        }
+        assertThat(chain.toString()).doesNotContain(secret, "wvk_", "Bearer");
+        assertThat(run.toString()).doesNotContain(secret);
+    }
+
+    /**
+     * 只走外部最小入口：不带管理 Bearer，凭证可空。
+     *
+     * @param deploymentId Deployment
+     * @param key          Idempotency-Key
+     * @param secret       调用方密钥；可空
+     * @return MockMvc 结果动作
+     */
+    private org.springframework.test.web.servlet.ResultActions invoke(UUID deploymentId, String key, String secret)
+            throws Exception {
+        return invoke(deploymentId, key, secret, "{}");
+    }
+
+    /**
+     * @param deploymentId Deployment
+     * @param key          Idempotency-Key
+     * @param secret       调用方密钥；可空
+     * @param inputJson    input 对象 JSON
+     * @return MockMvc 结果动作
+     */
+    private org.springframework.test.web.servlet.ResultActions invoke(UUID deploymentId, String key, String secret,
+            String inputJson) throws Exception {
+        var request = post("/api/v1/invocations/by-id/" + deploymentId + "/runs")
+                .header("Idempotency-Key", key)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"input\":" + inputJson + "}");
+        if (secret != null) {
+            request.header("X-Weaver-Invoker-Credential", secret);
+        }
+        return mvc.perform(request);
+    }
+
+    private UUID seedLegacyDeployment(String name) throws Exception {
+        JsonNode agent = json.readTree(mvc.perform(post("/api/v1/agents")
+                        .header("Authorization", "Bearer " + USER)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"name\":\"invoker-" + name + "\",\"owner\":\"qa\"}"))
+                .andExpect(status().isCreated()).andReturn().getResponse().getContentAsString());
+        JsonNode version = json.readTree(mvc.perform(post("/api/v1/agents/" + agent.path("id").asText() + "/versions")
+                        .header("Authorization", "Bearer " + USER)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"version":"1.0.0","artifactUri":"file:///offline/sample","digest":"sha256:%s","manifest":{}}
+                                """.formatted("a".repeat(64))))
+                .andExpect(status().isCreated()).andReturn().getResponse().getContentAsString());
+        JsonNode runtime = json.readTree(mvc.perform(post("/api/v1/runtimes")
+                        .header("Authorization", "Bearer " + USER)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"name":"invoker-runtime-%s","adapterVersion":"1","endpoint":"http://127.0.0.1:1",
+                                 "capabilities":[],"studio":{"enabled":false,"sessionDeepLink":"none"}}
+                                """.formatted(name)))
+                .andExpect(status().isCreated()).andReturn().getResponse().getContentAsString());
+        JsonNode deployment = json.readTree(mvc.perform(post("/api/v1/deployments")
+                        .header("Authorization", "Bearer " + USER)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"name":"invoker-dep-%s","agentVersionId":"%s","runtimeId":"%s","configuration":{}}
+                                """.formatted(name, version.path("id").asText(), runtime.path("id").asText())))
+                .andExpect(status().isCreated()).andReturn().getResponse().getContentAsString());
+        return UUID.fromString(deployment.path("id").asText());
+    }
+}

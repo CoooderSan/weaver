@@ -4,7 +4,7 @@
 import { z } from 'zod';
 import * as Runtime from './runtime-adapter.js';
 
-export const PLATFORM_API_SCHEMA_SHA256 = 'a0f7f3e6083d5258f1c1d6850d3d9d634cf48b92283d73ba1c23277734dfd582' as const;
+export const PLATFORM_API_SCHEMA_SHA256 = '289409563e6cbf50ed2c7d371e66967a8ffff052c06474aafb1261ece21b02c2' as const;
 
 export const AgentTemplateProblemSchema = z.object({
   "type": z.string().url(),
@@ -323,6 +323,27 @@ export const CreateRunRequestSchema = z.object({
   "input": z.unknown(),
 }).strict();
 export type CreateRunRequest = z.infer<typeof CreateRunRequestSchema>;
+
+export const CreateInvokerRequestSchema = z.object({
+  "subject": z.string().min(1).max(128),
+}).strict();
+export type CreateInvokerRequest = z.infer<typeof CreateInvokerRequestSchema>;
+
+export const InvokerSchema = z.object({
+  "id": z.uuid(),
+  "subject": z.string().min(1).max(128),
+  "createdAt": z.string().datetime({ offset: true }),
+  "deploymentIds": z.array(z.uuid()),
+}).strict();
+export type Invoker = z.infer<typeof InvokerSchema>;
+
+export const IssuedInvokerCredentialSchema = z.object({
+  "credentialId": z.uuid(),
+  "invokerId": z.uuid(),
+  "subject": z.string().min(1).max(128),
+  "secret": z.string().regex(new RegExp("^wvk_[a-f0-9]{64}$", 'u')),
+}).strict();
+export type IssuedInvokerCredential = z.infer<typeof IssuedInvokerCredentialSchema>;
 
 export const RunSchema = z.object({
   "id": z.uuid(),

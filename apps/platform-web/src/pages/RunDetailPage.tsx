@@ -140,6 +140,7 @@ export function RunDetailBody({ runId, returnTo = '/runs' }: { readonly runId: s
             <Definition label={t("Session ID")} value={run.sessionId ?? t("Not assigned")} muted={run.sessionId == null} />
             <Definition label={t("Created")} value={formatDate(run.createdAt)} />
           </section>
+          <CallChainPanel events={eventsQuery.data?.events ?? []} />
           <section className="surface info-panel studio-panel">
             <div className="studio-panel__title"><span className="studio-mark">RT</span><div><h2>{t("Runtime Studio")}</h2><p>{t("Low-level Session diagnostics")}</p></div></div>
             {studioQuery.isError ? <ErrorState error={studioQuery.error} retry={() => void studioQuery.refetch()} /> : run.sessionId == null ? <p className="studio-unavailable">{t("No Session assigned yet.")}</p> : <StudioAvailability link={studioQuery.data} loading={!studioObservationCurrent} sessionId={run.sessionId} />}
@@ -155,9 +156,187 @@ export function RunDetailBody({ runId, returnTo = '/runs' }: { readonly runId: s
   );
 }
 
+type JsonObject = Record<string, unknown>;
+
+export type CallChainDenial = {
+  readonly cursor: number;
+  readonly sessionId: string;
+  readonly toolName: string | null;
+  readonly reason: string | null;
+};
+
+export type CallChainAction = {
+  readonly cursor: number;
+  readonly sessionId: string;
+  readonly type: string;
+  readonly toolName: string | null;
+  readonly decision: string | null;
+  readonly reason: string | null;
+};
+
+export type CallChainGrantGap = {
+  readonly serverId: string | null;
+  readonly missingFromEffective: readonly string[];
+};
+
+export type CallChainView = {
+  readonly caller: JsonObject | null;
+  readonly authorizationScope: JsonObject | null;
+  readonly grantGaps: readonly CallChainGrantGap[];
+  readonly actions: readonly CallChainAction[];
+  readonly denials: readonly CallChainDenial[];
+};
+
+const CALL_ACTION_TYPES = new Set([
+  'invocation.authorization.denied',
+  'tool.call.completed',
+  'tool.call.failed',
+  'tool.authorization.denied',
+]);
+
+/**
+ * 从同一条 Run 事件链读出 caller、授权范围、授权缺漏与调用动作（含外部拒绝）。
+ * 只读事件 payload，不拼审计表；忽略密钥形字段。
+ *
+ * @param events 已标准化的 Run 事件；可空数组
+ * @returns caller / scope / grantGaps / actions / denials；缺字段时为 null 或空列表
+ */
+export function extractCallChainView(events: readonly RunEvent[]): CallChainView {
+  const started = events.find((event) => event.type === 'run.started');
+  const startedPayload = asObject(started?.payload);
+  const authorizationScope = asObject(startedPayload?.authorizationScope);
+  const actions = events
+    .filter((event) => CALL_ACTION_TYPES.has(event.type))
+    .map((event) => {
+      const payload = asObject(event.payload);
+      const matched = asObject(payload?.matched);
+      return {
+        cursor: event.cursor,
+        sessionId: event.sessionId,
+        type: event.type,
+        toolName: typeof payload?.toolName === 'string' ? payload.toolName : null,
+        decision: typeof payload?.decision === 'string' ? payload.decision : null,
+        reason: typeof matched?.reason === 'string' ? matched.reason : null,
+      };
+    });
+  const caller = asObject(startedPayload?.caller);
+  return {
+    caller: caller === null ? null : publicCaller(caller),
+    authorizationScope,
+    grantGaps: grantGapsFromScope(authorizationScope),
+    actions,
+    denials: actions
+      .filter((action) => action.type === 'tool.authorization.denied'
+        || action.type === 'invocation.authorization.denied')
+      .map((action) => ({
+        cursor: action.cursor,
+        sessionId: action.sessionId,
+        toolName: action.toolName,
+        reason: action.reason,
+      })),
+  };
+}
+
+/**
+ * 对比声明范围与生效范围，找出本链上可见的授权配置缺漏。
+ *
+ * @param scope run.started.payload.authorizationScope；可空
+ * @returns 外部调用未绑定的 Deployment，以及 MCP 未进入生效名单的工具名
+ */
+function grantGapsFromScope(scope: JsonObject | null): CallChainGrantGap[] {
+  const gaps: CallChainGrantGap[] = [];
+  const target = typeof scope?.targetDeploymentId === 'string' ? scope.targetDeploymentId : null;
+  if (target !== null) {
+    const bound = new Set(stringList(scope?.boundDeploymentIds));
+    if (!bound.has(target)) {
+      gaps.push({ serverId: target, missingFromEffective: [target] });
+    }
+  }
+  const servers = scope?.mcpServers;
+  if (!Array.isArray(servers)) {
+    return gaps;
+  }
+  return gaps.concat(servers.flatMap((server) => {
+    const record = asObject(server);
+    const declared = stringList(record?.toolAllowlist);
+    const effective = new Set(stringList(record?.effectiveToolAllowlist));
+    const missingFromEffective = declared.filter((name) => !effective.has(name));
+    if (missingFromEffective.length === 0) {
+      return [];
+    }
+    return [{
+      serverId: typeof record?.id === 'string' ? record.id : null,
+      missingFromEffective,
+    }];
+  }));
+}
+
+/**
+ * 把 JSON 字段收成字符串列表，忽略非字符串元素。
+ *
+ * @param value 期望是字符串数组；其他类型视为空
+ * @returns 仅含字符串的列表
+ */
+function stringList(value: unknown): string[] {
+  return Array.isArray(value) ? value.filter((entry): entry is string => typeof entry === 'string') : [];
+}
+
+function asObject(value: unknown): JsonObject | null {
+  return value !== null && typeof value === 'object' && !Array.isArray(value) ? value as JsonObject : null;
+}
+
+/**
+ * 控制台从同一条 Run 事件读调用方、授权范围、授权缺漏与调用动作。
+ *
+ * @param events 当前 Run 的事件列表
+ * @returns 调用链侧栏
+ */
+function CallChainPanel({ events }: { readonly events: readonly RunEvent[] }): JSX.Element {
+  const { t } = useI18n();
+  const chain = extractCallChainView(events);
+  const callerText = chain.caller === null ? t('Not on events yet') : formatJson(chain.caller);
+  const scopeText = chain.authorizationScope === null ? t('Not on events yet') : formatJson(chain.authorizationScope);
+  const gapText = chain.grantGaps.length === 0
+    ? t('No grant gaps on this chain')
+    : chain.grantGaps
+      .map((gap) => `${gap.serverId ?? '?'} · ${gap.missingFromEffective.join(', ')}`)
+      .join('\n');
+  const actionText = chain.actions.length === 0
+    ? t('None on this chain')
+    : chain.actions
+      .map((action) => {
+        const subject = action.toolName ?? action.reason ?? action.type;
+        return `${subject} · ${action.type} · ${action.decision ?? action.reason ?? '?'} @${action.cursor}`;
+      })
+      .join('\n');
+  return (
+    <section className="surface info-panel" data-testid="call-chain">
+      <h2>{t('Call chain')}</h2>
+      <p>{t('Caller, authorization scope, call actions, and intercepts from this Run’s events.')}</p>
+      <Definition label={t('Caller')} value={callerText} />
+      <Definition label={t('Authorization scope')} value={scopeText} />
+      <Definition label={t('Grant gaps')} value={gapText} />
+      <Definition label={t('Call actions')} value={actionText} />
+    </section>
+  );
+}
+
+/**
+ * 展示用 caller：去掉任何像密钥的键名，避免控制台误显示凭据。
+ *
+ * @param caller run.started.payload.caller
+ * @returns 不含 secret/token/password/credential 键的对象
+ */
+function publicCaller(caller: JsonObject): JsonObject {
+  return Object.fromEntries(Object.entries(caller).filter(([key]) => !/secret|token|password|credential/i.test(key)));
+}
+
 function ExecutionEvidence({ events, result }: { readonly events: readonly RunEvent[]; readonly result: NonNullable<import('../api/contracts').Run['result']> | null | undefined }): JSX.Element | null {
   const { t } = useI18n();
-  const capabilityEvents = events.filter((event) => event.type.startsWith('ops.') && event.type !== 'ops.outline.published' || event.type.includes('tool_execution'));
+  const capabilityEvents = events.filter((event) =>
+    (event.type.startsWith('ops.') && event.type !== 'ops.outline.published')
+    || event.type.includes('tool_execution')
+    || event.type.startsWith('tool.'));
   const artifactCount = result?.artifacts.length ?? 0;
   if (events.length === 0 && result === null) return null;
   return (

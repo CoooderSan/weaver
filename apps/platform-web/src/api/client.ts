@@ -156,7 +156,7 @@ export function createPlatformClient(fetcher: Fetcher = fetch): PlatformClient {
     publishAgentTemplate: (id, input, key) => requestJson(`/api/v1/agent-templates/${encodeURIComponent(id)}/publications`, templateCommand(input, key), fetcher, AgentTemplateVersionSchema),
     getDeploymentInvocationKey: (id) => requestJson(`/api/v1/deployments/${encodeURIComponent(id)}/invocation-key`, { method: 'GET' }, fetcher, invocationBindingFor(id)),
     bindDeploymentInvocationKey: (id, input) => requestJson(`/api/v1/deployments/${encodeURIComponent(id)}/invocation-key`, { ...jsonPost(input), method: 'PUT' }, fetcher, invocationBindingFor(id, input.invocationKey)),
-    createRunByInvocationKey: (key, input, idempotencyKey) => requestJson(`/api/v1/deployments/by-key/${encodeURIComponent(key)}/runs`, { ...jsonPost(input), headers: { 'content-type': 'application/json', 'Idempotency-Key': idempotencyKey } }, fetcher, RunSchema),
+    createRunByInvocationKey: (key, input, idempotencyKey) => requestJson(`/api/v1/invocations/by-key/${encodeURIComponent(key)}/runs`, { ...jsonPost(input), headers: { 'content-type': 'application/json', 'Idempotency-Key': idempotencyKey } }, fetcher, RunSchema),
     getAgentCatalog: (id) => requestJson(`/api/v1/runtimes/${encodeURIComponent(id)}/agent-catalog`, { method: 'GET' }, fetcher, RuntimeAgentCatalogSchema),
     publishAgentVersion: (id, input, key) => requestJson(`/api/v1/agents/${encodeURIComponent(id)}/publications`, { ...jsonPost(input), headers: { 'content-type': 'application/json', 'Idempotency-Key': key } }, fetcher, AgentVersionSchema),
     getDeploymentAdmission: (id) => requestJson(`/api/v1/deployments/${encodeURIComponent(id)}/admission`, { method: 'GET' }, fetcher, DeploymentAdmissionSchema),
@@ -212,8 +212,8 @@ export function createPlatformClient(fetcher: Fetcher = fetch): PlatformClient {
     createDeployment: (input, key) => requestJson(
       '/api/v1/deployments', { ...jsonPost(input), ...(key ? { headers: { 'content-type': 'application/json', 'Idempotency-Key': key } } : {}) }, fetcher, DeploymentSchema,
     ),
-    createRun: (input, idempotencyKey) => requestJson('/api/v1/runs', {
-      ...jsonPost(input),
+    createRun: (input, idempotencyKey) => requestJson(`/api/v1/invocations/by-id/${encodeURIComponent(input.deploymentId)}/runs`, {
+      ...jsonPost({ input: input.input }),
       headers: {
         'content-type': 'application/json',
         'Idempotency-Key': idempotencyKey,

@@ -9,6 +9,8 @@ export function localApiProxy(environment: Readonly<Record<string, string | unde
   }
   const token = environment.WEAVER_LOCAL_USER_TOKEN?.trim();
   if (token && /[\r\n]/u.test(token)) throw new Error('WEAVER_LOCAL_USER_TOKEN must be a single line');
+  const invoker = environment.WEAVER_LOCAL_INVOKER_CREDENTIAL?.trim();
+  if (invoker && /[\r\n]/u.test(invoker)) throw new Error('WEAVER_LOCAL_INVOKER_CREDENTIAL must be a single line');
   const proxy: Record<string, ProxyOptions> = {
     '^/api/': {
       target: target.origin,
@@ -29,7 +31,13 @@ export function localApiProxy(environment: Readonly<Record<string, string | unde
         }
       },
       configure(server) {
-        server.on('proxyReq', (request) => request.setHeader('authorization', `Bearer ${token}`));
+        server.on('proxyReq', (request) => {
+          request.setHeader('authorization', `Bearer ${token}`);
+          // 控制台仍走管理 Bearer；外部调用凭证只在 Node 代理注入，不进浏览器包
+          if (invoker) {
+            request.setHeader('X-Weaver-Invoker-Credential', invoker);
+          }
+        });
       },
     },
   };

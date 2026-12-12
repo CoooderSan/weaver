@@ -4,6 +4,7 @@ import io.ecochain.weaver.platform.application.AgentVersionAlreadyExistsExceptio
 import io.ecochain.weaver.platform.application.AgentVersionDigestAlreadyExistsException;
 import io.ecochain.weaver.platform.application.CallbackConflictException;
 import io.ecochain.weaver.platform.application.ResourceNotFoundException;
+import io.ecochain.weaver.platform.application.invocation.InvokerAccessException;
 import io.ecochain.weaver.platform.infrastructure.persistence.repository.IdempotencyConflictException;
 import jakarta.validation.ConstraintViolationException;
 import org.springframework.dao.DataIntegrityViolationException;
@@ -41,6 +42,22 @@ public class ApiExceptionHandler {
     @ExceptionHandler(AccessDeniedException.class)
     ProblemDetail forbidden(AccessDeniedException failure) {
         return problem(HttpStatus.FORBIDDEN, "Forbidden", failure.getMessage(), "forbidden");
+    }
+
+    /**
+     * 调用方凭证缺失/无效为 401，已认证但未绑定为 403。详情不含密钥。
+     *
+     * @param failure 调用方访问失败
+     * @return RFC 9457 问题详情
+     */
+    @ExceptionHandler(InvokerAccessException.class)
+    ProblemDetail invoker(InvokerAccessException failure) {
+        String type = failure.status() == HttpStatus.UNAUTHORIZED ? "invoker-credential-required" : "invoker-not-bound";
+        ProblemDetail result = problem(failure.status(), failure.status().getReasonPhrase(), failure.getMessage(), type);
+        if (failure.runId() != null) {
+            result.setProperty("runId", failure.runId().toString());
+        }
+        return result;
     }
 
     private ProblemDetail problem(HttpStatus status, String title, String detail, String type) {

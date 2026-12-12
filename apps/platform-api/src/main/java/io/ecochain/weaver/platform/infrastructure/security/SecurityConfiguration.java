@@ -23,18 +23,36 @@ import java.util.List;
 
 @Configuration
 public class SecurityConfiguration {
+    /**
+     * 仅 local 装配。生产 {@code !local} 是 deny-all，不需要调用方过滤器。
+     *
+     * @param invokers 调用方凭证解析；不可空
+     * @return 仅在无管理主体时写入 ROLE_INVOKER 的过滤器
+     */
+    @Bean
+    @Profile("local")
+    InvokerCredentialAuthenticationFilter invokerCredentialAuthenticationFilter(
+            io.ecochain.weaver.platform.application.invocation.InvokerService invokers) {
+        return new InvokerCredentialAuthenticationFilter(invokers);
+    }
+
     @Bean
     @Profile("local")
     SecurityFilterChain localSecurity(HttpSecurity http,
                                       @Value("${weaver.platform.local.user-token}") String userToken,
-                                      @Value("${weaver.platform.local.runtime-token}") String runtimeToken)
+                                      @Value("${weaver.platform.local.runtime-token}") String runtimeToken,
+                                      InvokerCredentialAuthenticationFilter invokerFilter)
             throws Exception {
         return http.csrf(csrf -> csrf.disable())
                 .sessionManagement(session -> session.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
                 .addFilterBefore(new LocalIdentityFilter(userToken, runtimeToken), AnonymousAuthenticationFilter.class)
+                .addFilterAfter(invokerFilter, LocalIdentityFilter.class)
                 .authorizeHttpRequests(auth -> auth
                         .requestMatchers("/actuator/health", "/actuator/info").permitAll()
                         .requestMatchers("/internal/**").hasRole("RUNTIME")
+                        // 外部调用入口允许匿名到达控制器，以便缺失凭证仍能落 401 链
+                        .requestMatchers("/api/v1/invocations/**").permitAll()
+                        .requestMatchers("/api/v1/runs/*", "/api/v1/runs/*/events").hasAnyRole("PLATFORM_USER", "INVOKER")
                         .requestMatchers("/api/**").hasRole("PLATFORM_USER")
                         .anyRequest().denyAll())
                 .build();

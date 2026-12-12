@@ -61,6 +61,10 @@ export WEAVER_INVOCATION_KEY=hello-world
 # optional: WEAVER_EVAL_RUN_TIMEOUT_MS=120000 (1–165000; covers create+waitSeconds+poll+record reads)
 # optional: WEAVER_EVAL_POLL_MS=1000 (must be a positive integer when set)
 # optional: WEAVER_EVAL_WAIT_SECONDS=30 (0–30; truncated to remaining budget; 0 means poll with GET)
+# optional: WEAVER_INVOKER_CREDENTIAL=wvk_... switches create/get Run (and
+# /events) onto /api/v1/invocations/by-key|by-id with X-Weaver-Invoker-Credential
+# and no Bearer. WEAVER_TOKEN remains required for Runtime metadata (getRuntime)
+# and for the default management create path. The CLI is not invoker-only.
 
 npm run eval
 ```

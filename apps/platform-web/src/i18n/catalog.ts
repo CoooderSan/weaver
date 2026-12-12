@@ -243,6 +243,15 @@ export const zhCN = {
   'Open incident report': '打开事故报告', 'Outline document ID': 'Outline 文档 ID', 'Report digest': '报告摘要',
   'Execution evidence': '执行证据', 'Durable facts observed for this Run; counts are read from the Platform API.': '此运行观察到的持久化事实；计数来自 Platform API。',
   'Normalized events': '标准化事件', 'Capability/tool events': '能力/工具事件', 'Durable artifacts': '持久化制品', 'Terminal result': '终态结果', 'Pending': '等待中',
+  'Call chain': '调用链',
+  'Caller, authorization scope, call actions, and intercepts from this Run’s events.': '从本 Run 事件读取调用方、授权范围、调用动作与鉴权拦截。',
+  'Caller': '调用方',
+  'Authorization scope': '授权范围',
+  'Grant gaps': '授权缺漏',
+  'No grant gaps on this chain': '本链无授权缺漏',
+  'Call actions': '调用动作',
+  'Not on events yet': '事件中尚无',
+  'None on this chain': '本链尚无',
 } as const;
 
 export type MessageKey = keyof typeof zhCN;

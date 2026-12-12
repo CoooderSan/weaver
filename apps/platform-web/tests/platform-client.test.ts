@@ -78,9 +78,10 @@ describe('Platform API client', () => {
     }, 'request-42')).resolves.toEqual(response);
 
     expect(fetcher).toHaveBeenCalledOnce();
-    expect(fetcher).toHaveBeenCalledWith('/api/v1/runs', expect.objectContaining({
+    expect(fetcher).toHaveBeenCalledWith('/api/v1/invocations/by-id/e350a7a8-fc0d-4268-8abe-91d3b214190e/runs', expect.objectContaining({
       method: 'POST',
       headers: expect.objectContaining({ 'Idempotency-Key': 'request-42' }),
+      body: '{"input":{"message":"hello"}}',
     }));
   });
 

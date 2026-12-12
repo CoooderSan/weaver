@@ -6,9 +6,18 @@
  * Transport is MCP JSON-RPC over streamable HTTP. Each RPC opens its own session and
  * releases it with HTTP DELETE; notifications/cancelled is not the teardown signal.
  *
- * Call-time check re-derives server identity and allowlist. This file does not
- * emit Issue #22 audit events. Optional options.runId stamps X-Weaver-Run-Id on
- * tools/call only; initialize / tools/list / DELETE do not carry it.
+ * Call-time check re-derives server identity and allowlist. Discovery-time
+ * allowlist filtering does not emit denials. Optional `options.onAudit` records
+ * Weaver-boundary allow after an actual tools/call, deny after execute() fails
+ * assertCallAllowed, and Host lookup deny only when a structured toolCall name
+ * uniquely matches a listed-but-unregistered mcp__{id}__{name} that is not also
+ * a registered qualified name. The filtered-name index stays in Host memory;
+ * invoker-readable run.started.authorizationScope does not enumerate hidden
+ * tools. Uncertain unknown names, ambiguous underscore splits, VM "does not
+ * exist", MCP isError, and ordinary transport failure are not Weaver denials.
+ * Optional options.runId stamps X-Weaver-Run-Id on tools/call only; initialize
+ * / tools/list / DELETE do not carry it. Host must enqueue onAudit without
+ * making callback POST a precondition of returning the tool result.
  */
 import { Type } from "@earendil-works/pi-ai";
 import { defineExtension, defineTool } from "@earendil-works/pi-durable";
@@ -322,26 +331,23 @@ export function resolveAuthHeaders(auth, env = process.env) {
 }
 
 /**
- * 列出远程工具并按 allowlist 过滤；发现期只过滤，不写 call-time denial 事件。
- *
- * Fail closed on discovery errors（空数组）。工具对象不携带会话头：每次 call 重新握手。
- * DELETE 405 / teardown 失败在 preserveOutcome 下不得丢掉已成功的 tools/list。
+ * 列出远端 tools/list 的全部名字，不做 allowlist 过滤。发现失败 fail-closed 为空数组。
+ * 本函数本身不写审计；过滤与拒绝判定在注册和查找接缝完成。
  *
  * @param {object} server RuntimeRemoteMcpServer
  * @param {NodeJS.ProcessEnv} [env]
- * @returns {Promise<object[]>} allowlist 命中的工具
+ * @returns {Promise<object[]>} 远端列出的工具（带 server/url/headers）；失败为空
  */
-export async function discoverTools(server, env = process.env) {
+export async function listRemoteMcpTools(server, env = process.env) {
   const headers = resolveAuthHeaders(server.auth, env);
-  const allowlist = new Set(server.toolAllowlist ?? []);
   try {
     const listed = await withMcpSession(server.url, headers, (sessionHeaders) =>
       rpc(server.url, sessionHeaders, { jsonrpc: "2.0", id: 2, method: "tools/list", params: {} }),
     undefined, { preserveOutcome: true });
     // 会话已经 DELETE。后续 tools/call 会重新握手，不能复用这次的 mcp-session-id
-    return (listed.result?.tools ?? [])
-      .filter((tool) => allowlist.has(tool.name))
-      .map((tool) => ({ ...tool, server: server.id, url: server.url, headers }));
+    return (listed.result?.tools ?? []).map((tool) => ({
+      ...tool, server: server.id, url: server.url, headers,
+    }));
   } catch (error) {
     // 发现失败仍 fail-closed 为空列表。403 入口拒绝单独打点，避免被当成“服务没有工具”
     if (error?.httpStatus === 403) {
@@ -352,8 +358,26 @@ export async function discoverTools(server, env = process.env) {
 }
 
 /**
+ * 列出远程工具并按 allowlist 过滤；发现期只过滤，不写 call-time denial 事件。
+ *
+ * Fail closed on discovery errors（空数组）。工具对象不携带会话头：每次 call 重新握手。
+ * DELETE 405 / teardown 失败在 preserveOutcome 下不得丢掉已成功的 tools/list。
+ *
+ * @param {object} server RuntimeRemoteMcpServer
+ * @param {NodeJS.ProcessEnv} [env]
+ * @returns {Promise<object[]>} allowlist 命中的工具
+ */
+export async function discoverTools(server, env = process.env) {
+  const allowlist = new Set(server.toolAllowlist ?? []);
+  return (await listRemoteMcpTools(server, env)).filter((tool) => allowlist.has(tool.name));
+}
+
+export const TOOL_AUDIT_SCHEMA = "weaver.tool-authorization.v1";
+export const TOOL_SCOPE_SCHEMA = "weaver.tool-authorization-scope.v1";
+
+/**
  * 调用时再核对 live 配置：发现发生在注册前，服务器被摘掉、allowlist 收窄或改了命名空间都必须 fail-closed。
- * 不含 Issue #22 审计载荷；拒绝只抛 mcp-call-denied。
+ * 纯判定、不写审计；审计由 execute 在“已被尝试”之后调用 onAudit。
  *
  * @param {object|undefined} server 当前 live 配置；可空
  * @param {{name?: string, server?: string}|undefined} tool 注册时的工具身份；可空
@@ -367,17 +391,167 @@ export function assertCallAllowed(server, tool) {
 }
 
 /**
+ * 把 live 拒绝映射成非密 reason。不含参数或密钥。
+ *
+ * @param {object|undefined} server live 配置
+ * @param {{name?: string, server?: string}|undefined} tool 注册身份
+ * @returns {string} matched.reason
+ */
+export function weaverBoundaryDenyReason(server, tool) {
+  const name = tool?.name;
+  if (!server?.id || !name) return "missing-identity";
+  if (tool.server !== server.id) return "server-mismatch";
+  if (!new Set(server.toolAllowlist ?? []).has(name)) return "not-in-allowlist";
+  return "not-in-allowlist";
+}
+
+/**
+ * Weaver 注册名：mcp__{serverId}__{远程工具名}。只用于精确匹配，不解析自由文本。
+ *
+ * @param {string} serverId 远程 MCP id
+ * @param {string} toolName 远端 tools/list 名
+ * @returns {string} 限定名；缺任一身份则为空串
+ */
+export function qualifiedMcpToolName(serverId, toolName) {
+  if (!serverId || !toolName) return "";
+  return `mcp__${serverId}__${toolName}`;
+}
+
+/**
+ * 发现期未注册原因：allowlist 与可选 agent.tools 交集。不含参数。
+ *
+ * @param {object|undefined} server live 配置
+ * @param {string} toolName 远端工具名
+ * @param {Set<string>|null} declared agent.tools；null 表示未声明这层外沿
+ * @returns {"not-in-allowlist"|"not-in-agent-tools"} 过滤原因
+ */
+export function weaverBoundaryFilterReason(server, toolName, declared) {
+  if (!new Set(server?.toolAllowlist ?? []).has(toolName)) return "not-in-allowlist";
+  if (declared && !declared.has(toolName) && !declared.has(qualifiedMcpToolName(server?.id, toolName))) {
+    return "not-in-agent-tools";
+  }
+  return "not-in-allowlist";
+}
+
+/**
+ * 用 Host 内存中的注册名与过滤候选建查找表。不读可回读 scope。
+ * id 与工具名都允许下划线：mcp__a__b__c 可能是 (a__b, c) 或 (a, b__c)。
+ * 与任一已注册限定名冲突、或多种拆分无法证明时，该键不进入 deny 表。
+ *
+ * @param {{registeredQualified?: string[], filtered?: Array<{serverId?: string, toolName?: string, reason?: string}>}|undefined} lookup Host 内存索引
+ * @returns {Map<string, {serverId: string, toolName: string, reason: string}>} 可判定拒绝的查找表
+ */
+export function buildLookupDenyIndex(lookup) {
+  const registered = new Set(lookup?.registeredQualified ?? []);
+  const counts = new Map();
+  const candidates = [];
+  for (const item of lookup?.filtered ?? []) {
+    const serverId = item?.serverId;
+    const toolName = item?.toolName;
+    const qualified = qualifiedMcpToolName(serverId, toolName);
+    if (!qualified) continue;
+    const reason = item?.reason ?? "not-in-allowlist";
+    candidates.push({ qualified, serverId, toolName, reason });
+    counts.set(qualified, (counts.get(qualified) ?? 0) + 1);
+  }
+  const index = new Map();
+  for (const item of candidates) {
+    // 已注册同名：调用会落到已放行工具，不能记成另一个未注册工具的 deny
+    if (registered.has(item.qualified)) continue;
+    // 多种 (id, name) 拼成同一字符串时无法证明是哪一个过滤项
+    if (counts.get(item.qualified) !== 1) continue;
+    index.set(item.qualified, { serverId: item.serverId, toolName: item.toolName, reason: item.reason });
+  }
+  return index;
+}
+
+/**
+ * 仅当结构化调用名唯一对应已列出但未注册的限定名时，才能判定为 Weaver 边界拒绝。
+ * 出现在 offered 集合、已注册限定名、未知名或冲突名时返回空，不得记 denied。
+ *
+ * @param {string|undefined} callName 模型 structured toolCall 名
+ * @param {Map<string, {serverId: string, toolName: string, reason: string}>|undefined} index 查找表
+ * @param {{offeredNames?: Set<string>, registeredQualified?: Set<string>}} [context] 真实 offered 或已注册限定名
+ * @returns {{serverId: string, toolName: string, reason: string}|null} 可判定拒绝；否则 null
+ */
+export function lookupWeaverBoundaryDeny(callName, index, context = {}) {
+  if (!callName || !index) return null;
+  if (context.offeredNames?.has(callName)) return null;
+  if (context.registeredQualified?.has(callName)) return null;
+  return index.get(callName) ?? null;
+}
+
+/**
+ * 非密工具审计载荷。业务 MCP 的 isError 不是 Weaver 拒绝。
+ *
+ * @param {"allow"|"deny"} decision Weaver 边界决定
+ * @param {string} serverId 远程 id
+ * @param {string} toolName 远程工具名
+ * @param {string} reason 当时匹配原因
+ * @param {{ mcpIsError?: boolean, transportClass?: string, seam?: string }} [extra] 业务 isError、固定传输分类或接缝名
+ * @returns {object} 可写入 Run 事件的 payload
+ */
+export function toolAuditPayload(decision, serverId, toolName, reason, extra = {}) {
+  const payload = {
+    schemaVersion: TOOL_AUDIT_SCHEMA,
+    serverId,
+    toolName,
+    decision,
+    matched: { reason, layer: "host-attempted" },
+  };
+  // 接缝只记录 Host 自己的判定入口，不含参数或上游正文
+  if (typeof extra.seam === "string" && extra.seam) payload.matched.seam = extra.seam;
+  if (extra.mcpIsError === true) payload.mcpIsError = true;
+  if (extra.transportClass) {
+    payload.outcome = "transport-failed";
+    payload.transportClass = extra.transportClass;
+  }
+  return payload;
+}
+
+/**
+ * 把 MCP 远端失败收成固定分类，不写入上游原文或状态细节。
+ *
+ * @param {unknown} error rpc / 会话失败
+ * @returns {"mcp-http-4xx"|"mcp-http-5xx"|"mcp-aborted"|"mcp-transport-failed"}
+ */
+export function classifyMcpTransportFailure(error) {
+  const status = Number(error?.httpStatus);
+  if (Number.isInteger(status) && status >= 500) return "mcp-http-5xx";
+  if (Number.isInteger(status) && status >= 400) return "mcp-http-4xx";
+  const name = String(error?.name ?? "");
+  const code = String(error?.code ?? "");
+  if (name === "AbortError" || code === "ABORT_ERR" || code === "ABORT_ERROR") return "mcp-aborted";
+  return "mcp-transport-failed";
+}
+
+/**
+ * 把可选 onAudit 打成 Promise，失败不吞掉。
+ *
+ * @param {{ onAudit?: Function }} options registerMcpTools 选项
+ * @param {string} kind 事件类型或 scope
+ * @param {object} payload 非密载荷
+ * @returns {Promise<void>}
+ */
+async function emitAudit(options, kind, payload) {
+  if (typeof options?.onAudit !== "function") return;
+  await options.onAudit({ kind, payload });
+}
+
+/**
  * 注册本 Run 可调用的桥接工具。
  *
  * 主线语义：`agent.tools` 出现时是外沿，与 Deployment `toolAllowlist` 取交集；
  * 空数组表示未声明任何工具，不得注册远程 MCP。缺省（null/undefined）不加这层外沿。
- * 本轮不把空列表改成新的默认放行，也不写 #22 审计事件。
+ * 本轮不把空列表改成新的默认放行。发现期过滤不写 denied。
  * 可选 `options.runId` 只加在 tools/call 上，initialize / list / DELETE 不加。
+ * 可选 `options.onAudit` 在实际 execute 后写 host-attempted 成功/拒绝；注册结束写可回读
+ * scope（仅允许范围与已注册工具）以及仅留 Host 内存的 lookup 索引。发现期过滤仍不是 denied。
  *
  * @param {object} registry pi-durable registry
  * @param {Array<object>|undefined} mcpServers remote MCP mounts
  * @param {Array<string>|undefined|null} agentTools agent-declared 预置工具；空数组不注册远程
- * @param {{runId?: string}} [options] 运行时可选接口；未知字段忽略。runId 非空时仅 tools/call 带 X-Weaver-Run-Id
+ * @param {{runId?: string, onAudit?: Function}} [options] 运行时可选接口；未知字段忽略。runId 非空时仅 tools/call 带 X-Weaver-Run-Id
  * @returns {Promise<number>} 实际注册的工具数
  */
 export async function registerMcpTools(registry, mcpServers, agentTools, options = {}) {
@@ -389,9 +563,33 @@ export async function registerMcpTools(registry, mcpServers, agentTools, options
   if (declared && declared.size === 0) return 0;
   const runId = options.runId != null && String(options.runId).trim() !== "" ? String(options.runId) : "";
   let registered = 0;
+  const scopeServers = [];
+  const registeredQualified = [];
+  const filteredLookup = [];
   for (const server of mcpServers) {
-    const tools = (await discoverTools(server))
-      .filter((tool) => !declared || declared.has(tool.name) || declared.has(`mcp__${tool.server}__${tool.name}`));
+    // 一次 tools/list：注册走交集；过滤名只进 Host 内存索引，不进可回读 scope
+    const listed = await listRemoteMcpTools(server);
+    const tools = listed
+      .filter((tool) => new Set(server.toolAllowlist ?? []).has(tool.name))
+      .filter((tool) => !declared || declared.has(tool.name) || declared.has(qualifiedMcpToolName(tool.server, tool.name)));
+    const registeredNames = new Set(tools.map((tool) => tool.name));
+    for (const tool of tools) {
+      registeredQualified.push(qualifiedMcpToolName(tool.server, tool.name));
+    }
+    for (const tool of listed) {
+      if (registeredNames.has(tool.name)) continue;
+      filteredLookup.push({
+        serverId: server.id,
+        toolName: tool.name,
+        reason: weaverBoundaryFilterReason(server, tool.name, declared),
+      });
+    }
+    scopeServers.push({
+      id: server.id,
+      toolAllowlist: [...(server.toolAllowlist ?? [])],
+      registeredTools: tools.map((tool) => tool.name),
+      discovery: "filter-only",
+    });
     const definitions = tools.map((tool) =>
       defineTool({
         name: `mcp__${tool.server}__${tool.name}`,
@@ -400,25 +598,50 @@ export async function registerMcpTools(registry, mcpServers, agentTools, options
         callers: ["tools"],
         deferred: true,
         execute: async (args, _api, context) => {
-          assertCallAllowed(server, tool);
+          try {
+            assertCallAllowed(server, tool);
+          } catch (denied) {
+            // 模型已经走进 execute，这是 Host 已被尝试的 Weaver 边界拒绝，不是发现期过滤
+            await emitAudit(options, "tool.authorization.denied", toolAuditPayload(
+              "deny",
+              server?.id ?? "unknown",
+              tool?.name ?? "unknown",
+              weaverBoundaryDenyReason(server, tool),
+              { seam: "execute" },
+            ));
+            throw denied;
+          }
           // Chord Context 上的取消信号是 abortSignal，对应这次 Run 的取消。只把它用于进行中的 POST。
           // 会话 DELETE 在 withMcpSession 里另开信号，避免 Run 已经取消时把释放也掐掉。
           const signal = context?.abortSignal;
-          // 只在 tools/call 上带 Run 归属头；握手与 list 不加，避免下游把 initialize 记成一次调用
-          const response = await withMcpSession(tool.url, tool.headers, (sessionHeaders) =>
-            rpc(tool.url, (() => {
-              const baseHeaders = stripRunIdHeader(sessionHeaders);
-              const urlMatches = normalizeMcpUrl(tool.url) === normalizeMcpUrl(server.url);
-              const sendRunId = urlMatches && shouldSendRunIdHeader(server, options);
-              return sendRunId && runId
-                ? { ...baseHeaders, [WEAVER_RUN_ID_HEADER]: String(runId) }
-                : baseHeaders;
-            })(), {
-              jsonrpc: "2.0",
-              id: 3,
-              method: "tools/call",
-              params: { name: tool.name, arguments: args ?? {} },
-            }, signal), signal);
+          let response;
+          try {
+            // 只在 tools/call 上带 Run 归属头；握手与 list 不加，避免下游把 initialize 记成一次调用
+            response = await withMcpSession(tool.url, tool.headers, (sessionHeaders) =>
+              rpc(tool.url, (() => {
+                const baseHeaders = stripRunIdHeader(sessionHeaders);
+                const urlMatches = normalizeMcpUrl(tool.url) === normalizeMcpUrl(server.url);
+                const sendRunId = urlMatches && shouldSendRunIdHeader(server, options);
+                return sendRunId && runId
+                  ? { ...baseHeaders, [WEAVER_RUN_ID_HEADER]: String(runId) }
+                  : baseHeaders;
+              })(), {
+                jsonrpc: "2.0",
+                id: 3,
+                method: "tools/call",
+                params: { name: tool.name, arguments: args ?? {} },
+              }, signal), signal);
+          } catch (transport) {
+            // Weaver 边界已放行且已尝试远端调用；只记固定分类，不含上游原文，也不是 authorization.denied
+            await emitAudit(options, "tool.call.failed", toolAuditPayload(
+              "allow",
+              server.id,
+              tool.name,
+              "allowlist-hit",
+              { transportClass: classifyMcpTransportFailure(transport) },
+            ));
+            throw transport;
+          }
           const text = (response.result?.content ?? [])
             .filter((item) => item.type === "text")
             .map((item) => item.text)
@@ -434,7 +657,16 @@ export async function registerMcpTools(registry, mcpServers, agentTools, options
             });
           }
           // 没有 structuredOutputSchema。成功和失败都只回文本；失败必须带 isError，codemode 才会当成调用失败
-          if (response.result?.isError === true) {
+          const mcpIsError = response.result?.isError === true;
+          // 远程已真正 POST tools/call：Weaver 边界是 allow。MCP isError 仍是业务结果，不是 Weaver deny
+          await emitAudit(options, "tool.call.completed", toolAuditPayload(
+            "allow",
+            server.id,
+            tool.name,
+            "allowlist-hit",
+            mcpIsError ? { mcpIsError: true } : {},
+          ));
+          if (mcpIsError) {
             diagnostics.unshift({ severity: "error", code: "mcp_tool_error", message: body });
             return {
               output: [{ type: "text", text: body }],
@@ -453,5 +685,13 @@ export async function registerMcpTools(registry, mcpServers, agentTools, options
       registered += definitions.length;
     }
   }
+  await emitAudit(options, "scope", {
+    schemaVersion: TOOL_SCOPE_SCHEMA,
+    discovery: "filter-only",
+    agentTools: declared ? [...declared] : null,
+    mcpServers: scopeServers,
+  });
+  // lookup 只给 Host 内存判定用，不得 append 到可回读事件
+  await emitAudit(options, "lookup", { registeredQualified, filtered: filteredLookup });
   return registered;
 }

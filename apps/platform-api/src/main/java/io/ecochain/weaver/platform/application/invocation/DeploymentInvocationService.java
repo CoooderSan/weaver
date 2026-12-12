@@ -61,8 +61,27 @@ public class DeploymentInvocationService {
         return new Bound(new Binding(deploymentId, actual), created);
     }
 
+    /**
+     * 管理入口按 invocation key 解析 Deployment，要求 PLATFORM_USER 可创建 Run
+     *
+     * @param key invocation key；不可空，须符合既有格式
+     * @return 绑定的 Deployment ID
+     */
     public UUID resolveForRun(String key) {
         authorizer.require("create", "run", "new");
+        return resolveDeployment(key);
+    }
+
+    /**
+     * 只按地址解析 Deployment，不做主体鉴权
+     *
+     * <p>原因：外部调用缺凭证必须先落到 401 链；若在解析 key 时要求 create run，
+     * 匿名请求会在评估凭证前变成 403，拒绝链写不进去。</p>
+     *
+     * @param key invocation key；不可空，须符合既有格式
+     * @return 绑定的 Deployment ID
+     */
+    public UUID resolveDeployment(String key) {
         InvocationKey.requireValid(key);
         UUID deploymentId = bindings.findDeployment(key);
         if (deploymentId == null) throw new ResourceNotFoundException("deployment invocation key");

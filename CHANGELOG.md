@@ -8,6 +8,7 @@
 
 ### Added
 
+- **External invocation credentials and call-chain audit**: HTTP callers use `POST /api/v1/invocations/by-id|by-key/.../runs` with `X-Weaver-Invoker-Credential`. Allow and deny persist one Run chain (caller, then-authorization, intercepts) without secrets. Missing/invalid credentials are 401; unbound is 403. Management `POST /api/v1/runs` stays `PLATFORM_USER`. Flyway `V33__run_caller_evidence` and `V34__invoker_credentials` (S1 latest is V32). The Pi durable host records Weaver-boundary `tool.call.completed` after an actual `tools/call`. Host-attempted `tool.authorization.denied` is recorded when execute-time `assertCallAllowed` fails, or when a structured model `toolCall` name exactly matches a listed-but-unregistered `mcp__{id}__{name}` at the Generation offered-set lookup. Uncertain unknown names, nested Code Mode `does not exist` (never reaches Weaver), MCP `isError`, and ordinary transport failure are not Weaver denials. Unauthorized tools are not registered or listed in ALL_TOOLS. Tool audit is enqueued onto the Run and flushed through the existing callback; a callback POST is not a precondition of tool success. Same-Run flushes are serialized and ACK only the confirmed batch. Remote MCP transport failures, if audited, use a fixed `transportClass` without upstream text. Discovery-time allowlist filtering is `filter-only` on `run.started.authorizationScope` (allowlist and `registeredTools` only; hidden listed names stay in Host memory and are not invoker-readable) and is not a call denial. Lookup deny requires a unique `mcp__{id}__{name}` that is not also a registered qualified name; underscore-split collisions and unknown names are not audited. Entry Deployment 401/403 stays `invocation.authorization.denied` with no host. Agent evals still require `WEAVER_TOKEN` for Runtime metadata; optional `WEAVER_INVOKER_CREDENTIAL` only switches create/get Run onto the invoker entry. `verify-weaver-run.mjs` uses management Bearer only to prepare fixtures and bind an invoker, then creates and reads the target Run with the invoker credential.
 - **Agent case regression evals** (`tools/agent-evals`): a standalone vitest-evals
   harness that selects a test Deployment and re-runs a fixed synthetic suite through
   the Weaver Run API. Cases assert status and output; MCP cases also require
@@ -51,7 +52,7 @@
   `HTTP DELETE` 加 `mcp-session-id` 释放。服务端返回 405 表示不支持主动关闭，已经成功的 `tools/list`
   仍保留。进行中的 POST 使用 Run 的取消信号，释放会话时改用新的信号。
   工具结果带上 MCP 的 `isError`，且不附带没有 schema 的 `structuredOutput`。
-  发现期入口 403 打拒绝日志后仍 fail-closed 为空列表。不含 Issue #22 审计事件链
+  发现期入口 403 打拒绝日志后仍 fail-closed 为空列表。Issue #22 工具审计只在实际 execute 之后写入，发现期过滤不记 denied
 - **Controller MCP**：回环门禁在 DispatcherServlet 选定最终 handler 之后、业务方法之前执行，
   覆盖 RouterFunction 等更高优先级的映射。工具名按路径模板和 HTTP 方法精确绑定，重名直接失败。
   MCP 入口保持容器原 Servlet FilterChain；回环 HTTP 使用仅绑定 `127.0.0.1` 的 Tomcat 附加 connector

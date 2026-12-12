@@ -85,11 +85,14 @@ export class CreateAndWaitTimeoutError extends CreateAndWaitKnownRunError {
   }
 }
 
+export type WeaverEvalEntry = "management" | "invoker";
+
 export type WeaverApiClient = {
   createRun: (input: unknown, idempotencyKey?: string) => Promise<{ run: WeaverRunSnapshot; created: boolean }>;
   waitForTerminal: (runId: string) => Promise<WeaverRunSnapshot>;
   createAndWait: (input: unknown, idempotencyKey?: string) => Promise<CreateAndWaitResult>;
   getRun: (runId: string) => Promise<WeaverRunSnapshot>;
+  getRunEvents: (runId: string) => Promise<{ events: unknown[] }>;
   getRuntime: (runtimeId: string) => Promise<WeaverRuntimeSnapshot>;
 };
 
@@ -107,11 +110,28 @@ export function createWeaverApiClient(
   config: WeaverEvalConfig,
   fetchImpl: FetchLike = fetch,
 ): WeaverApiClient {
-  const headers = (idempotencyKey: string): Record<string, string> => ({
-    "content-type": "application/json",
-    authorization: `Bearer ${config.token}`,
-    "Idempotency-Key": idempotencyKey,
-  });
+  const invokerEntry = Boolean(config.invokerCredential?.trim());
+  const entry: WeaverEvalEntry = invokerEntry ? "invoker" : "management";
+
+  /**
+   * 管理面用 Bearer；调用入口只用 invoker 头，避免管理凭证冒充调用方。
+   *
+   * @param idempotencyKey - Idempotency-Key
+   * @param auth - management 走 WEAVER_TOKEN；invocation 走 WEAVER_INVOKER_CREDENTIAL
+   * @returns 不含对方凭证的请求头
+   */
+  const headers = (idempotencyKey: string, auth: "management" | "invocation" = "management"): Record<string, string> => {
+    const next: Record<string, string> = {
+      "content-type": "application/json",
+      "Idempotency-Key": idempotencyKey,
+    };
+    if (auth === "invocation" && config.invokerCredential) {
+      next["X-Weaver-Invoker-Credential"] = config.invokerCredential;
+      return next;
+    }
+    next.authorization = `Bearer ${config.token}`;
+    return next;
+  };
 
   /**
    * JSON 请求。create 与已知 Run 的轮询都传入 timeoutMs，fetch 与读正文受统一剩余预算约束。
@@ -122,6 +142,7 @@ export function createWeaverApiClient(
    * @param body - JSON 体；GET 为 undefined
    * @param idempotencyKey - Idempotency-Key
    * @param timeoutMs - 剩余预算；≤0 立即失败，不发请求
+   * @param auth - 默认管理 Bearer；create/get Run 在 invoker 模式下用 invocation
    */
   async function requestJson<T>(
     method: string,
@@ -129,6 +150,7 @@ export function createWeaverApiClient(
     body: unknown | undefined,
     idempotencyKey: string,
     timeoutMs?: number,
+    auth: "management" | "invocation" = "management",
   ): Promise<{ status: number; body: T }> {
     let controller: AbortController | undefined;
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -144,7 +166,7 @@ export function createWeaverApiClient(
     try {
       response = await fetchImpl(`${config.apiBaseUrl}${path}`, {
         method,
-        headers: headers(idempotencyKey),
+        headers: headers(idempotencyKey, auth),
         ...(body === undefined ? {} : { body: JSON.stringify(body) }),
         ...(controller ? { signal: controller.signal } : {}),
       });
@@ -190,6 +212,25 @@ export function createWeaverApiClient(
       undefined,
       randomUUID(),
       timeoutMs,
+      invokerEntry ? "invocation" : "management",
+    );
+    return body;
+  }
+
+  /**
+   * 读回目标 Run 事件。invoker 模式不用管理 Bearer。
+   *
+   * @param runId - 已创建的 Run UUID
+   * @returns events 数组包装
+   */
+  async function getRunEvents(runId: string): Promise<{ events: unknown[] }> {
+    const { body } = await requestJson<{ events: unknown[] }>(
+      "GET",
+      `/api/v1/runs/${encodeURIComponent(runId)}/events`,
+      undefined,
+      randomUUID(),
+      undefined,
+      invokerEntry ? "invocation" : "management",
     );
     return body;
   }
@@ -218,8 +259,9 @@ export function createWeaverApiClient(
     deadline: number = Date.now() + config.runTimeoutMs,
   ): Promise<{ run: WeaverRunSnapshot; created: boolean }> {
     const waitSeconds = waitSecondsForBudget(config.waitSeconds, remainingMs(deadline));
-    const path = createPath(config.target, waitSeconds);
-    const payload = config.target.kind === "deployment-id"
+    const path = createPath(config.target, waitSeconds, entry);
+    // 管理 UUID 入口把 deploymentId 放进 body；外部 by-id/by-key 的 body 只能有 input
+    const payload = !invokerEntry && config.target.kind === "deployment-id"
       ? { deploymentId: config.target.deploymentId, input }
       : { input };
     const { status, body } = await requestJson<WeaverRunSnapshot>(
@@ -228,6 +270,7 @@ export function createWeaverApiClient(
       payload,
       idempotencyKey,
       remainingMs(deadline),
+      invokerEntry ? "invocation" : "management",
     );
     if (!body || typeof body !== "object" || typeof (body as WeaverRunSnapshot).id !== "string"
       || !(body as WeaverRunSnapshot).id.trim()) {
@@ -288,6 +331,7 @@ export function createWeaverApiClient(
 
   return {
     getRun,
+    getRunEvents,
     getRuntime,
     createRun,
     waitForTerminal,
@@ -334,13 +378,27 @@ export function waitSecondsForBudget(configuredWaitSeconds: number, remainingBud
 /**
  * Builds the create-Run path for the selected Deployment target.
  *
+ * Default is the existing management surface. `invoker` uses the Issue #22
+ * external entry and must not be mixed with a management Bearer.
+ *
  * @param target - Invocation key or Deployment UUID
  * @param waitSeconds - Optional short synchronous wait for by-key creates
+ * @param entry - management keeps old URLs; invoker uses /api/v1/invocations
  * @returns Absolute API path beginning with /api/v1
  */
-export function createPath(target: WeaverEvalTarget, waitSeconds: number): string {
+export function createPath(
+  target: WeaverEvalTarget,
+  waitSeconds: number,
+  entry: WeaverEvalEntry = "management",
+): string {
+  const query = waitSeconds > 0 ? `?waitSeconds=${waitSeconds}` : "";
+  if (entry === "invoker") {
+    if (target.kind === "invocation-key") {
+      return `/api/v1/invocations/by-key/${encodeURIComponent(target.invocationKey)}/runs${query}`;
+    }
+    return `/api/v1/invocations/by-id/${encodeURIComponent(target.deploymentId)}/runs`;
+  }
   if (target.kind === "invocation-key") {
-    const query = waitSeconds > 0 ? `?waitSeconds=${waitSeconds}` : "";
     return `/api/v1/deployments/by-key/${encodeURIComponent(target.invocationKey)}/runs${query}`;
   }
   return "/api/v1/runs";
