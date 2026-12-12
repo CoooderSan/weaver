@@ -49,6 +49,28 @@ jobs:
       - name: Verify
         run: pnpm verify
 
+  # tools/agent-evals 故意不在 pnpm workspace 内，根目录 pnpm verify 不会跑到它。
+  agent-evals:
+    name: Node · agent-evals verify
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: tools/agent-evals
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .node-version
+          cache: npm
+          cache-dependency-path: tools/agent-evals/package-lock.json
+
+      - name: Install
+        run: npm ci
+
+      - name: Verify
+        run: npm run verify
+
   java:
     name: Java · platform-api verify
     runs-on: ubuntu-latest

@@ -267,6 +267,7 @@ recalls the earlier turns' context.
 | `packages/agent-release` | Canonical agent document, schema, and validation SDK |
 | `packages/runtime-adapter-contracts` | Versioned wire contracts between the control plane and runtime adapters |
 | `tools/pi-durable-host-admission` | pi-durable runtime host (admission candidate) used by the smoke suite and `scripts/local-dev.mjs` |
+| `tools/agent-evals` | Standalone Agent case regression evals (vitest-evals) against a selected Deployment via the Run API |
 | `contracts/platform` | JSON schemas (OpenAPI and the platform/runtime-adapter schemas) |
 | `runtime-operator/` | Go lockfile operator + BuildKit builder job (out of the pnpm workspace) |
 | `tests/fixtures/pi-durable-runtime` | Test fixture for the Pi durable runtime |

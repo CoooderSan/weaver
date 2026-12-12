@@ -201,6 +201,7 @@ async function startHost(runtimeId) {
       ? { WEAVER_MODEL_MODE: "real", WEAVER_MODEL_ID: MODEL_ID }
       : { WEAVER_MODEL_MODE: "loopback", WEAVER_LOOPBACK_BASE_URL: await startFauxModel() }),
     WEAVER_DATA_DIR: dataDir,
+    // 默认不发 X-Weaver-Run-Id。评测 recorder 时设置 WEAVER_MCP_SEND_RUN_ID=<id>=<exact url>。
     WEAVER_RUNTIME_RELEASE_DIGEST: RELEASE_DIGEST,
     WEAVER_COMPOSITION_ID: COMPOSITION_ID,
     WEAVER_POLICY_ID: POLICY_ID,

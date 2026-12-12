@@ -10,13 +10,18 @@ import http from "node:http";
 import { discoverTools, registerMcpTools } from "./src/mcp.mjs";
 
 const SESSION = "session-under-test";
+const RUN_ID = "bbbbbbbb-bbbb-4ccc-8ddd-eeeeeeeeeeee";
 const requests = [];
 
 const server = http.createServer(async (req, res) => {
   const chunks = [];
   for await (const chunk of req) chunks.push(chunk);
   const body = chunks.length ? JSON.parse(Buffer.concat(chunks).toString("utf8")) : {};
-  requests.push({ method: body.method, session: req.headers["mcp-session-id"] ?? null });
+  requests.push({
+    method: body.method,
+    session: req.headers["mcp-session-id"] ?? null,
+    runIdHeader: req.headers["x-weaver-run-id"] ?? null,
+  });
 
   if (body.method === "initialize") {
     res.writeHead(200, { "content-type": "application/json", "mcp-session-id": SESSION });
@@ -65,9 +70,52 @@ try {
   const outcome = await registered[0].execute({ resourceId: "W1" });
   const payload = JSON.parse(outcome.output[0].text);
   if (payload.resourceId !== "W1") throw new Error("tool call did not reach the server");
+  const unmarkedCall = [...requests].reverse().find((entry) => entry.method === "tools/call");
+  if (unmarkedCall?.runIdHeader) {
+    throw new Error("X-Weaver-Run-Id must not be sent when options.runId is omitted");
+  }
 
-  console.log(JSON.stringify({ ok: true, sessionCarried: true, tools: tools.map((tool) => tool.name),
-    callReachedServer: true }, null, 2));
+  const closedWithRunId = [];
+  const closedRegistry = { install: (extension) => closedWithRunId.push(...(extension.tools ?? [])) };
+  const closedCount = await registerMcpTools(closedRegistry, [spec], undefined, { runId: RUN_ID });
+  if (closedCount !== 1) throw new Error(`closed-with-runId register ${closedCount}`);
+  const closedBefore = requests.length;
+  await closedWithRunId[0].execute({ resourceId: "W1" });
+  const closedCall = requests.slice(closedBefore).find((entry) => entry.method === "tools/call");
+  if (closedCall?.runIdHeader) {
+    throw new Error("X-Weaver-Run-Id must not be sent when the server is not opted in");
+  }
+
+  const attributed = [];
+  const attributedRegistry = { install: (extension) => attributed.push(...(extension.tools ?? [])) };
+  const attributedCount = await registerMcpTools(
+    attributedRegistry,
+    [spec],
+    undefined,
+    { runId: RUN_ID, sendRunIdHeaderTo: [{ id: "demo", url }] },
+  );
+  if (attributedCount !== 1) throw new Error(`attributed register ${attributedCount}`);
+  const beforeCall = requests.length;
+  await attributed[0].execute({ resourceId: "W1" });
+  const attributedSlice = requests.slice(beforeCall);
+  const attributedCall = attributedSlice.filter((entry) => entry.method === "tools/call");
+  const attributedOther = attributedSlice.filter((entry) => entry.method && entry.method !== "tools/call");
+  if (attributedCall.length !== 1 || attributedCall[0].runIdHeader !== RUN_ID) {
+    throw new Error(`tools/call header mismatch: ${JSON.stringify(attributedCall)}`);
+  }
+  const leaked = attributedOther.filter((entry) => entry.runIdHeader);
+  if (leaked.length > 0) {
+    throw new Error(`X-Weaver-Run-Id leaked onto non-call methods: ${JSON.stringify(leaked)}`);
+  }
+
+  console.log(JSON.stringify({
+    ok: true,
+    sessionCarried: true,
+    tools: tools.map((tool) => tool.name),
+    callReachedServer: true,
+    headerOnlyOnToolsCall: true,
+    headerMatchedRunId: true,
+  }, null, 2));
 } catch (failure) {
   exitCode = 1;
   console.error(JSON.stringify({ ok: false, error: String(failure?.message ?? failure).slice(0, 300) }, null, 2));

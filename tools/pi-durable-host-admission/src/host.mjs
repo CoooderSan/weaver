@@ -521,7 +521,7 @@ function validateSubmit(body) {
 const REMOTE_MCP_ID = /^[a-zA-Z0-9][a-zA-Z0-9._:@/-]{0,127}$/;
 const MAX_AUTH_HEADERS = 32;
 /** Headers the dispatch may never set: they are the connection's or ours. */
-const RESERVED_HEADERS = new Set(["authorization", "host", "content-length", "connection", "transfer-encoding", "upgrade", "te"]);
+const RESERVED_HEADERS = new Set(["authorization", "host", "content-length", "connection", "transfer-encoding", "upgrade", "te", "x-weaver-run-id"]);
 const SECRET_REF = /^[a-z0-9][a-z0-9._/-]{0,127}$/;
 const REMOTE_MCP_KEYS = new Set(["id", "transport", "url", "auth", "toolAllowlist"]);
 const AUTH_KEYS = new Set(["mode", "secretRef", "headers"]);
@@ -692,7 +692,9 @@ async function execute(run) {
     }
     const registry = createRegistry();
     // The agent's tool list bounds what the model can reach; an empty list means none.
-    const mcpCount = await registerMcpTools(registry, run.mcpServers, agent?.tools);
+    // 只传 { runId }；是否发送由 WEAVER_MCP_SEND_RUN_ID 的 id=url 绑定决定。
+    // 恢复 execute() 走同一调用：纯 id 或 URL 对不上默认不发头。不要改回位置参数。
+    const mcpCount = await registerMcpTools(registry, run.mcpServers, agent?.tools, { runId: run.runId });
     const { models, modelRef } = buildModels(mcpCount);
     const sandbox = new CodemodeSandbox({ timeoutMs: 60_000 });
     registry.install(createCodemodeExtension({ sandbox, models: false }));
