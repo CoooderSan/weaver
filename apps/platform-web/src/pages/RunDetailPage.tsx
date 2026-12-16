@@ -65,9 +65,10 @@ export function RunDetailBody({ runId, returnTo = '/runs' }: { readonly runId: s
   if (runQuery.isError) return <ErrorState error={runQuery.error} retry={() => void runQuery.refetch()} />;
 
   const run = runQuery.data;
+  const eventsConfirmed = eventsQuery.isSuccess;
   const events = eventsQuery.data?.events ?? [];
   const callChain = extractCallChainView(events);
-  const caller = keyCaller(callChain);
+  const caller = eventsConfirmed ? keyCaller(callChain) : null;
   const outcome = caller === null ? null : keyCallOutcome(callChain, run.status);
   const canCancel = !isTerminal(run.status);
   const studioObservationCurrent = studioQuery.isSuccess && studioQuery.error == null && !studioQuery.isFetching && !studioQuery.isPaused && !studioQuery.isRefetchError;
@@ -108,7 +109,13 @@ export function RunDetailBody({ runId, returnTo = '/runs' }: { readonly runId: s
         </div>
       ) : null}
       <div className="run-summary">
-        <SummaryCell label={t("Status")}><StatusBadge status={run.status} /></SummaryCell>
+        <SummaryCell label={t("Status")}>
+          <span data-testid="run-status">
+            {caller !== null && outcome !== null
+              ? <KeyRunStatus outcome={outcome} runStatus={run.status} />
+              : <StatusBadge status={run.status} />}
+          </span>
+        </SummaryCell>
         <SummaryCell label={t("Runtime")}><span>{lineage.data?.runtimeName ?? shortId(run.runtimeId)}</span></SummaryCell>
         <SummaryCell label={t("Agent version")}><span>{lineage.data?.version ?? shortId(run.agentVersionId)}</span></SummaryCell>
         <SummaryCell label={t("Updated")}><span>{formatDate(run.updatedAt)}</span></SummaryCell>
@@ -145,7 +152,7 @@ export function RunDetailBody({ runId, returnTo = '/runs' }: { readonly runId: s
             <Definition label={t("Session ID")} value={run.sessionId ?? t("Not assigned")} muted={run.sessionId == null} />
             <Definition label={t("Created")} value={formatDate(run.createdAt)} />
           </section>
-          {caller === null || outcome === null ? (
+          {eventsConfirmed ? (caller === null || outcome === null ? (
             <CallChainPanel
               events={events}
               targetDeploymentId={lineage.data?.deploymentId}
@@ -153,7 +160,7 @@ export function RunDetailBody({ runId, returnTo = '/runs' }: { readonly runId: s
             />
           ) : (
             <KeyCallPanel caller={caller} outcome={outcome} runStatus={run.status} />
-          )}
+          )) : null}
           <section className="surface info-panel studio-panel">
             <div className="studio-panel__title"><span className="studio-mark">RT</span><div><h2>{t("Runtime Studio")}</h2><p>{t("Low-level Session diagnostics")}</p></div></div>
             {studioQuery.isError ? <ErrorState error={studioQuery.error} retry={() => void studioQuery.refetch()} /> : run.sessionId == null ? <p className="studio-unavailable">{t("No Session assigned yet.")}</p> : <StudioAvailability link={studioQuery.data} loading={!studioObservationCurrent} sessionId={run.sessionId} />}
@@ -410,11 +417,27 @@ function asObject(value: unknown): JsonObject | null {
 }
 
 /**
- * 控制台从同一条 Run 事件读调用方、授权范围、授权缺漏与调用动作。
+ * Key 发起的 Run 顶栏用三态，不用平台 run.status。
+ * 无权限覆盖鉴权拒绝；失败只在鉴权通过之后；进行中沿用 Run 自己的状态。
  *
- * @param events 当前 Run 的事件列表
- * @returns 调用链侧栏
+ * @param outcome 已判定的三态或 pending
+ * @param runStatus 当前 Run 状态，仅 pending 时显示
+ * @returns 顶栏状态
  */
+function KeyRunStatus({ outcome, runStatus }: {
+  readonly outcome: KeyCallOutcome;
+  readonly runStatus: RunStatus;
+}): JSX.Element {
+  const { t } = useI18n();
+  const tone = outcome === 'pending' ? runStatus : outcome;
+  return (
+    <span className={`status status--${tone}`}>
+      <span aria-hidden="true" className="status__dot" />
+      {t(keyCallOutcomeMessage(outcome, runStatus))}
+    </span>
+  );
+}
+
 function KeyCallPanel({ caller, outcome, runStatus }: {
   readonly caller: KeyCaller;
   readonly outcome: KeyCallOutcome;
@@ -437,6 +460,12 @@ function KeyCallPanel({ caller, outcome, runStatus }: {
   );
 }
 
+/**
+ * 非 Key Run 的调用链。事件未确认不是 Key 发起之前不渲染。
+ *
+ * @param events 当前 Run 的事件列表
+ * @returns 调用链侧栏
+ */
 function CallChainPanel({ events, targetDeploymentId, targetDeploymentName }: {
   readonly events: readonly RunEvent[];
   readonly targetDeploymentId: string | undefined;

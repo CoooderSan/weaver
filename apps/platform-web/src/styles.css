@@ -153,6 +153,7 @@ a { color: inherit; text-decoration: none; }
 .status__dot { background: currentColor; border-radius: 50%; height: 5px; width: 5px; }
 .status--succeeded, .status--healthy, .status--online { background: rgba(184, 242, 93, .07); border-color: rgba(184, 242, 93, .15); color: var(--accent); }
 .status--failed, .status--offline { background: rgba(255, 107, 107, .07); border-color: rgba(255, 107, 107, .15); color: #ff8585; }
+.status--denied { background: rgba(247, 189, 86, .07); border-color: rgba(247, 189, 86, .15); color: var(--warning); }
 .status--cancelled, .status--unknown { color: #929ca9; }
 .status--running { background: rgba(81, 216, 210, .07); border-color: rgba(81, 216, 210, .15); color: var(--cyan); }
 .status--queued, .status--dispatching, .status--degraded, .status--stale { background: rgba(247, 189, 86, .07); border-color: rgba(247, 189, 86, .15); color: var(--warning); }

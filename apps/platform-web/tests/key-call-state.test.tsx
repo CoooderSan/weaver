@@ -45,12 +45,14 @@ describe('key-initiated run three-state', () => {
     expect(screen.queryByTestId('call-chain')).toBeNull();
     await waitFor(() => expect(callerValue(panel)).toBe(`renamed-bot ${invokerId}`));
     expect(outcomeValue(panel)).toBe('succeeded');
+    expect(topStatus()).toBe('succeeded');
     expect(panel.textContent).not.toContain('调用 Key');
     expect(panel.textContent).not.toContain('Call key');
     expect(screen.queryByRole('heading', { name: 'Call chain' })).toBeNull();
 
     await userEvent.selectOptions(screen.getByTestId('language-select'), 'zh-CN');
     expect(outcomeValue(panel)).toBe('成功');
+    expect(topStatus()).toBe('成功');
     expect(within(panel).getByRole('heading', { name: '调用结果' })).toBeTruthy();
     expect(callerValue(panel)).toBe(`renamed-bot ${invokerId}`);
     expect(panel.textContent).not.toContain('调用 Key');
@@ -70,10 +72,14 @@ describe('key-initiated run three-state', () => {
 
     const panel = await screen.findByTestId('key-call-state');
     expect(outcomeValue(panel)).toBe('No access');
+    expect(topStatus()).toBe('No access');
+    expect(topStatus()).not.toBe('failed');
     await waitFor(() => expect(callerValue(panel)).toBe(`billing-bot ${invokerId}`));
     expect(screen.queryByTestId('call-chain')).toBeNull();
     await userEvent.selectOptions(screen.getByTestId('language-select'), 'zh-CN');
     expect(outcomeValue(panel)).toBe('无权限');
+    expect(topStatus()).toBe('无权限');
+    expect(topStatus()).not.toBe('失败');
     expect(callerValue(panel)).toBe(`billing-bot ${invokerId}`);
     expect(panel.textContent).not.toContain('调用 Key');
   });
@@ -89,9 +95,11 @@ describe('key-initiated run three-state', () => {
     mount();
     const failed = await screen.findByTestId('key-call-state');
     expect(outcomeValue(failed)).toBe('failed');
+    expect(topStatus()).toBe('failed');
     expect(screen.queryByTestId('call-chain')).toBeNull();
     await userEvent.selectOptions(screen.getByTestId('language-select'), 'zh-CN');
     expect(outcomeValue(failed)).toBe('失败');
+    expect(topStatus()).toBe('失败');
     expect(screen.queryByTestId('call-chain')).toBeNull();
   });
 
@@ -107,9 +115,12 @@ describe('key-initiated run three-state', () => {
     const pending = await screen.findByTestId('key-call-state');
     expect(outcomeValue(pending)).toBe('running');
     expect(outcomeValue(pending)).not.toBe('failed');
+    expect(topStatus()).toBe('running');
+    expect(topStatus()).not.toBe('failed');
     expect(screen.queryByTestId('call-chain')).toBeNull();
     await userEvent.selectOptions(screen.getByTestId('language-select'), 'zh-CN');
     expect(outcomeValue(pending)).toBe('运行中');
+    expect(topStatus()).toBe('运行中');
     expect(outcomeValue(pending)).not.toBe('失败');
   });
 
@@ -139,7 +150,38 @@ describe('key-initiated run three-state', () => {
     expect(await screen.findByTestId('call-chain')).toBeTruthy();
     expect(screen.queryByTestId('key-call-state')).toBeNull();
     expect(screen.getByRole('heading', { name: 'Call chain' })).toBeTruthy();
+    expect(topStatus()).toBe('succeeded');
+    expect(document.querySelector('[data-testid="run-status"] .status--succeeded')).toBeTruthy();
     expect(getInvoker).not.toHaveBeenCalled();
+  });
+
+  it('does not show the call chain while events are still loading', async () => {
+    mockRun('failed', []);
+    const pending: Array<(value: { events: RunEvent[] }) => void> = [];
+    vi.spyOn(platformClient, 'listRunEvents').mockImplementation(
+      () => new Promise((resolve) => { pending.push(resolve); }),
+    );
+    mount();
+    await screen.findByTestId('run-status');
+    expect(screen.queryByTestId('call-chain')).toBeNull();
+    expect(screen.queryByRole('heading', { name: 'Call chain' })).toBeNull();
+    expect(screen.queryByTestId('key-call-state')).toBeNull();
+    for (const resolve of pending) {
+      resolve({ events: keyEvents({ decision: 'deny', reason: 'invalid-credential', boundDeploymentIds: [], deniedEvent: true }) });
+    }
+    expect(await screen.findByTestId('key-call-state')).toBeTruthy();
+    expect(screen.queryByTestId('call-chain')).toBeNull();
+    expect(topStatus()).toBe('No access');
+  });
+
+  it('does not leave the call chain up when events fail to load', async () => {
+    mockRun('failed', []);
+    vi.spyOn(platformClient, 'listRunEvents').mockRejectedValue(new Error('events unavailable'));
+    mount();
+    expect(await screen.findByRole('alert')).toBeTruthy();
+    expect(screen.queryByTestId('call-chain')).toBeNull();
+    expect(screen.queryByRole('heading', { name: 'Call chain' })).toBeNull();
+    expect(screen.queryByTestId('key-call-state')).toBeNull();
   });
 });
 
@@ -235,6 +277,10 @@ function keyEvents(scope: {
     });
   }
   return events;
+}
+
+function topStatus(): string {
+  return screen.getByTestId('run-status').textContent ?? '';
 }
 
 function callerValue(panel: HTMLElement): string {
