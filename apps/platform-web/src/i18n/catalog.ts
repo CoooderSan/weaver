@@ -306,6 +306,13 @@ export const zhCN = {
   'Bound call keys': '已绑定的调用 Key',
   'Read-only. Generate, regenerate, and unbind are on the call key page.': '此处只读。生成、重新生成和解绑请到调用 Key 页操作。',
   'No call keys are bound to this Deployment.': '还没有调用 Key 绑定到此 Deployment。',
+  'Call history': '调用历史',
+  'No calls from this key yet': '这把 Key 还没有调用',
+  'Loading call history': '正在加载调用历史',
+  'No access': '无权限',
+  'Call outcome': '调用结果',
+  'Outcome': '结果',
+  'Time': '时间',
 } as const;
 
 export type MessageKey = keyof typeof zhCN;

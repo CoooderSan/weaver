@@ -1326,6 +1326,67 @@
       },
       "additionalProperties": false
     },
+    "InvokerRunHistory": {
+      "description": "One Run this call key started. Time, target deployment, run status, and three-state outcome. No secrets or hashes.",
+      "type": "object",
+      "required": [
+        "runId",
+        "createdAt",
+        "deploymentId",
+        "deploymentName",
+        "runStatus",
+        "outcome"
+      ],
+      "properties": {
+        "runId": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "deploymentId": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "deploymentName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "runStatus": {
+          "$ref": "runtime-adapter.schema.json#/$defs/RunStatus"
+        },
+        "outcome": {
+          "description": "denied is an auth rejection. failed is an authenticated Run that failed or was cancelled. succeeded is an authenticated Run that succeeded. pending is authenticated and not terminal.",
+          "type": "string",
+          "enum": [
+            "succeeded",
+            "failed",
+            "denied",
+            "pending"
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "InvokerRunHistoryCollection": {
+      "description": "Call history for one key, newest first. No search, filters, pagination, secrets, or hashes.",
+      "type": "object",
+      "required": [
+        "items"
+      ],
+      "properties": {
+        "items": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/InvokerRunHistory"
+          }
+        }
+      },
+      "additionalProperties": false
+    },
     "IssuedInvokerCredential": {
       "description": "One-time issue response. The secret is never stored or replayed on GET.",
       "type": "object",

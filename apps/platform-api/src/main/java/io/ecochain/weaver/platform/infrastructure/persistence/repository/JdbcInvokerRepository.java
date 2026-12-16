@@ -198,16 +198,32 @@ public class JdbcInvokerRepository implements InvokerRepository {
     }
 
     /**
-     * 用哈希查找调用方。
+     * 用仍有效的哈希查找调用方。已作废的哈希不认证。
      *
      * @param secretHash SHA-256 小写十六进制
-     * @return 调用方；未知 empty
+     * @return 调用方；未知或已作废时 empty
      */
     public Optional<Invoker> findBySecretHash(String secretHash) {
+        return findCredentialOwner(secretHash, true);
+    }
+
+    /**
+     * 用哈希查找调用方，包含已作废的凭证。不能用于认证。
+     *
+     * @param secretHash SHA-256 小写十六进制
+     * @return 调用方；从未签发过该哈希时 empty
+     */
+    @Override
+    public Optional<Invoker> findBySecretHashAny(String secretHash) {
+        return findCredentialOwner(secretHash, false);
+    }
+
+    private Optional<Invoker> findCredentialOwner(String secretHash, boolean activeOnly) {
+        String revoked = activeOnly ? " AND revoked_at IS NULL" : "";
         List<UUID> ids = jdbc.query("""
                 SELECT invoker_id FROM invoker_credential
-                WHERE secret_hash=? AND revoked_at IS NULL
-                """, (rs, row) -> rs.getObject(1, UUID.class), secretHash);
+                WHERE secret_hash=?
+                """ + revoked, (rs, row) -> rs.getObject(1, UUID.class), secretHash);
         if (ids.isEmpty()) {
             return Optional.empty();
         }

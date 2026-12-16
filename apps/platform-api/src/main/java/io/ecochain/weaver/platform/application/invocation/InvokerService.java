@@ -1,6 +1,7 @@
 package io.ecochain.weaver.platform.application.invocation;
 
 import io.ecochain.weaver.platform.application.ResourceNotFoundException;
+import io.ecochain.weaver.platform.domain.model.InvokerRunHistory;
 import io.ecochain.weaver.platform.application.security.Authorizer;
 import io.ecochain.weaver.platform.application.security.IdentityProvider;
 import io.ecochain.weaver.platform.domain.repository.AuditRepository;
@@ -20,6 +21,7 @@ import java.time.Clock;
 import java.time.Instant;
 import java.util.HexFormat;
 import java.util.List;
+import java.util.Optional;
 import java.util.UUID;
 import java.util.function.Supplier;
 
@@ -201,17 +203,47 @@ public class InvokerService {
     }
 
     /**
-     * 用明文密钥解析调用方。未知或格式非法一律 401，不区分哈希是否存在。
+     * 这把 Key 发起的调用，新到旧。不含密钥。不存在的 Key 是 404。
+     *
+     * @param invokerId 调用方
+     * @return 历史
+     */
+    public List<InvokerRunHistory> listRuns(UUID invokerId) {
+        authorizer.require("read", "invoker", invokerId.toString());
+        requireInvoker(invokerId);
+        return platform.listInvokerRuns(invokerId);
+    }
+
+    /**
+     * 用明文密钥解析仍有效的调用方。未知、作废或格式非法一律 401，响应不区分哈希是否存在。
      *
      * @param secret 请求携带的凭证；可空
      * @return 调用方
      */
     public Invoker authenticate(String secret) {
-        if (secret == null || !secret.startsWith(SECRET_PREFIX) || secret.length() != SECRET_PREFIX.length() + 64) {
+        if (!plausibleSecret(secret)) {
             throw new InvokerAccessException(HttpStatus.UNAUTHORIZED, "invoker credential required");
         }
         return invokers.findBySecretHash(sha256(secret))
                 .orElseThrow(() -> new InvokerAccessException(HttpStatus.UNAUTHORIZED, "invoker credential required"));
+    }
+
+    /**
+     * 识别这把密钥曾经属于哪把 Key，包括已作废的凭证。不能用来放行。
+     * 从未签发过的密钥返回 empty，这样无效密钥的 HTTP 响应仍然不暴露哈希是否存在。
+     *
+     * @param secret 请求携带的凭证；可空
+     * @return 已知调用方；未知或格式非法时 empty
+     */
+    public Optional<Invoker> identify(String secret) {
+        if (!plausibleSecret(secret)) {
+            return Optional.empty();
+        }
+        return invokers.findBySecretHashAny(sha256(secret));
+    }
+
+    private static boolean plausibleSecret(String secret) {
+        return secret != null && secret.startsWith(SECRET_PREFIX) && secret.length() == SECRET_PREFIX.length() + 64;
     }
 
     /**

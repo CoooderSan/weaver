@@ -651,6 +651,32 @@ paths:
                 $ref: ./schemas/platform-api.schema.json#/$defs/Invoker
         default:
           $ref: '#/components/responses/Problem'
+  /api/v1/invokers/{invokerId}/runs:
+    get:
+      operationId: listInvokerRuns
+      description: >-
+        List Runs this key started, newest first. Each item has the call time,
+        target deployment name and id, run status, and outcome. denied means
+        authentication or the deployment binding rejected the call. failed means
+        authentication passed and the Run failed or was cancelled. succeeded
+        means authentication passed and the Run succeeded. pending means
+        authentication passed and the Run is not terminal. No search, extra
+        filters, or pagination. Secrets and hashes are omitted. Local profile
+        only; non-local stays deny-all.
+      parameters:
+        - name: invokerId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '200':
+          description: Call history for this key
+          content:
+            application/json:
+              schema:
+                $ref: ./schemas/platform-api.schema.json#/$defs/InvokerRunHistoryCollection
+        default:
+          $ref: '#/components/responses/Problem'
   /api/v1/invokers/{invokerId}/credentials:
     post:
       operationId: issueInvokerCredential

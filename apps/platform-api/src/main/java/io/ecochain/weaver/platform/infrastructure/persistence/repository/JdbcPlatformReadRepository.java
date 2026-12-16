@@ -1,5 +1,7 @@
 package io.ecochain.weaver.platform.infrastructure.persistence.repository;
 
+import io.ecochain.weaver.platform.application.invocation.InvokerRunOutcome;
+import io.ecochain.weaver.platform.domain.model.InvokerRunHistory;
 import io.ecochain.weaver.platform.domain.model.RunQuery;
 import io.ecochain.weaver.platform.domain.model.RunSummary;
 import io.ecochain.weaver.platform.domain.repository.PlatformReadRepository;
@@ -53,6 +55,33 @@ public class JdbcPlatformReadRepository implements PlatformReadRepository {
         sql.append(" ORDER BY r.created_at DESC,r.id DESC LIMIT ?");
         args.add(query.limit() + 1);
         return jdbc.query(sql.toString(), this::summary, args.toArray());
+    }
+
+    /**
+     * 只投影时间、Deployment 和三态所需字段。不读取证据里的其他键。
+     *
+     * @param invokerId 调用方
+     * @return 该 Key 发起的 Run，新到旧
+     */
+    @Override
+    public List<InvokerRunHistory> listInvokerRuns(UUID invokerId) {
+        return jdbc.query("""
+                SELECT r.id, r.created_at, lower(r.status) AS run_status,
+                       d.id AS deployment_id, d.name AS deployment_name,
+                       e.evidence #>> '{authorization,decision}' AS authorization_decision
+                FROM run_caller_evidence e
+                JOIN platform_run r ON r.id = e.run_id
+                JOIN deployment_revision dr ON dr.id = r.deployment_revision_id
+                JOIN deployment d ON d.id = dr.deployment_id
+                WHERE e.evidence->>'invokerId' = ?
+                ORDER BY r.created_at DESC, r.id DESC
+                """, (rs, row) -> {
+                    String status = rs.getString("run_status");
+                    String decision = rs.getString("authorization_decision");
+                    return new InvokerRunHistory(uuid(rs, "id"), instant(rs, "created_at"),
+                            uuid(rs, "deployment_id"), rs.getString("deployment_name"), status,
+                            InvokerRunOutcome.of(decision, status));
+                }, invokerId.toString());
     }
 
     @Override

@@ -61,6 +61,7 @@ describe('call key console', () => {
       id: keyId, subject: 'billing-bot', createdAt: '2026-12-16T00:00:00Z', deploymentIds: [deploymentId],
       currentSecretHint: 'wvk_****abab',
     });
+    vi.spyOn(platformClient, 'listInvokerRuns').mockResolvedValue({ items: [] });
     const writeText = vi.fn().mockResolvedValue(undefined);
     Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } });
     renderConsole('/invokers');
@@ -96,12 +97,14 @@ describe('call key console', () => {
     expect(screen.queryByText('Copy the secret before leaving. It is not stored in the browser.')).toBeNull();
     expect(screen.getByRole('button', { name: 'Rename alias' })).toBeTruthy();
     expect(screen.queryByRole('textbox', { name: 'Alias' })).toBeNull();
+    expect(await screen.findByText('No calls from this key yet')).toBeTruthy();
   });
 
   it('renames from an explicit dialog and regenerates through rotate, not append', async () => {
     const getInvoker = vi.spyOn(platformClient, 'getInvoker').mockResolvedValue({
       id: keyId, subject: 'billing-bot', createdAt: '2026-12-16T00:00:00Z', deploymentIds: [deploymentId, otherDeploymentId],
     });
+    vi.spyOn(platformClient, 'listInvokerRuns').mockResolvedValue({ items: [] });
     vi.spyOn(platformClient, 'listDeployments').mockResolvedValue({ items: [] });
     vi.spyOn(platformClient, 'listInvokers').mockResolvedValue({ items: [] });
     const rename = vi.spyOn(platformClient, 'renameInvoker').mockResolvedValue({
@@ -239,6 +242,46 @@ describe('call key console', () => {
     expect(within(section).queryByRole('button', { name: 'Regenerate' })).toBeNull();
     expect(within(section).queryByRole('button', { name: 'Unbind' })).toBeNull();
     expect(within(section).queryByRole('button', { name: 'Create call key' })).toBeNull();
+  });
+
+  it('lists this key’s calls newest first as succeeded, failed, or no access', async () => {
+    const newest = '10000000-0000-4000-8000-000000000001';
+    const denied = '10000000-0000-4000-8000-000000000002';
+    const failed = '10000000-0000-4000-8000-000000000003';
+    const oldest = '10000000-0000-4000-8000-000000000004';
+    vi.spyOn(platformClient, 'getInvoker').mockResolvedValue({
+      id: keyId, subject: 'billing-bot', createdAt: '2026-12-16T00:00:00Z', deploymentIds: [deploymentId],
+    });
+    vi.spyOn(platformClient, 'listDeployments').mockResolvedValue({ items: [] });
+    vi.spyOn(platformClient, 'listInvokers').mockResolvedValue({ items: [] });
+    vi.spyOn(platformClient, 'listInvokerRuns').mockResolvedValue({
+      items: [
+        { runId: newest, createdAt: '2026-12-16T04:00:00Z', deploymentId, deploymentName: 'Billing', runStatus: 'succeeded', outcome: 'succeeded' },
+        { runId: denied, createdAt: '2026-12-16T03:00:00Z', deploymentId: otherDeploymentId, deploymentName: 'Other', runStatus: 'failed', outcome: 'denied' },
+        { runId: failed, createdAt: '2026-12-16T02:00:00Z', deploymentId, deploymentName: 'Billing', runStatus: 'failed', outcome: 'failed' },
+        { runId: oldest, createdAt: '2026-12-16T01:00:00Z', deploymentId, deploymentName: 'Billing', runStatus: 'running', outcome: 'pending' },
+      ],
+    });
+    renderConsole(`/invokers/${keyId}`);
+    const history = await screen.findByRole('region', { name: 'Call history' });
+    const links = within(history).getAllByRole('link');
+    expect(links.map((link) => link.getAttribute('href'))).toEqual([
+      `/runs/${newest}`,
+      `/runs/${denied}`,
+      `/runs/${failed}`,
+      `/runs/${oldest}`,
+    ]);
+    expect(links[0]?.textContent).toContain('succeeded');
+    expect(links[0]?.textContent).toContain('Billing');
+    expect(links[1]?.textContent).toContain('No access');
+    expect(links[1]?.textContent).toContain('Other');
+    expect(links[2]?.textContent).toContain('failed');
+    expect(links[2]?.textContent).not.toContain('No access');
+    expect(links[3]?.textContent).toContain('running');
+    expect(history.textContent).not.toContain('调用 Key');
+    expect(history.textContent).not.toContain('Call key');
+    expect(within(history).queryByRole('searchbox')).toBeNull();
+    expect(within(history).queryByRole('textbox')).toBeNull();
   });
 });
 

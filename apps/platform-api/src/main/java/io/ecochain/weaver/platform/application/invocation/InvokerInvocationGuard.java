@@ -51,12 +51,14 @@ public class InvokerInvocationGuard {
             return InvocationAuthDecision.deny(HttpStatus.UNAUTHORIZED, InvocationAuthDecision.REASON_MISSING,
                     "invoker credential required", null);
         }
+        String trimmed = secret.trim();
         Invoker invoker;
         try {
-            invoker = invokers.authenticate(secret.trim());
+            invoker = invokers.authenticate(trimmed);
         } catch (InvokerAccessException failure) {
+            // 作废密钥仍能归到这把 Key，历史记无权限；对外仍是同一句 401，不说明哈希是否存在。
             return InvocationAuthDecision.deny(HttpStatus.UNAUTHORIZED, InvocationAuthDecision.REASON_INVALID,
-                    "invoker credential required", null);
+                    "invoker credential required", invokers.identify(trimmed).orElse(null));
         }
         if (!invokers.isBound(invoker.id(), deploymentId)) {
             return InvocationAuthDecision.deny(HttpStatus.FORBIDDEN, InvocationAuthDecision.REASON_NOT_BOUND,

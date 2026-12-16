@@ -1,8 +1,9 @@
 import { localizeError, useI18n, type Translate } from '../i18n';
+import type { MessageKey } from '../i18n/catalog';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useState, type ReactNode } from 'react';
 import { Link, useParams, useSearchParams } from 'react-router-dom';
-import type { RunEvent, StudioLink } from '../api/contracts';
+import type { RunEvent, RunStatus, StudioLink } from '../api/contracts';
 import { platformClient } from '../api/client';
 import { queryKeys } from '../api/query-keys';
 import { Icon } from '../components/Icons';
@@ -64,6 +65,10 @@ export function RunDetailBody({ runId, returnTo = '/runs' }: { readonly runId: s
   if (runQuery.isError) return <ErrorState error={runQuery.error} retry={() => void runQuery.refetch()} />;
 
   const run = runQuery.data;
+  const events = eventsQuery.data?.events ?? [];
+  const callChain = extractCallChainView(events);
+  const caller = keyCaller(callChain);
+  const outcome = caller === null ? null : keyCallOutcome(callChain, run.status);
   const canCancel = !isTerminal(run.status);
   const studioObservationCurrent = studioQuery.isSuccess && studioQuery.error == null && !studioQuery.isFetching && !studioQuery.isPaused && !studioQuery.isRefetchError;
   const studioLinkAvailable = studioObservationCurrent && resolveStudioRoot(studioQuery.data, run.sessionId ?? undefined).url !== undefined;
@@ -140,11 +145,15 @@ export function RunDetailBody({ runId, returnTo = '/runs' }: { readonly runId: s
             <Definition label={t("Session ID")} value={run.sessionId ?? t("Not assigned")} muted={run.sessionId == null} />
             <Definition label={t("Created")} value={formatDate(run.createdAt)} />
           </section>
-          <CallChainPanel
-            events={eventsQuery.data?.events ?? []}
-            targetDeploymentId={lineage.data?.deploymentId}
-            targetDeploymentName={lineage.data?.deploymentName}
-          />
+          {caller === null || outcome === null ? (
+            <CallChainPanel
+              events={events}
+              targetDeploymentId={lineage.data?.deploymentId}
+              targetDeploymentName={lineage.data?.deploymentName}
+            />
+          ) : (
+            <KeyCallPanel caller={caller} outcome={outcome} runStatus={run.status} />
+          )}
           <section className="surface info-panel studio-panel">
             <div className="studio-panel__title"><span className="studio-mark">RT</span><div><h2>{t("Runtime Studio")}</h2><p>{t("Low-level Session diagnostics")}</p></div></div>
             {studioQuery.isError ? <ErrorState error={studioQuery.error} retry={() => void studioQuery.refetch()} /> : run.sessionId == null ? <p className="studio-unavailable">{t("No Session assigned yet.")}</p> : <StudioAvailability link={studioQuery.data} loading={!studioObservationCurrent} sessionId={run.sessionId} />}
@@ -200,6 +209,72 @@ const CALL_ACTION_TYPES = new Set([
 
 const INVOCATION_SCOPE_VERSION = 'weaver.invocation-authorization-scope.v1';
 const TOOL_SCOPE_VERSION = 'weaver.tool-authorization-scope.v1';
+const AUTH_DENY_REASONS = new Set(['missing-credential', 'invalid-credential', 'not-bound']);
+
+export type KeyCaller = {
+  readonly invokerId: string;
+  readonly invokerSubject: string | null;
+};
+
+export type KeyCallOutcome = 'succeeded' | 'failed' | 'denied' | 'pending';
+
+/**
+ * 这把 Key 发起的 Run 才有调用方 ID。没有 ID 的 Run 仍走原来的调用链侧栏。
+ *
+ * @param view 从事件抽出的调用链
+ * @returns 别名快照和 ID；不是 Key 发起时为 null
+ */
+export function keyCaller(view: CallChainView): KeyCaller | null {
+  const id = view.caller?.invokerId;
+  if (typeof id !== 'string' || id.length === 0) return null;
+  const subject = view.caller?.invokerSubject;
+  return { invokerId: id, invokerSubject: typeof subject === 'string' && subject.length > 0 ? subject : null };
+}
+
+/**
+ * 鉴权拒绝是无权限。鉴权通过后，成功、失败（含取消）和尚未终态分开。
+ * 工具 allowlist 拒绝不改变这三态。
+ *
+ * @param view 从事件抽出的调用链
+ * @param runStatus 当前 Run 状态
+ * @returns 三态或 pending；不是 Key 发起时为 null
+ */
+export function keyCallOutcome(view: CallChainView, runStatus: string): KeyCallOutcome | null {
+  if (keyCaller(view) === null) return null;
+  const decision = typeof view.authorizationScope?.decision === 'string' ? view.authorizationScope.decision : null;
+  const reason = typeof view.authorizationScope?.reason === 'string' ? view.authorizationScope.reason : null;
+  const invocationDenied = view.actions.some((action) => action.type === 'invocation.authorization.denied');
+  if (decision === 'deny' || invocationDenied || (reason !== null && AUTH_DENY_REASONS.has(reason))) return 'denied';
+  if (runStatus === 'succeeded') return 'succeeded';
+  if (runStatus === 'failed' || runStatus === 'cancelled') return 'failed';
+  return 'pending';
+}
+
+/**
+ * 调用方位置只拼别名和 ID，不写产品标题。
+ *
+ * @param alias 当前别名；可空时只显示 ID
+ * @param invokerId 调用方 ID
+ * @returns 别名和 ID
+ */
+export function formatKeyCaller(alias: string | null, invokerId: string): string {
+  const name = alias?.trim() ?? '';
+  return name === '' ? invokerId : `${name} ${invokerId}`;
+}
+
+/**
+ * 历史行和 Run 详情共用同一组文案。pending 显示 Run 自己的状态，不说成失败。
+ *
+ * @param outcome 三态或 pending
+ * @param runStatus 当前 Run 状态
+ * @returns catalog 键
+ */
+export function keyCallOutcomeMessage(outcome: KeyCallOutcome, runStatus: RunStatus): MessageKey {
+  if (outcome === 'denied') return 'No access';
+  if (outcome === 'succeeded') return 'succeeded';
+  if (outcome === 'failed') return 'failed';
+  return runStatus;
+}
 
 /**
  * 从同一条 Run 事件链读出 caller、授权范围、授权缺漏与调用动作（含外部拒绝）。
@@ -340,6 +415,28 @@ function asObject(value: unknown): JsonObject | null {
  * @param events 当前 Run 的事件列表
  * @returns 调用链侧栏
  */
+function KeyCallPanel({ caller, outcome, runStatus }: {
+  readonly caller: KeyCaller;
+  readonly outcome: KeyCallOutcome;
+  readonly runStatus: RunStatus;
+}): JSX.Element {
+  const { t } = useI18n();
+  const current = useQuery({
+    queryKey: queryKeys.invoker(caller.invokerId),
+    queryFn: () => platformClient.getInvoker(caller.invokerId),
+  });
+  const alias = current.data?.subject ?? caller.invokerSubject;
+  return (
+    <section className="surface info-panel" data-testid="key-call-state" aria-label={t('Call outcome')}>
+      <h2>{t('Call outcome')}</h2>
+      <dl>
+        <Definition label={t('Caller')} value={formatKeyCaller(alias, caller.invokerId)} wrap />
+        <Definition label={t('Outcome')} value={t(keyCallOutcomeMessage(outcome, runStatus))} />
+      </dl>
+    </section>
+  );
+}
+
 function CallChainPanel({ events, targetDeploymentId, targetDeploymentName }: {
   readonly events: readonly RunEvent[];
   readonly targetDeploymentId: string | undefined;
@@ -572,11 +669,14 @@ function formatCallerText(caller: JsonObject | null, t: Translate): string {
     return t('Not on events yet');
   }
   const subject = typeof caller.invokerSubject === 'string' ? caller.invokerSubject : null;
-  const invokerId = typeof caller.invokerId === 'string' ? shortId(caller.invokerId) : null;
-  if (subject === null && invokerId === null) {
+  const invokerId = typeof caller.invokerId === 'string' ? caller.invokerId : null;
+  if (invokerId !== null) {
+    return formatKeyCaller(subject, invokerId);
+  }
+  if (subject === null) {
     return t('Not on events yet');
   }
-  return callChainLine([t('Call key'), subject, invokerId]);
+  return subject;
 }
 
 function formatScopeText(

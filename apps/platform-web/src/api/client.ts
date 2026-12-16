@@ -24,6 +24,7 @@ import {
   StudioLinkSchema,
   InvokerSchema,
   InvokerCollectionSchema,
+  InvokerRunHistoryCollectionSchema,
   IssuedInvokerCredentialSchema,
 } from '@ecochain/weaver-runtime-adapter-contracts';
 import type {
@@ -62,6 +63,7 @@ import type {
   StudioLink,
   Invoker,
   InvokerCollection,
+  InvokerRunHistoryCollection,
   CreateInvokerRequest,
   IssuedInvokerCredential,
 } from './contracts';
@@ -158,6 +160,7 @@ export interface PlatformClient {
   renameInvoker(invokerId: string, input: CreateInvokerRequest): Promise<Invoker>;
   bindInvokerDeployment(invokerId: string, deploymentId: string): Promise<Invoker>;
   unbindInvokerDeployment(invokerId: string, deploymentId: string): Promise<Invoker>;
+  listInvokerRuns(invokerId: string): Promise<InvokerRunHistoryCollection>;
 }
 
 export function createPlatformClient(fetcher: Fetcher = fetch): PlatformClient {
@@ -269,6 +272,7 @@ export function createPlatformClient(fetcher: Fetcher = fetch): PlatformClient {
     renameInvoker: (id, input) => requestJson(`/api/v1/invokers/${encodeURIComponent(id)}`, { ...jsonPost(input), method: 'PUT' }, fetcher, InvokerSchema),
     bindInvokerDeployment: (id, deploymentId) => requestJson(`/api/v1/invokers/${encodeURIComponent(id)}/deployments/${encodeURIComponent(deploymentId)}`, { method: 'PUT' }, fetcher, InvokerSchema),
     unbindInvokerDeployment: (id, deploymentId) => requestJson(`/api/v1/invokers/${encodeURIComponent(id)}/deployments/${encodeURIComponent(deploymentId)}`, { method: 'DELETE' }, fetcher, InvokerSchema),
+    listInvokerRuns: (id) => requestJson(`/api/v1/invokers/${encodeURIComponent(id)}/runs`, { method: 'GET' }, fetcher, InvokerRunHistoryCollectionSchema),
   };
 }
 

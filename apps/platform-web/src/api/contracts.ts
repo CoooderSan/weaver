@@ -38,6 +38,8 @@ export type {
   Invoker,
   InvokerSummary,
   InvokerCollection,
+  InvokerRunHistory,
+  InvokerRunHistoryCollection,
   CreateInvokerRequest,
   IssuedInvokerCredential,
 } from '@ecochain/weaver-runtime-adapter-contracts';

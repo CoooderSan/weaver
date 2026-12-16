@@ -10,6 +10,7 @@ import { PageHeader } from '../components/PageHeader';
 import { ErrorState, LoadingState } from '../components/States';
 import { useNetworkOnline } from '../components/NetworkStatus';
 import { useI18n } from '../i18n';
+import { keyCallOutcomeMessage } from './RunDetailPage';
 import './invoker-pages.css';
 
 export function InvokersPage(): JSX.Element {
@@ -61,7 +62,7 @@ export function InvokersPage(): JSX.Element {
 }
 
 export function InvokerDetailPage(): JSX.Element {
-  const { t } = useI18n();
+  const { t, formatDate } = useI18n();
   const online = useNetworkOnline();
   const cache = useQueryClient();
   const { invokerId = '' } = useParams();
@@ -71,6 +72,7 @@ export function InvokerDetailPage(): JSX.Element {
   const [unbindId, setUnbindId] = useState<string | null>(null);
   const [revealed, setRevealed] = useState<{ id: string; secret: string } | null>(null);
   const key = useQuery({ queryKey: queryKeys.invoker(invokerId), queryFn: () => platformClient.getInvoker(invokerId) });
+  const history = useQuery({ queryKey: queryKeys.invokerRuns(invokerId), queryFn: () => platformClient.listInvokerRuns(invokerId) });
   const deployments = useQuery({ queryKey: queryKeys.deployments, queryFn: () => platformClient.listDeployments() });
   useEffect(() => { setRevealed(null); }, [invokerId]);
   const refresh = async (): Promise<void> => {
@@ -134,6 +136,20 @@ export function InvokerDetailPage(): JSX.Element {
         </div>
       </section>
     </div>
+    <section className="surface surface--table" aria-label={t('Call history')}>
+      <div className="surface__bar"><strong>{t('Call history')}</strong><span>{history.data?.items.length ?? ''}</span></div>
+      {history.isPending ? <LoadingState label={t('Loading call history')} /> : null}
+      {history.isError ? <ErrorState error={history.error} retry={() => void history.refetch()} /> : null}
+      {history.data?.items.length === 0 ? <p>{t('No calls from this key yet')}</p> : null}
+      {history.data && history.data.items.length > 0 ? <>
+        <div className="resource-row resource-row--history" aria-hidden="true"><span>{t('Time')}</span><span>{t('Deployment')}</span><span>{t('Outcome')}</span></div>
+        {history.data.items.map((item) => <Link className="resource-row resource-row--history" key={item.runId} to={`/runs/${item.runId}`}>
+          <time dateTime={item.createdAt}>{formatDate(item.createdAt)}</time>
+          <span><strong>{item.deploymentName}</strong><small className="mono">{item.deploymentId}</small></span>
+          <span>{t(keyCallOutcomeMessage(item.outcome, item.runStatus))}</span>
+        </Link>)}
+      </> : null}
+    </section>
     <section className="surface" aria-label={t('Integrator example')}>
       <div className="invoker-panel__header"><h2>{t('Integrator example')}</h2></div>
       <div className="invoker-panel__body">

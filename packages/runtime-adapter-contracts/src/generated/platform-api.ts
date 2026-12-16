@@ -4,7 +4,7 @@
 import { z } from 'zod';
 import * as Runtime from './runtime-adapter.js';
 
-export const PLATFORM_API_SCHEMA_SHA256 = 'd5efa8268bd4dcc4f74b5d7016dd73db7ea9e44eaf09fd415e1a2f430b1fd9c3' as const;
+export const PLATFORM_API_SCHEMA_SHA256 = 'adf5b2a6104e6e2f465ee4662a926adf3286f42b85220efe37044fdc30db07b8' as const;
 
 export const AgentTemplateProblemSchema = z.object({
   "type": z.string().url(),
@@ -352,6 +352,21 @@ export const InvokerCollectionSchema = z.object({
   "items": z.array(z.lazy(() => InvokerSummarySchema)),
 }).strict();
 export type InvokerCollection = z.infer<typeof InvokerCollectionSchema>;
+
+export const InvokerRunHistorySchema = z.object({
+  "runId": z.uuid(),
+  "createdAt": z.string().datetime({ offset: true }),
+  "deploymentId": z.uuid(),
+  "deploymentName": z.string().min(1).max(160),
+  "runStatus": z.lazy(() => Runtime.RunStatusSchema),
+  "outcome": z.union([z.literal("succeeded"), z.literal("failed"), z.literal("denied"), z.literal("pending")]),
+}).strict();
+export type InvokerRunHistory = z.infer<typeof InvokerRunHistorySchema>;
+
+export const InvokerRunHistoryCollectionSchema = z.object({
+  "items": z.array(z.lazy(() => InvokerRunHistorySchema)),
+}).strict();
+export type InvokerRunHistoryCollection = z.infer<typeof InvokerRunHistoryCollectionSchema>;
 
 export const IssuedInvokerCredentialSchema = z.object({
   "credentialId": z.uuid(),
