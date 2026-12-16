@@ -58,7 +58,7 @@ describe('Run detail page contract', () => {
       .toEqual({ reason: 'Studio disabled by environment policy.' });
   });
 
-  it('reads caller, scope, grant gaps and tool actions from the same Run events', () => {
+  it('reads caller, scope, grant gaps and tool actions from a non-key Run', () => {
     const sessionId = 'pi-durable-10000000-0000-4000-8000-000000000091';
     const events: RunEvent[] = [
       {
@@ -72,7 +72,6 @@ describe('Run detail page contract', () => {
             schemaVersion: 'weaver.run-caller.v1',
             actorSubject: 'local-developer',
             invokerSubject: 'billing-bot',
-            invokerId: '00000000-0000-4000-8000-0000000000bb',
             entry: 'by-id',
             secret: 'must-not-surface',
           },
@@ -115,14 +114,45 @@ describe('Run detail page contract', () => {
     expect(view.caller?.invokerSubject).toBe('billing-bot');
     expect(view.caller?.actorSubject).toBe('local-developer');
     expect(view.caller).not.toHaveProperty('secret');
-    expect(view.authorizationScope).toBeNull();
-    expect(view.grantGaps).toEqual([]);
+    expect(view.caller).not.toHaveProperty('invokerId');
+    expect(view.authorizationScope?.schemaVersion).toBe('weaver.tool-authorization-scope.v1');
+    expect(view.grantGaps).toEqual([{ serverId: 'fake', missingFromEffective: ['shadow_tool'] }]);
     expect(view.actions.map((action) => action.type)).toEqual([
       'tool.call.completed',
       'invocation.authorization.denied',
       'tool.authorization.denied',
     ]);
     expect(view.denials.map((denial) => denial.reason)).toEqual(['not-bound', 'not-in-allowlist']);
+  });
+
+  it('drops MCP tool scope from a key-initiated Run', () => {
+    const view = extractCallChainView([{
+      runId: '10000000-0000-4000-8000-000000000094',
+      sessionId: 'pi-durable-10000000-0000-4000-8000-000000000094',
+      cursor: 0,
+      type: 'run.started',
+      occurredAt: '2026-09-05T00:00:00Z',
+      payload: {
+        caller: {
+          schemaVersion: 'weaver.run-caller.v1',
+          actorSubject: 'local-developer',
+          invokerSubject: 'billing-bot',
+          invokerId: '00000000-0000-4000-8000-0000000000bb',
+          entry: 'by-id',
+        },
+        authorizationScope: {
+          schemaVersion: 'weaver.tool-authorization-scope.v1',
+          mcpServers: [{
+            id: 'fake',
+            toolAllowlist: ['allowed_tool', 'shadow_tool'],
+            effectiveToolAllowlist: ['allowed_tool'],
+          }],
+        },
+      },
+    }]);
+    expect(view.caller?.invokerId).toBe('00000000-0000-4000-8000-0000000000bb');
+    expect(view.authorizationScope).toBeNull();
+    expect(view.grantGaps).toEqual([]);
   });
 
   it('reads a rejected external invocation from the same Run events', () => {

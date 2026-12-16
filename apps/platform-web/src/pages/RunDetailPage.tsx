@@ -199,10 +199,12 @@ const CALL_ACTION_TYPES = new Set([
 ]);
 
 const INVOCATION_SCOPE_VERSION = 'weaver.invocation-authorization-scope.v1';
+const TOOL_SCOPE_VERSION = 'weaver.tool-authorization-scope.v1';
 
 /**
  * 从同一条 Run 事件链读出 caller、授权范围、授权缺漏与调用动作（含外部拒绝）。
  * 只读事件 payload，不拼审计表；忽略密钥形字段。
+ * 只有 Key 发起的 Run 丢掉 MCP tool-authorization-scope；非 Key Run 仍展示工具缺漏。
  *
  * @param events 已标准化的 Run 事件；可空数组
  * @returns caller / scope / grantGaps / actions / denials；缺字段时为 null 或空列表
@@ -211,7 +213,7 @@ export function extractCallChainView(events: readonly RunEvent[]): CallChainView
   const started = events.find((event) => event.type === 'run.started');
   const startedPayload = asObject(started?.payload);
   const caller = asObject(startedPayload?.caller);
-  const authorizationScope = invocationAuthorizationScope(startedPayload, caller);
+  const authorizationScope = selectAuthorizationScope(startedPayload, caller);
   const actions = events
     .filter((event) => CALL_ACTION_TYPES.has(event.type))
     .map((event) => {
@@ -244,6 +246,29 @@ export function extractCallChainView(events: readonly RunEvent[]): CallChainView
 }
 
 /**
+ * Key 发起（caller.invokerId 非空）只保留 invocation scope。
+ * 非 Key Run 保留事件上的范围，包括 weaver.tool-authorization-scope.v1。
+ *
+ * @param startedPayload run.started.payload；可空
+ * @param caller run.started.payload.caller；可空
+ * @returns 选中的授权范围；Key Run 没有 Deployment 范围时为 null
+ */
+function selectAuthorizationScope(startedPayload: JsonObject | null, caller: JsonObject | null): JsonObject | null {
+  if (isKeyInitiatedCaller(caller)) {
+    return invocationAuthorizationScope(startedPayload, caller);
+  }
+  const top = asObject(startedPayload?.authorizationScope);
+  if (top !== null) {
+    return top;
+  }
+  return asObject(caller?.authorization);
+}
+
+function isKeyInitiatedCaller(caller: JsonObject | null): boolean {
+  return typeof caller?.invokerId === 'string' && caller.invokerId.length > 0;
+}
+
+/**
  * 调用 Key 的授权范围只看 Deployment 绑定，不读 MCP 工具 allowlist。
  *
  * @param startedPayload run.started.payload；可空
@@ -264,21 +289,35 @@ function isInvocationAuthorizationScope(scope: JsonObject | null): boolean {
 }
 
 /**
- * 对比目标 Deployment 与这把调用 Key 已绑定名单。
+ * 从已选中的授权范围计算缺漏：Deployment 未绑定，以及 MCP 声明了但未生效的工具。
+ * 不在这里按 schema 丢弃范围；Key / 非 Key 的取舍在 selectAuthorizationScope。
  *
- * @param scope Deployment 维度的 invocation authorization scope；可空
- * @returns 目标未绑定到这把 Key 时的缺漏；不含工具 allowlist
+ * @param scope 已选中的授权范围；可空
+ * @returns Deployment 绑定缺漏与工具 allowlist 缺漏
  */
 function grantGapsFromScope(scope: JsonObject | null): CallChainGrantGap[] {
+  const gaps: CallChainGrantGap[] = [];
   const target = typeof scope?.targetDeploymentId === 'string' ? scope.targetDeploymentId : null;
-  if (target === null) {
-    return [];
+  if (target !== null) {
+    const bound = new Set(stringList(scope?.boundDeploymentIds));
+    if (!bound.has(target)) {
+      gaps.push({ serverId: target, missingFromEffective: [target] });
+    }
   }
-  const bound = new Set(stringList(scope?.boundDeploymentIds));
-  if (bound.has(target)) {
-    return [];
+  const servers = scope?.mcpServers;
+  if (!Array.isArray(servers)) {
+    return gaps;
   }
-  return [{ serverId: target, missingFromEffective: [target] }];
+  return gaps.concat(servers.flatMap((server) => {
+    const record = asObject(server);
+    const declared = stringList(record?.toolAllowlist);
+    const effective = new Set(stringList(record?.effectiveToolAllowlist));
+    const missingFromEffective = declared.filter((name) => !effective.has(name));
+    if (missingFromEffective.length === 0) {
+      return [];
+    }
+    return [{ serverId: typeof record?.id === 'string' ? record.id : null, missingFromEffective }];
+  }));
 }
 
 /**
@@ -308,10 +347,14 @@ function CallChainPanel({ events, targetDeploymentId, targetDeploymentName }: {
 }): JSX.Element {
   const { t } = useI18n();
   const chain = extractCallChainView(events);
+  const keyInitiated = isKeyInitiatedCaller(chain.caller);
+  const toolScope = chain.authorizationScope?.schemaVersion === TOOL_SCOPE_VERSION;
   const gapText = chain.grantGaps.length === 0
     ? t('No grant gaps on this chain')
     : chain.grantGaps
-      .map((gap) => `${t('Target is not bound to this call key')} · ${deploymentLabel(gap.serverId, targetDeploymentId, targetDeploymentName)}`)
+      .map((gap) => toolScope
+        ? `${gap.serverId ?? '?'} · ${gap.missingFromEffective.join(', ')}`
+        : `${t('Target is not bound to this call key')} · ${deploymentLabel(gap.serverId, targetDeploymentId, targetDeploymentName)}`)
       .join('\n');
   const actionText = chain.actions.length === 0
     ? t('None on this chain')
@@ -327,7 +370,9 @@ function CallChainPanel({ events, targetDeploymentId, targetDeploymentName }: {
   return (
     <section className="surface info-panel" data-testid="call-chain">
       <h2>{t('Call chain')}</h2>
-      <p>{t('The caller is the call key. Authorization scope is its Deployment grants.')}</p>
+      <p>{t(keyInitiated
+        ? 'The caller is the call key. Authorization scope is its Deployment grants.'
+        : 'Caller, authorization scope, call actions, and intercepts from this Run’s events.')}</p>
       <Definition label={t('Caller')} value={formatCallerText(chain.caller, t)} wrap />
       <Definition
         label={t('Authorization scope')}
@@ -540,7 +585,13 @@ function formatScopeText(
   targetDeploymentId?: string,
   targetDeploymentName?: string,
 ): string {
-  if (scope === null || !isInvocationAuthorizationScope(scope)) {
+  if (scope === null) {
+    return t('Not on events yet');
+  }
+  if (scope.schemaVersion === TOOL_SCOPE_VERSION) {
+    return formatJson(scope);
+  }
+  if (!isInvocationAuthorizationScope(scope)) {
     return t('Not on events yet');
   }
   const bound = stringList(scope.boundDeploymentIds);
