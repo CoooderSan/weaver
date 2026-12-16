@@ -1,0 +1,159 @@
+// @vitest-environment jsdom
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { cleanup, render, screen, waitFor, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { MemoryRouter, Route, Routes } from 'react-router-dom';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { platformClient } from '../src/api/client';
+import { aliasError, invokerCallExample } from '../src/components/invoker-call-example';
+import { BoundCallKeys } from '../src/components/BoundCallKeys';
+import { InvokerDetailPage, InvokersPage } from '../src/pages/InvokerPages';
+
+const keyId = '00000000-0000-4000-8000-0000000000aa';
+const deploymentId = '00000000-0000-4000-8000-0000000000bb';
+const otherDeploymentId = '00000000-0000-4000-8000-0000000000cc';
+const secret = `wvk_${'ab'.repeat(32)}`;
+
+afterEach(() => {
+  cleanup();
+  vi.restoreAllMocks();
+});
+
+describe('call key console', () => {
+  it('lists aliases and does not treat the admin run API as the integrator example', () => {
+    const example = invokerCallExample(deploymentId);
+    expect(example).toContain(`/api/v1/invocations/by-id/${deploymentId}/runs`);
+    expect(example).toContain('X-Weaver-Invoker-Credential');
+    expect(example).not.toContain('WEAVER_USER_TOKEN');
+    expect(example).not.toContain('Authorization');
+    expect(example).not.toContain('/api/v1/runs');
+    expect(aliasError('')).toBe('empty');
+    expect(aliasError('ok')).toBeNull();
+    expect(aliasError('bad\u0000name')).toBe('invalid');
+  });
+
+  it('creates one secret, copies it, and hides it on the detail page', async () => {
+    vi.spyOn(platformClient, 'listInvokers')
+      .mockResolvedValueOnce({ items: [] })
+      .mockResolvedValue({
+        items: [{
+          id: keyId,
+          subject: 'billing-bot',
+          createdAt: '2026-12-16T00:00:00Z',
+          boundDeploymentCount: 1,
+          deploymentIds: [deploymentId],
+        }],
+      });
+    vi.spyOn(platformClient, 'listDeployments').mockResolvedValue({
+      items: [{ id: deploymentId, name: 'Billing', activeRevisionId: deploymentId, createdAt: '2026-12-16T00:00:00Z' }],
+    });
+    const create = vi.spyOn(platformClient, 'createInvoker').mockResolvedValue({
+      id: keyId, subject: 'billing-bot', createdAt: '2026-12-16T00:00:00Z', deploymentIds: [],
+    });
+    const issue = vi.spyOn(platformClient, 'issueInvokerCredential').mockResolvedValue({
+      credentialId: keyId, invokerId: keyId, subject: 'billing-bot', secret,
+    });
+    const rotate = vi.spyOn(platformClient, 'rotateInvokerCredential');
+    vi.spyOn(platformClient, 'bindInvokerDeployment').mockResolvedValue({
+      id: keyId, subject: 'billing-bot', createdAt: '2026-12-16T00:00:00Z', deploymentIds: [deploymentId],
+    });
+    vi.spyOn(platformClient, 'getInvoker').mockResolvedValue({
+      id: keyId, subject: 'billing-bot', createdAt: '2026-12-16T00:00:00Z', deploymentIds: [deploymentId],
+    });
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } });
+    renderConsole('/invokers');
+
+    await screen.findByText('No call keys yet');
+    await userEvent.click(screen.getAllByRole('button', { name: 'Create call key' })[0]!);
+    await userEvent.type(screen.getByLabelText('Alias'), 'billing-bot');
+    await userEvent.click(screen.getByRole('checkbox', { name: 'Billing' }));
+    await userEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Create call key' }));
+
+    expect(await screen.findByLabelText('Call key')).toHaveProperty('value', secret);
+    expect(screen.getByText('The secret is shown only once. It cannot be shown again after you leave this page.')).toBeTruthy();
+    await userEvent.click(screen.getByRole('button', { name: 'Copy Call key' }));
+    expect(writeText).toHaveBeenCalledWith(secret);
+    expect(create).toHaveBeenCalledTimes(1);
+    expect(issue).toHaveBeenCalledTimes(1);
+    expect(rotate).not.toHaveBeenCalled();
+
+    await userEvent.click(screen.getByRole('link', { name: 'Open call key' }));
+    expect(await screen.findByRole('heading', { name: 'billing-bot' })).toBeTruthy();
+    expect(screen.queryByDisplayValue(secret)).toBeNull();
+    expect(screen.getByText('The current secret is not shown again.')).toBeTruthy();
+    const example = screen.getByLabelText('Create Run request');
+    expect(example).toHaveProperty('value', expect.stringContaining('X-Weaver-Invoker-Credential'));
+    expect((example as HTMLTextAreaElement).value).not.toContain('WEAVER_USER_TOKEN');
+    expect(screen.getByRole('button', { name: 'Rename alias' })).toBeTruthy();
+    expect(screen.queryByRole('textbox', { name: 'Alias' })).toBeNull();
+  });
+
+  it('renames from an explicit dialog and regenerates through rotate, not append', async () => {
+    vi.spyOn(platformClient, 'getInvoker').mockResolvedValue({
+      id: keyId, subject: 'billing-bot', createdAt: '2026-12-16T00:00:00Z', deploymentIds: [deploymentId, otherDeploymentId],
+    });
+    vi.spyOn(platformClient, 'listDeployments').mockResolvedValue({ items: [] });
+    vi.spyOn(platformClient, 'listInvokers').mockResolvedValue({ items: [] });
+    const rename = vi.spyOn(platformClient, 'renameInvoker').mockResolvedValue({
+      id: keyId, subject: 'renamed-bot', createdAt: '2026-12-16T00:00:00Z', deploymentIds: [deploymentId, otherDeploymentId],
+    });
+    const rotate = vi.spyOn(platformClient, 'rotateInvokerCredential').mockResolvedValue({
+      credentialId: keyId, invokerId: keyId, subject: 'billing-bot', secret,
+    });
+    const issue = vi.spyOn(platformClient, 'issueInvokerCredential');
+    renderConsole(`/invokers/${keyId}`);
+
+    await screen.findByRole('heading', { name: 'billing-bot' });
+    await userEvent.click(screen.getByRole('button', { name: 'Rename alias' }));
+    const alias = within(screen.getByRole('dialog')).getByLabelText('Alias');
+    await userEvent.clear(alias);
+    await userEvent.type(alias, 'renamed-bot');
+    await userEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Save alias' }));
+    await waitFor(() => expect(rename).toHaveBeenCalledWith(keyId, { subject: 'renamed-bot' }));
+
+    await userEvent.click(screen.getByRole('button', { name: 'Regenerate' }));
+    await userEvent.click(within(screen.getByRole('dialog', { name: 'Confirm regenerate' })).getByRole('button', { name: 'Regenerate' }));
+    expect(await screen.findByDisplayValue(secret)).toBeTruthy();
+    expect(rotate).toHaveBeenCalledWith(keyId);
+    expect(issue).not.toHaveBeenCalled();
+  });
+
+  it('lists bound keys on a Deployment without generate, rotate, or unbind', async () => {
+    vi.spyOn(platformClient, 'listInvokers').mockResolvedValue({
+      items: [{
+        id: keyId,
+        subject: 'billing-bot',
+        createdAt: '2026-12-16T00:00:00Z',
+        boundDeploymentCount: 1,
+        deploymentIds: [deploymentId],
+      }],
+    });
+    renderPage(<BoundCallKeys deploymentId={deploymentId} />);
+    const section = await screen.findByRole('region', { name: 'Bound call keys' });
+    const link = await within(section).findByRole('link', { name: /billing-bot/ });
+    expect(link).toHaveProperty('href', expect.stringContaining(`/invokers/${keyId}`));
+    expect(within(section).queryByRole('button', { name: 'Regenerate' })).toBeNull();
+    expect(within(section).queryByRole('button', { name: 'Unbind' })).toBeNull();
+    expect(within(section).queryByRole('button', { name: 'Create call key' })).toBeNull();
+  });
+});
+
+function renderConsole(path: string): void {
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } });
+  render(
+    <QueryClientProvider client={queryClient}>
+      <MemoryRouter initialEntries={[path]}>
+        <Routes>
+          <Route path="/invokers" element={<InvokersPage />} />
+          <Route path="/invokers/:invokerId" element={<InvokerDetailPage />} />
+        </Routes>
+      </MemoryRouter>
+    </QueryClientProvider>,
+  );
+}
+
+function renderPage(page: JSX.Element): void {
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } });
+  render(<QueryClientProvider client={queryClient}><MemoryRouter>{page}</MemoryRouter></QueryClientProvider>);
+}

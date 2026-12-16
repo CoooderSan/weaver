@@ -22,6 +22,9 @@ import {
   RuntimeCollectionSchema,
   RuntimeSchema,
   StudioLinkSchema,
+  InvokerSchema,
+  InvokerCollectionSchema,
+  IssuedInvokerCredentialSchema,
 } from '@ecochain/weaver-runtime-adapter-contracts';
 import type {
   Conversation,
@@ -57,6 +60,10 @@ import type {
   RuntimeCollection,
   RuntimeRegistration,
   StudioLink,
+  Invoker,
+  InvokerCollection,
+  CreateInvokerRequest,
+  IssuedInvokerCredential,
 } from './contracts';
 
 type Fetcher = typeof fetch;
@@ -143,6 +150,14 @@ export interface PlatformClient {
   listRunEvents(runId: string, afterCursor?: number): Promise<RunEventBatch>;
   cancelRun(runId: string, reason: string): Promise<void>;
   getStudioLink(runId: string): Promise<StudioLink>;
+  listInvokers(): Promise<InvokerCollection>;
+  getInvoker(invokerId: string): Promise<Invoker>;
+  createInvoker(input: CreateInvokerRequest): Promise<Invoker>;
+  issueInvokerCredential(invokerId: string): Promise<IssuedInvokerCredential>;
+  rotateInvokerCredential(invokerId: string): Promise<IssuedInvokerCredential>;
+  renameInvoker(invokerId: string, input: CreateInvokerRequest): Promise<Invoker>;
+  bindInvokerDeployment(invokerId: string, deploymentId: string): Promise<Invoker>;
+  unbindInvokerDeployment(invokerId: string, deploymentId: string): Promise<Invoker>;
 }
 
 export function createPlatformClient(fetcher: Fetcher = fetch): PlatformClient {
@@ -246,6 +261,14 @@ export function createPlatformClient(fetcher: Fetcher = fetch): PlatformClient {
       fetcher,
       StudioLinkSchema,
     ),
+    listInvokers: () => requestJson('/api/v1/invokers', { method: 'GET' }, fetcher, InvokerCollectionSchema),
+    getInvoker: (id) => requestJson(`/api/v1/invokers/${encodeURIComponent(id)}`, { method: 'GET' }, fetcher, InvokerSchema),
+    createInvoker: (input) => requestJson('/api/v1/invokers', jsonPost(input), fetcher, InvokerSchema),
+    issueInvokerCredential: (id) => requestJson(`/api/v1/invokers/${encodeURIComponent(id)}/credentials`, { method: 'POST' }, fetcher, IssuedInvokerCredentialSchema),
+    rotateInvokerCredential: (id) => requestJson(`/api/v1/invokers/${encodeURIComponent(id)}/credentials/rotate`, { method: 'POST' }, fetcher, IssuedInvokerCredentialSchema),
+    renameInvoker: (id, input) => requestJson(`/api/v1/invokers/${encodeURIComponent(id)}`, { ...jsonPost(input), method: 'PUT' }, fetcher, InvokerSchema),
+    bindInvokerDeployment: (id, deploymentId) => requestJson(`/api/v1/invokers/${encodeURIComponent(id)}/deployments/${encodeURIComponent(deploymentId)}`, { method: 'PUT' }, fetcher, InvokerSchema),
+    unbindInvokerDeployment: (id, deploymentId) => requestJson(`/api/v1/invokers/${encodeURIComponent(id)}/deployments/${encodeURIComponent(deploymentId)}`, { method: 'DELETE' }, fetcher, InvokerSchema),
   };
 }
 

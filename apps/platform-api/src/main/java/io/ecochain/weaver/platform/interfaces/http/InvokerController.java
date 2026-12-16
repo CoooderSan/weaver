@@ -2,12 +2,14 @@ package io.ecochain.weaver.platform.interfaces.http;
 
 import io.ecochain.weaver.platform.application.invocation.Invoker;
 import io.ecochain.weaver.platform.application.invocation.InvokerService;
+import io.ecochain.weaver.platform.application.invocation.InvokerSummary;
 import io.ecochain.weaver.platform.application.invocation.IssuedInvokerCredential;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.Size;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
+import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -34,6 +36,11 @@ public class InvokerController {
         this.invokers = invokers;
     }
 
+    @GetMapping
+    public InvokerCollectionResponse list() {
+        return new InvokerCollectionResponse(invokers.list().stream().map(InvokerController::toSummary).toList());
+    }
+
     @PostMapping
     @ResponseStatus(HttpStatus.CREATED)
     public InvokerResponse create(@Valid @RequestBody CreateInvokerRequest request) {
@@ -45,12 +52,33 @@ public class InvokerController {
         return toResponse(invokers.get(invokerId));
     }
 
+    @PutMapping("/{invokerId}")
+    public InvokerResponse rename(@PathVariable UUID invokerId, @Valid @RequestBody CreateInvokerRequest request) {
+        return toResponse(invokers.rename(invokerId, request.subject()));
+    }
+
+    /**
+     * 追加签发。旧凭证仍然有效，不能当作重新生成。
+     *
+     * @param invokerId 调用方
+     * @return 一次性明文
+     */
     @PostMapping("/{invokerId}/credentials")
     @ResponseStatus(HttpStatus.CREATED)
     public IssuedCredentialResponse issue(@PathVariable UUID invokerId) {
-        IssuedInvokerCredential issued = invokers.issue(invokerId);
-        return new IssuedCredentialResponse(issued.credentialId(), issued.invoker().id(),
-                issued.invoker().subject(), issued.secret());
+        return issued(invokers.issue(invokerId));
+    }
+
+    /**
+     * 重新生成：作废旧凭证并签发一把新的。明文只在本次响应出现。
+     *
+     * @param invokerId 调用方
+     * @return 一次性明文
+     */
+    @PostMapping("/{invokerId}/credentials/rotate")
+    @ResponseStatus(HttpStatus.CREATED)
+    public IssuedCredentialResponse rotate(@PathVariable UUID invokerId) {
+        return issued(invokers.rotate(invokerId));
     }
 
     @PutMapping("/{invokerId}/deployments/{deploymentId}")
@@ -58,6 +86,11 @@ public class InvokerController {
         InvokerService.Binding result = invokers.bind(invokerId, deploymentId);
         return ResponseEntity.status(result.created() ? HttpStatus.CREATED : HttpStatus.OK)
                 .body(toResponse(result.invoker()));
+    }
+
+    @DeleteMapping("/{invokerId}/deployments/{deploymentId}")
+    public InvokerResponse unbind(@PathVariable UUID invokerId, @PathVariable UUID deploymentId) {
+        return toResponse(invokers.unbind(invokerId, deploymentId));
     }
 
     /**
@@ -70,11 +103,28 @@ public class InvokerController {
         return new InvokerResponse(invoker.id(), invoker.subject(), invoker.createdAt(), invoker.deploymentIds());
     }
 
+    private static InvokerSummaryResponse toSummary(InvokerSummary summary) {
+        return new InvokerSummaryResponse(summary.id(), summary.subject(), summary.createdAt(),
+                summary.boundDeploymentCount(), summary.deploymentIds());
+    }
+
+    private static IssuedCredentialResponse issued(IssuedInvokerCredential issued) {
+        return new IssuedCredentialResponse(issued.credentialId(), issued.invoker().id(),
+                issued.invoker().subject(), issued.secret());
+    }
+
     public record CreateInvokerRequest(
             @NotBlank @Size(max = 128) String subject) {
     }
 
     public record InvokerResponse(UUID id, String subject, Instant createdAt, List<UUID> deploymentIds) {
+    }
+
+    public record InvokerSummaryResponse(UUID id, String subject, Instant createdAt, int boundDeploymentCount,
+            List<UUID> deploymentIds) {
+    }
+
+    public record InvokerCollectionResponse(List<InvokerSummaryResponse> items) {
     }
 
     public record IssuedCredentialResponse(UUID credentialId, UUID invokerId, String subject, String secret) {

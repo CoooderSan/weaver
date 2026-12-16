@@ -16,9 +16,12 @@ import org.testcontainers.containers.PostgreSQLContainer;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 
+import java.sql.Timestamp;
+import java.time.Instant;
 import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
@@ -224,6 +227,174 @@ class InvokerCredentialIntegrationTest {
         assertDeniedCallChain(missing, USER, "missing-credential", null, "wvk_" + "a".repeat(64));
         assertThat(jdbc.queryForObject("SELECT count(*) FROM outbox_event WHERE event_type='run.dispatch'",
                 Long.class)).isEqualTo(dispatchBefore);
+    }
+
+    @Test
+    void listIsNewestFirstWithBoundCountAndNoSecret() throws Exception {
+        UUID olderDeployment = seedLegacyDeployment("list-older");
+        UUID newerDeployment = seedLegacyDeployment("list-newer");
+        InvokerHttpSupport.Issued older = InvokerHttpSupport.issueAndBind(mvc, json, USER, olderDeployment, "list-older-alias");
+        InvokerHttpSupport.Issued newer = InvokerHttpSupport.issueAndBind(mvc, json, USER, newerDeployment, "list-newer-alias");
+        jdbc.update("UPDATE invoker SET created_at=? WHERE id=?",
+                Timestamp.from(Instant.parse("2020-01-01T00:00:00Z")), older.invokerId());
+        jdbc.update("UPDATE invoker SET created_at=? WHERE id=?",
+                Timestamp.from(Instant.parse("2024-01-01T00:00:00Z")), newer.invokerId());
+        mvc.perform(put("/api/v1/invokers/" + newer.invokerId() + "/deployments/" + olderDeployment)
+                        .header("Authorization", "Bearer " + USER))
+                .andExpect(status().isCreated());
+
+        String body = mvc.perform(get("/api/v1/invokers").header("Authorization", "Bearer " + USER))
+                .andExpect(status().isOk()).andReturn().getResponse().getContentAsString();
+        JsonNode items = json.readTree(body).path("items");
+        int newerAt = indexOf(items, newer.invokerId());
+        int olderAt = indexOf(items, older.invokerId());
+        assertThat(newerAt).isGreaterThanOrEqualTo(0);
+        assertThat(olderAt).isGreaterThan(newerAt);
+        JsonNode newerRow = items.get(newerAt);
+        assertThat(newerRow.path("subject").asText()).isEqualTo("list-newer-alias");
+        assertThat(newerRow.path("boundDeploymentCount").asInt()).isEqualTo(2);
+        assertThat(newerRow.path("deploymentIds")).hasSize(2);
+        assertThat(body).doesNotContain(older.secret(), newer.secret(), "wvk_");
+        String detail = mvc.perform(get("/api/v1/invokers/" + newer.invokerId())
+                        .header("Authorization", "Bearer " + USER))
+                .andExpect(status().isOk()).andReturn().getResponse().getContentAsString();
+        assertThat(detail).doesNotContain(newer.secret(), "wvk_");
+    }
+
+    @Test
+    void renameKeepsSecretAndBindingsAndUpdatesCallChainSubject() throws Exception {
+        UUID deploymentId = seedLegacyDeployment("rename");
+        InvokerHttpSupport.Issued issued = InvokerHttpSupport.issueAndBind(mvc, json, USER, deploymentId, "before-rename");
+        String hashBefore = jdbc.queryForObject(
+                "SELECT secret_hash FROM invoker_credential WHERE invoker_id=? AND revoked_at IS NULL",
+                String.class, issued.invokerId());
+        Integer bindingsBefore = jdbc.queryForObject(
+                "SELECT count(*) FROM invoker_deployment_binding WHERE invoker_id=?",
+                Integer.class, issued.invokerId());
+
+        JsonNode renamed = json.readTree(mvc.perform(put("/api/v1/invokers/" + issued.invokerId())
+                        .header("Authorization", "Bearer " + USER)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"subject\":\"after-rename\"}"))
+                .andExpect(status().isOk()).andReturn().getResponse().getContentAsString());
+        assertThat(renamed.path("subject").asText()).isEqualTo("after-rename");
+        assertThat(renamed.path("deploymentIds").get(0).asText()).isEqualTo(deploymentId.toString());
+        assertThat(renamed.toString()).doesNotContain(issued.secret(), "wvk_");
+        assertThat(jdbc.queryForObject(
+                "SELECT secret_hash FROM invoker_credential WHERE invoker_id=? AND revoked_at IS NULL",
+                String.class, issued.invokerId())).isEqualTo(hashBefore);
+        assertThat(jdbc.queryForObject(
+                "SELECT count(*) FROM invoker_deployment_binding WHERE invoker_id=?",
+                Integer.class, issued.invokerId())).isEqualTo(bindingsBefore);
+        assertThat(jdbc.queryForObject(
+                "SELECT count(*) FROM invoker_credential WHERE invoker_id=? AND revoked_at IS NULL",
+                Integer.class, issued.invokerId())).isEqualTo(1);
+
+        String runBody = invoke(deploymentId, "rename-still-valid", issued.secret())
+                .andExpect(status().isCreated()).andReturn().getResponse().getContentAsString();
+        String runId = json.readTree(runBody).path("id").asText();
+        JsonNode evidence = json.readTree(jdbc.queryForObject(
+                "SELECT evidence::text FROM run_caller_evidence WHERE run_id=?",
+                String.class, UUID.fromString(runId)));
+        assertThat(evidence.path("invokerSubject").asText()).isEqualTo("after-rename");
+        assertThat(evidence.toString()).doesNotContain(issued.secret());
+    }
+
+    @Test
+    void rotateRevokesOldCredentialWhileAppendDoesNot() throws Exception {
+        UUID deploymentId = seedLegacyDeployment("rotate");
+        InvokerHttpSupport.Issued first = InvokerHttpSupport.issueAndBind(mvc, json, USER, deploymentId, "rotate-alias");
+        JsonNode appended = json.readTree(mvc.perform(post("/api/v1/invokers/" + first.invokerId() + "/credentials")
+                        .header("Authorization", "Bearer " + USER))
+                .andExpect(status().isCreated()).andReturn().getResponse().getContentAsString());
+        String second = appended.path("secret").asText();
+        assertThat(second).startsWith("wvk_").isNotEqualTo(first.secret());
+        invoke(deploymentId, "append-old-still-works", first.secret()).andExpect(status().isCreated());
+        invoke(deploymentId, "append-new-also-works", second).andExpect(status().isCreated());
+        assertThat(jdbc.queryForObject(
+                "SELECT count(*) FROM invoker_credential WHERE invoker_id=? AND revoked_at IS NULL",
+                Integer.class, first.invokerId())).isEqualTo(2);
+
+        JsonNode rotated = json.readTree(mvc.perform(post("/api/v1/invokers/" + first.invokerId() + "/credentials/rotate")
+                        .header("Authorization", "Bearer " + USER))
+                .andExpect(status().isCreated()).andReturn().getResponse().getContentAsString());
+        String current = rotated.path("secret").asText();
+        assertThat(current).startsWith("wvk_").isNotEqualTo(first.secret()).isNotEqualTo(second);
+        assertThat(rotated.path("subject").asText()).isEqualTo("rotate-alias");
+        assertThat(jdbc.queryForObject(
+                "SELECT count(*) FROM invoker_credential WHERE invoker_id=? AND revoked_at IS NULL",
+                Integer.class, first.invokerId())).isEqualTo(1);
+        assertThat(jdbc.queryForObject(
+                "SELECT count(*) FROM invoker_credential WHERE invoker_id=? AND revoked_at IS NOT NULL",
+                Integer.class, first.invokerId())).isEqualTo(2);
+        String stored = mvc.perform(get("/api/v1/invokers/" + first.invokerId())
+                        .header("Authorization", "Bearer " + USER))
+                .andExpect(status().isOk()).andReturn().getResponse().getContentAsString();
+        assertThat(stored).doesNotContain(first.secret(), second, current, "wvk_");
+        assertThat(jdbc.queryForObject(
+                "SELECT count(*) FROM audit_record WHERE resource_id=? AND action='invoker.credential-rotated'",
+                Integer.class, first.invokerId().toString())).isEqualTo(1);
+        assertThat(jdbc.queryForObject(
+                "SELECT details::text FROM audit_record WHERE resource_id=? AND action='invoker.credential-rotated'",
+                String.class, first.invokerId().toString())).doesNotContain(current, first.secret(), second);
+
+        JsonNode oldDenied = json.readTree(invoke(deploymentId, "rotated-old", first.secret())
+                .andExpect(status().isUnauthorized()).andReturn().getResponse().getContentAsString());
+        assertDeniedCallChain(oldDenied, USER, "invalid-credential", null, first.secret());
+        JsonNode appendedDenied = json.readTree(invoke(deploymentId, "rotated-appended", second)
+                .andExpect(status().isUnauthorized()).andReturn().getResponse().getContentAsString());
+        assertDeniedCallChain(appendedDenied, USER, "invalid-credential", null, second);
+        String allowed = invoke(deploymentId, "rotated-new", current)
+                .andExpect(status().isCreated()).andReturn().getResponse().getContentAsString();
+        assertThat(allowed).doesNotContain(current);
+        assertThat(json.readTree(allowed).path("id").asText()).isNotBlank();
+    }
+
+    @Test
+    void unbindDeniesNewRunAndLeavesExistingRun() throws Exception {
+        UUID kept = seedLegacyDeployment("unbind-kept");
+        UUID dropped = seedLegacyDeployment("unbind-dropped");
+        InvokerHttpSupport.Issued issued = InvokerHttpSupport.issueAndBind(mvc, json, USER, kept, "unbind-alias");
+        mvc.perform(put("/api/v1/invokers/" + issued.invokerId() + "/deployments/" + dropped)
+                        .header("Authorization", "Bearer " + USER))
+                .andExpect(status().isCreated());
+        String beforeBody = invoke(dropped, "before-unbind", issued.secret())
+                .andExpect(status().isCreated()).andReturn().getResponse().getContentAsString();
+        UUID beforeId = UUID.fromString(json.readTree(beforeBody).path("id").asText());
+        jdbc.update("UPDATE platform_run SET status='RUNNING' WHERE id=?", beforeId);
+
+        JsonNode after = json.readTree(mvc.perform(delete("/api/v1/invokers/" + issued.invokerId()
+                        + "/deployments/" + dropped).header("Authorization", "Bearer " + USER))
+                .andExpect(status().isOk()).andReturn().getResponse().getContentAsString());
+        assertThat(after.path("deploymentIds").toString()).doesNotContain(dropped.toString());
+        assertThat(after.path("deploymentIds").toString()).contains(kept.toString());
+        assertThat(after.toString()).doesNotContain(issued.secret());
+        assertThat(jdbc.queryForObject("SELECT status FROM platform_run WHERE id=?", String.class, beforeId))
+                .isEqualTo("RUNNING");
+
+        JsonNode denied = json.readTree(invoke(dropped, "after-unbind", issued.secret())
+                .andExpect(status().isForbidden()).andReturn().getResponse().getContentAsString());
+        assertDeniedCallChain(denied, USER, "not-bound", issued.invokerId(), issued.secret());
+        invoke(kept, "still-bound", issued.secret()).andExpect(status().isCreated());
+        assertThat(jdbc.queryForObject("SELECT status FROM platform_run WHERE id=?", String.class, beforeId))
+                .isEqualTo("RUNNING");
+
+        mvc.perform(put("/api/v1/invokers/" + issued.invokerId() + "/deployments/" + dropped)
+                        .header("Authorization", "Bearer " + USER))
+                .andExpect(status().isCreated());
+        mvc.perform(put("/api/v1/invokers/" + issued.invokerId() + "/deployments/" + dropped)
+                        .header("Authorization", "Bearer " + USER))
+                .andExpect(status().isOk());
+        invoke(dropped, "rebound", issued.secret()).andExpect(status().isCreated());
+    }
+
+    private int indexOf(JsonNode items, UUID id) {
+        for (int index = 0; index < items.size(); index += 1) {
+            if (id.toString().equals(items.get(index).path("id").asText())) {
+                return index;
+            }
+        }
+        return -1;
     }
 
     /**

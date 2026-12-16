@@ -16,6 +16,7 @@ import java.util.List;
 import java.util.UUID;
 
 import static org.mockito.Mockito.verifyNoInteractions;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
@@ -36,8 +37,12 @@ class InvokerSecurityTest {
         for (String token : List.of("", "fixture-user", "fixture-runtime", "fixture-platform", "wvk_dead")) {
             for (var request : List.of(
                     post("/api/v1/invokers").content("{\"subject\":\"x\"}"),
+                    get("/api/v1/invokers"),
                     post("/api/v1/invokers/" + id + "/credentials"),
+                    post("/api/v1/invokers/" + id + "/credentials/rotate"),
+                    put("/api/v1/invokers/" + id).content("{\"subject\":\"renamed\"}"),
                     put("/api/v1/invokers/" + id + "/deployments/" + id),
+                    delete("/api/v1/invokers/" + id + "/deployments/" + id),
                     get("/api/v1/invokers/" + id),
                     post("/api/v1/invocations/by-id/" + id + "/runs").content("{\"input\":{}}"))) {
                 if (!token.isEmpty()) {

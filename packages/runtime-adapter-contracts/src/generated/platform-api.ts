@@ -4,7 +4,7 @@
 import { z } from 'zod';
 import * as Runtime from './runtime-adapter.js';
 
-export const PLATFORM_API_SCHEMA_SHA256 = '289409563e6cbf50ed2c7d371e66967a8ffff052c06474aafb1261ece21b02c2' as const;
+export const PLATFORM_API_SCHEMA_SHA256 = 'fcce6781f50b8cbfb8a7bf4a40f41a8f80e6c5bd9026258446f2032c9861268b' as const;
 
 export const AgentTemplateProblemSchema = z.object({
   "type": z.string().url(),
@@ -336,6 +336,20 @@ export const InvokerSchema = z.object({
   "deploymentIds": z.array(z.uuid()),
 }).strict();
 export type Invoker = z.infer<typeof InvokerSchema>;
+
+export const InvokerSummarySchema = z.object({
+  "id": z.uuid(),
+  "subject": z.string().min(1).max(128),
+  "createdAt": z.string().datetime({ offset: true }),
+  "boundDeploymentCount": z.number().int().min(0),
+  "deploymentIds": z.array(z.uuid()),
+}).strict();
+export type InvokerSummary = z.infer<typeof InvokerSummarySchema>;
+
+export const InvokerCollectionSchema = z.object({
+  "items": z.array(z.lazy(() => InvokerSummarySchema)),
+}).strict();
+export type InvokerCollection = z.infer<typeof InvokerCollectionSchema>;
 
 export const IssuedInvokerCredentialSchema = z.object({
   "credentialId": z.uuid(),

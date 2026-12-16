@@ -11,6 +11,7 @@ import { CreateVersionDialog } from './ResourcePages';
 import { NewRunDialog } from './RunsPage';
 import { AdmissionPanel, useDeploymentAdmission } from '../components/DeploymentAdmission';
 import { DeploymentApiUsage } from '../components/DeploymentApiUsage';
+import { BoundCallKeys } from '../components/BoundCallKeys';
 
 export function AgentDetailPage(): JSX.Element {
   const { t, formatDate } = useI18n();
@@ -44,6 +45,7 @@ export function DeploymentDetailPage(): JSX.Element {
     <AdmissionPanel state={admission} />
     <div className="lineage"><Link to={`/agents/${deployment.agentId}`}>{deployment.agentName} / {deployment.version}</Link><span>→</span><Link to={`/runtimes/${deployment.runtimeId}`}>{deployment.runtimeName}</Link></div>
     <section className="surface info-panel"><h2>{t("Active revision")} {deployment.revision}</h2><dl><dt>{t("Deployment ID")}</dt><dd className="mono">{deployment.id}</dd><dt>{t("Revision ID")}</dt><dd className="mono">{deployment.activeRevisionId}</dd><dt>{t("Agent Version ID")}</dt><dd className="mono">{deployment.agentVersionId}</dd></dl><h2>{t("Safe configuration")}</h2><pre className="json-block">{JSON.stringify(deployment.configuration, null, 2)}</pre><p className="muted-copy">{deployment.configurationRedacted ? t("Additional configuration is hidden. Only non-sensitive supported fields are shown.") : t("Only non-sensitive supported fields are shown.")}</p></section>
+    <BoundCallKeys deploymentId={deployment.id} />
     <DeploymentApiUsage key={deploymentId} deploymentId={deployment.id} />
     {running ? <NewRunDialog fixedDeploymentId={deploymentId} onClose={() => setRunning(false)} /> : null}
   </section>;

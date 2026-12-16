@@ -2,13 +2,17 @@ package io.ecochain.weaver.platform.infrastructure.persistence.repository;
 
 import io.ecochain.weaver.platform.application.invocation.Invoker;
 import io.ecochain.weaver.platform.application.invocation.InvokerRepository;
+import io.ecochain.weaver.platform.application.invocation.InvokerSummary;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Repository;
 
+import java.sql.Array;
+import java.sql.SQLException;
 import java.sql.Timestamp;
 import java.time.Instant;
 import java.time.ZoneOffset;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
@@ -78,6 +82,81 @@ public class JdbcInvokerRepository implements InvokerRepository {
     }
 
     /**
+     * 锁住调用方行，使轮换与追加签发串行。
+     *
+     * @param id 调用方 ID
+     */
+    @Override
+    public void lock(UUID id) {
+        jdbc.query("SELECT id FROM invoker WHERE id=? FOR UPDATE", rs -> {
+        }, id);
+    }
+
+    /**
+     * 修改公开别名。不触碰凭证或绑定。
+     *
+     * @param id      调用方 ID
+     * @param subject 新别名
+     * @return 是否更新到一行
+     */
+    @Override
+    public boolean updateSubject(UUID id, String subject) {
+        return jdbc.update("UPDATE invoker SET subject=? WHERE id=?", subject, id) == 1;
+    }
+
+    /**
+     * 把仍有效的凭证哈希标成作废。不改哈希，不删行，不写明文。
+     *
+     * @param invokerId 调用方
+     * @param revokedAt 作废时间
+     * @return 作废行数
+     */
+    @Override
+    public int revokeActiveCredentials(UUID invokerId, Instant revokedAt) {
+        return jdbc.update("""
+                UPDATE invoker_credential SET revoked_at=?
+                WHERE invoker_id=? AND revoked_at IS NULL
+                """, timestamp(revokedAt), invokerId);
+    }
+
+    /**
+     * 删除一条开通。不存在则 false。
+     *
+     * @param invokerId    调用方
+     * @param deploymentId Deployment
+     * @return 是否删掉一行
+     */
+    @Override
+    public boolean deleteBinding(UUID invokerId, UUID deploymentId) {
+        return jdbc.update("""
+                DELETE FROM invoker_deployment_binding
+                WHERE invoker_id=? AND deployment_id=?
+                """, invokerId, deploymentId) == 1;
+    }
+
+    /**
+     * 按创建时间新到旧列出调用方。一次查出绑定，不含密钥。
+     *
+     * @return 列表；可空
+     */
+    @Override
+    public List<InvokerSummary> list() {
+        return jdbc.query("""
+                SELECT i.id, i.subject, i.created_at,
+                       COALESCE(array_agg(b.deployment_id ORDER BY b.created_at, b.deployment_id)
+                           FILTER (WHERE b.deployment_id IS NOT NULL), ARRAY[]::uuid[]) AS deployment_ids
+                FROM invoker i
+                LEFT JOIN invoker_deployment_binding b ON b.invoker_id = i.id
+                GROUP BY i.id, i.subject, i.created_at
+                ORDER BY i.created_at DESC, i.id DESC
+                """, (rs, row) -> {
+                    List<UUID> deploymentIds = uuids(rs.getArray("deployment_ids"));
+                    return new InvokerSummary(rs.getObject("id", UUID.class), rs.getString("subject"),
+                            rs.getTimestamp("created_at").toInstant(), deploymentIds.size(), deploymentIds);
+                });
+    }
+
+    /**
      * @param id 调用方 ID
      * @return 调用方；缺失 empty
      */
@@ -108,7 +187,8 @@ public class JdbcInvokerRepository implements InvokerRepository {
      */
     public Optional<Invoker> findBySecretHash(String secretHash) {
         List<UUID> ids = jdbc.query("""
-                SELECT invoker_id FROM invoker_credential WHERE secret_hash=?
+                SELECT invoker_id FROM invoker_credential
+                WHERE secret_hash=? AND revoked_at IS NULL
                 """, (rs, row) -> rs.getObject(1, UUID.class), secretHash);
         if (ids.isEmpty()) {
             return Optional.empty();
@@ -131,5 +211,27 @@ public class JdbcInvokerRepository implements InvokerRepository {
 
     private static Timestamp timestamp(Instant instant) {
         return Timestamp.from(instant.atZone(ZoneOffset.UTC).toInstant());
+    }
+
+    private static List<UUID> uuids(Array array) throws SQLException {
+        if (array == null) {
+            return List.of();
+        }
+        Object raw = array.getArray();
+        if (raw instanceof UUID[] typed) {
+            return List.of(typed);
+        }
+        if (!(raw instanceof Object[] objects)) {
+            return List.of();
+        }
+        List<UUID> ids = new ArrayList<>();
+        for (Object object : objects) {
+            if (object instanceof UUID uuid) {
+                ids.add(uuid);
+            } else if (object != null) {
+                ids.add(UUID.fromString(object.toString()));
+            }
+        }
+        return List.copyOf(ids);
     }
 }

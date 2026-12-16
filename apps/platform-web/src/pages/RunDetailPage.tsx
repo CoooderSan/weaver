@@ -1,4 +1,4 @@
-import { localizeError, useI18n } from '../i18n';
+import { localizeError, useI18n, type Translate } from '../i18n';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useState, type ReactNode } from 'react';
 import { Link, useParams, useSearchParams } from 'react-router-dom';
@@ -140,7 +140,11 @@ export function RunDetailBody({ runId, returnTo = '/runs' }: { readonly runId: s
             <Definition label={t("Session ID")} value={run.sessionId ?? t("Not assigned")} muted={run.sessionId == null} />
             <Definition label={t("Created")} value={formatDate(run.createdAt)} />
           </section>
-          <CallChainPanel events={eventsQuery.data?.events ?? []} />
+          <CallChainPanel
+            events={eventsQuery.data?.events ?? []}
+            targetDeploymentId={lineage.data?.deploymentId}
+            targetDeploymentName={lineage.data?.deploymentName}
+          />
           <section className="surface info-panel studio-panel">
             <div className="studio-panel__title"><span className="studio-mark">RT</span><div><h2>{t("Runtime Studio")}</h2><p>{t("Low-level Session diagnostics")}</p></div></div>
             {studioQuery.isError ? <ErrorState error={studioQuery.error} retry={() => void studioQuery.refetch()} /> : run.sessionId == null ? <p className="studio-unavailable">{t("No Session assigned yet.")}</p> : <StudioAvailability link={studioQuery.data} loading={!studioObservationCurrent} sessionId={run.sessionId} />}
@@ -194,6 +198,8 @@ const CALL_ACTION_TYPES = new Set([
   'tool.authorization.denied',
 ]);
 
+const INVOCATION_SCOPE_VERSION = 'weaver.invocation-authorization-scope.v1';
+
 /**
  * 从同一条 Run 事件链读出 caller、授权范围、授权缺漏与调用动作（含外部拒绝）。
  * 只读事件 payload，不拼审计表；忽略密钥形字段。
@@ -204,7 +210,8 @@ const CALL_ACTION_TYPES = new Set([
 export function extractCallChainView(events: readonly RunEvent[]): CallChainView {
   const started = events.find((event) => event.type === 'run.started');
   const startedPayload = asObject(started?.payload);
-  const authorizationScope = asObject(startedPayload?.authorizationScope);
+  const caller = asObject(startedPayload?.caller);
+  const authorizationScope = invocationAuthorizationScope(startedPayload, caller);
   const actions = events
     .filter((event) => CALL_ACTION_TYPES.has(event.type))
     .map((event) => {
@@ -219,7 +226,6 @@ export function extractCallChainView(events: readonly RunEvent[]): CallChainView
         reason: typeof matched?.reason === 'string' ? matched.reason : null,
       };
     });
-  const caller = asObject(startedPayload?.caller);
   return {
     caller: caller === null ? null : publicCaller(caller),
     authorizationScope,
@@ -238,37 +244,41 @@ export function extractCallChainView(events: readonly RunEvent[]): CallChainView
 }
 
 /**
- * 对比声明范围与生效范围，找出本链上可见的授权配置缺漏。
+ * 调用 Key 的授权范围只看 Deployment 绑定，不读 MCP 工具 allowlist。
  *
- * @param scope run.started.payload.authorizationScope；可空
- * @returns 外部调用未绑定的 Deployment，以及 MCP 未进入生效名单的工具名
+ * @param startedPayload run.started.payload；可空
+ * @param caller run.started.payload.caller；可空
+ * @returns weaver.invocation-authorization-scope.v1；没有 Deployment 范围时为 null
+ */
+function invocationAuthorizationScope(startedPayload: JsonObject | null, caller: JsonObject | null): JsonObject | null {
+  const top = asObject(startedPayload?.authorizationScope);
+  if (isInvocationAuthorizationScope(top)) {
+    return top;
+  }
+  const nested = asObject(caller?.authorization);
+  return isInvocationAuthorizationScope(nested) ? nested : null;
+}
+
+function isInvocationAuthorizationScope(scope: JsonObject | null): boolean {
+  return scope !== null && scope.schemaVersion === INVOCATION_SCOPE_VERSION;
+}
+
+/**
+ * 对比目标 Deployment 与这把调用 Key 已绑定名单。
+ *
+ * @param scope Deployment 维度的 invocation authorization scope；可空
+ * @returns 目标未绑定到这把 Key 时的缺漏；不含工具 allowlist
  */
 function grantGapsFromScope(scope: JsonObject | null): CallChainGrantGap[] {
-  const gaps: CallChainGrantGap[] = [];
   const target = typeof scope?.targetDeploymentId === 'string' ? scope.targetDeploymentId : null;
-  if (target !== null) {
-    const bound = new Set(stringList(scope?.boundDeploymentIds));
-    if (!bound.has(target)) {
-      gaps.push({ serverId: target, missingFromEffective: [target] });
-    }
+  if (target === null) {
+    return [];
   }
-  const servers = scope?.mcpServers;
-  if (!Array.isArray(servers)) {
-    return gaps;
+  const bound = new Set(stringList(scope?.boundDeploymentIds));
+  if (bound.has(target)) {
+    return [];
   }
-  return gaps.concat(servers.flatMap((server) => {
-    const record = asObject(server);
-    const declared = stringList(record?.toolAllowlist);
-    const effective = new Set(stringList(record?.effectiveToolAllowlist));
-    const missingFromEffective = declared.filter((name) => !effective.has(name));
-    if (missingFromEffective.length === 0) {
-      return [];
-    }
-    return [{
-      serverId: typeof record?.id === 'string' ? record.id : null,
-      missingFromEffective,
-    }];
-  }));
+  return [{ serverId: target, missingFromEffective: [target] }];
 }
 
 /**
@@ -291,32 +301,41 @@ function asObject(value: unknown): JsonObject | null {
  * @param events 当前 Run 的事件列表
  * @returns 调用链侧栏
  */
-function CallChainPanel({ events }: { readonly events: readonly RunEvent[] }): JSX.Element {
+function CallChainPanel({ events, targetDeploymentId, targetDeploymentName }: {
+  readonly events: readonly RunEvent[];
+  readonly targetDeploymentId?: string;
+  readonly targetDeploymentName?: string;
+}): JSX.Element {
   const { t } = useI18n();
   const chain = extractCallChainView(events);
-  const callerText = chain.caller === null ? t('Not on events yet') : formatJson(chain.caller);
-  const scopeText = chain.authorizationScope === null ? t('Not on events yet') : formatJson(chain.authorizationScope);
   const gapText = chain.grantGaps.length === 0
     ? t('No grant gaps on this chain')
     : chain.grantGaps
-      .map((gap) => `${gap.serverId ?? '?'} · ${gap.missingFromEffective.join(', ')}`)
+      .map((gap) => `${t('Target is not bound to this call key')} · ${deploymentLabel(gap.serverId, targetDeploymentId, targetDeploymentName)}`)
       .join('\n');
   const actionText = chain.actions.length === 0
     ? t('None on this chain')
     : chain.actions
       .map((action) => {
+        if (action.type === 'invocation.authorization.denied') {
+          return callChainLine([t('Denied'), action.reason, action.decision]);
+        }
         const subject = action.toolName ?? action.reason ?? action.type;
-        return `${subject} · ${action.type} · ${action.decision ?? action.reason ?? '?'} @${action.cursor}`;
+        return `${subject} · ${action.type} · ${action.decision ?? action.reason ?? '?'}`;
       })
       .join('\n');
   return (
     <section className="surface info-panel" data-testid="call-chain">
       <h2>{t('Call chain')}</h2>
-      <p>{t('Caller, authorization scope, call actions, and intercepts from this Run’s events.')}</p>
-      <Definition label={t('Caller')} value={callerText} />
-      <Definition label={t('Authorization scope')} value={scopeText} />
-      <Definition label={t('Grant gaps')} value={gapText} />
-      <Definition label={t('Call actions')} value={actionText} />
+      <p>{t('The caller is the call key. Authorization scope is its Deployment grants.')}</p>
+      <Definition label={t('Caller')} value={formatCallerText(chain.caller, t)} wrap />
+      <Definition
+        label={t('Authorization scope')}
+        value={formatScopeText(chain.authorizationScope, t, targetDeploymentId, targetDeploymentName)}
+        wrap
+      />
+      <Definition label={t('Grant gaps')} value={gapText} wrap />
+      <Definition label={t('Call actions')} value={actionText} wrap />
     </section>
   );
 }
@@ -486,8 +505,71 @@ function SummaryCell({ label, children }: { readonly label: string; readonly chi
   return <div><span>{label}</span><strong>{children}</strong></div>;
 }
 
-function Definition({ label, value, muted = false }: { readonly label: string; readonly value: string; readonly muted?: boolean }): JSX.Element {
-  return <div className="definition"><dt>{label}</dt><dd className={muted ? 'muted-copy' : 'mono'} title={value}>{value}</dd></div>;
+function Definition({ label, value, muted = false, wrap = false }: {
+  readonly label: string;
+  readonly value: string;
+  readonly muted?: boolean;
+  readonly wrap?: boolean;
+}): JSX.Element {
+  const classes = [muted ? 'muted-copy' : 'mono', wrap ? 'definition-value--wrap' : ''].filter(Boolean).join(' ');
+  return <div className="definition"><dt>{label}</dt><dd className={classes} title={value}>{value}</dd></div>;
+}
+
+function callChainLine(parts: Array<string | null | undefined>): string {
+  return parts
+    .map((part) => (typeof part === 'string' ? part.trim() : ''))
+    .filter((part) => part !== '')
+    .join(' · ');
+}
+
+function formatCallerText(caller: JsonObject | null, t: Translate): string {
+  if (caller === null) {
+    return t('Not on events yet');
+  }
+  const subject = typeof caller.invokerSubject === 'string' ? caller.invokerSubject : null;
+  const invokerId = typeof caller.invokerId === 'string' ? shortId(caller.invokerId) : null;
+  if (subject === null && invokerId === null) {
+    return t('Not on events yet');
+  }
+  return callChainLine([t('Call key'), subject, invokerId]);
+}
+
+function formatScopeText(
+  scope: JsonObject | null,
+  t: Translate,
+  targetDeploymentId?: string,
+  targetDeploymentName?: string,
+): string {
+  if (scope === null || !isInvocationAuthorizationScope(scope)) {
+    return t('Not on events yet');
+  }
+  const bound = stringList(scope.boundDeploymentIds);
+  const targetId = typeof scope.targetDeploymentId === 'string' ? scope.targetDeploymentId : null;
+  const boundText = bound.length === 0
+    ? t('None bound')
+    : bound.map((id) => deploymentLabel(id, targetDeploymentId, targetDeploymentName)).join(', ');
+  return [
+    callChainLine([
+      typeof scope.decision === 'string' ? scope.decision : null,
+      typeof scope.reason === 'string' ? scope.reason : null,
+    ]),
+    `${t('Target deployment')} ${deploymentLabel(targetId, targetDeploymentId, targetDeploymentName)}`,
+    `${t('Bound deployments')} ${boundText}`,
+  ].filter((line) => line.trim() !== '').join('\n');
+}
+
+function deploymentLabel(
+  deploymentId: string | null,
+  targetDeploymentId?: string,
+  targetDeploymentName?: string,
+): string {
+  if (deploymentId === null) {
+    return '?';
+  }
+  if (targetDeploymentName && targetDeploymentId === deploymentId) {
+    return `${targetDeploymentName} (${shortId(deploymentId)})`;
+  }
+  return shortId(deploymentId);
 }
 
 function shortId(value: string): string {

@@ -216,6 +216,7 @@ button.resource-row:hover, .resource-row--selected { background: var(--panel-hov
 .definition:first-of-type { border-top: 0; }
 .definition dt { color: var(--text-faint); font-size: 9px; }
 .definition dd { font-size: 9px; margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.definition dd.definition-value--wrap { overflow: visible; text-overflow: unset; white-space: pre-line; word-break: break-word; }
 .muted-copy { color: var(--text-faint) !important; }
 .studio-panel__title { align-items: center; display: flex; gap: 10px; margin-bottom: 13px; }
 .studio-panel__title h2 { margin: 0; }

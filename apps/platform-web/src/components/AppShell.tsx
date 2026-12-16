@@ -9,6 +9,7 @@ const nav: readonly { readonly to: string; readonly label: MessageKey; readonly 
   { to: '/templates', label: 'Templates', icon: 'agents' },
   { to: '/agents', label: 'Agents', icon: 'agents' },
   { to: '/deployments', label: 'Deployments', icon: 'deployments' },
+  { to: '/invokers', label: 'Call keys', icon: 'activity' },
   { to: '/runtimes', label: 'Runtimes', icon: 'runtimes' },
   { to: '/conversations', label: 'Conversations', icon: 'runs' },
   { to: '/runs', label: 'Runs', icon: 'runs' },

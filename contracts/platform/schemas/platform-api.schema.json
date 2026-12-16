@@ -1262,6 +1262,60 @@
       },
       "additionalProperties": false
     },
+    "InvokerSummary": {
+      "description": "List row for one call key. Alias, bound deployment count, and deployment ids. No secrets or hashes.",
+      "type": "object",
+      "required": [
+        "id",
+        "subject",
+        "createdAt",
+        "boundDeploymentCount",
+        "deploymentIds"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "subject": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "boundDeploymentCount": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "deploymentIds": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "format": "uuid"
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "InvokerCollection": {
+      "description": "Caller keys newest first. No secrets.",
+      "type": "object",
+      "required": [
+        "items"
+      ],
+      "properties": {
+        "items": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/InvokerSummary"
+          }
+        }
+      },
+      "additionalProperties": false
+    },
     "IssuedInvokerCredential": {
       "description": "One-time issue response. The secret is never stored or replayed on GET.",
       "type": "object",

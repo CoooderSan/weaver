@@ -572,6 +572,21 @@ paths:
         default:
           $ref: '#/components/responses/Problem'
   /api/v1/invokers:
+    get:
+      operationId: listInvokers
+      description: >-
+        List caller keys newest first. Each item includes the public alias,
+        bound deployment count, and bound deployment ids. Secrets and hashes
+        are omitted. Local profile only; not production key distribution.
+      responses:
+        '200':
+          description: Invoker list
+          content:
+            application/json:
+              schema:
+                $ref: ./schemas/platform-api.schema.json#/$defs/InvokerCollection
+        default:
+          $ref: '#/components/responses/Problem'
     post:
       operationId: createInvoker
       description: >-
@@ -610,11 +625,38 @@ paths:
                 $ref: ./schemas/platform-api.schema.json#/$defs/Invoker
         default:
           $ref: '#/components/responses/Problem'
+    put:
+      operationId: renameInvoker
+      description: >-
+        Rename the public alias. Validation matches create. Does not rotate
+        the credential and does not change bindings. Later call-chain subjects
+        use the new alias. The response never includes a secret.
+      parameters:
+        - name: invokerId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: ./schemas/platform-api.schema.json#/$defs/CreateInvokerRequest
+      responses:
+        '200':
+          description: Alias updated
+          content:
+            application/json:
+              schema:
+                $ref: ./schemas/platform-api.schema.json#/$defs/Invoker
+        default:
+          $ref: '#/components/responses/Problem'
   /api/v1/invokers/{invokerId}/credentials:
     post:
       operationId: issueInvokerCredential
       description: >-
-        Issue one secret (`wvk_` + 64 hex). The plaintext appears only in this
+        Append one secret (`wvk_` + 64 hex). Previously issued secrets stay
+        valid. This is not rotation. The plaintext appears only in this
         response; storage keeps SHA-256. Not an operator or runtime token.
       parameters:
         - name: invokerId
@@ -630,12 +672,35 @@ paths:
                 $ref: ./schemas/platform-api.schema.json#/$defs/IssuedInvokerCredential
         default:
           $ref: '#/components/responses/Problem'
+  /api/v1/invokers/{invokerId}/credentials/rotate:
+    post:
+      operationId: rotateInvokerCredential
+      description: >-
+        Issue one new secret and revoke every previous credential for this key,
+        so only the new secret authenticates. Bindings and the alias stay.
+        The plaintext appears only in this response and is not logged. This is
+        not POST /credentials, which remains append-only. Local profile only.
+      parameters:
+        - name: invokerId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '201':
+          description: New credential issued and previous credentials revoked
+          content:
+            application/json:
+              schema:
+                $ref: ./schemas/platform-api.schema.json#/$defs/IssuedInvokerCredential
+        default:
+          $ref: '#/components/responses/Problem'
   /api/v1/invokers/{invokerId}/deployments/{deploymentId}:
     put:
       operationId: bindInvokerDeployment
       description: >-
         Bind the invoker to a deployment. Replay of the same pair is 200.
         Unbound deployments cannot be invoked with this credential.
+        The same pair can be bound again after unbind.
       parameters:
         - name: invokerId
           in: path
@@ -654,6 +719,30 @@ paths:
                 $ref: ./schemas/platform-api.schema.json#/$defs/Invoker
         '200':
           description: Binding already existed
+          content:
+            application/json:
+              schema:
+                $ref: ./schemas/platform-api.schema.json#/$defs/Invoker
+        default:
+          $ref: '#/components/responses/Problem'
+    delete:
+      operationId: unbindInvokerDeployment
+      description: >-
+        Remove the invoker-deployment grant. A later new Run against that
+        deployment is forbidden. In-flight Runs are not cancelled. Missing
+        grant is 404. Local profile only.
+      parameters:
+        - name: invokerId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+        - name: deploymentId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '200':
+          description: Grant removed
           content:
             application/json:
               schema:
