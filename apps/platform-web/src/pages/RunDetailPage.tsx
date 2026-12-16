@@ -303,8 +303,8 @@ function asObject(value: unknown): JsonObject | null {
  */
 function CallChainPanel({ events, targetDeploymentId, targetDeploymentName }: {
   readonly events: readonly RunEvent[];
-  readonly targetDeploymentId?: string;
-  readonly targetDeploymentName?: string;
+  readonly targetDeploymentId: string | undefined;
+  readonly targetDeploymentName: string | undefined;
 }): JSX.Element {
   const { t } = useI18n();
   const chain = extractCallChainView(events);
