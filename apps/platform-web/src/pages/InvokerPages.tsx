@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query';
 import { useEffect, useId, useRef, useState } from 'react';
-import { Link, useParams } from 'react-router-dom';
+import { Link, useNavigate, useParams } from 'react-router-dom';
 import { platformClient } from '../api/client';
 import type { Invoker } from '../api/contracts';
 import { queryKeys } from '../api/query-keys';
@@ -37,13 +37,14 @@ export function InvokersPage(): JSX.Element {
     }} pending={binding.isPending || !online} showGrants /> : null}
     <div className="surface invoker-table-panel">
       <table className="invoker-table invoker-table--keys" aria-label={t('Call keys')}>
-        <thead><tr><th scope="col">{t('Alias')}</th><th scope="col">{t('Bound Deployment count')}</th></tr></thead>
+        <thead><tr><th scope="col">{t('Alias')}</th><th scope="col">{t('Status')}</th><th scope="col">{t('Bound Deployment count')}</th></tr></thead>
         <tbody>
           {items.map((item) => <tr className="invoker-table__linked-row" key={item.id}>
             <th scope="row"><Link className="invoker-table__link" to={`/invokers/${item.id}`}>{item.subject}</Link></th>
+            <td><KeyState status={item.status} /></td>
             <td>{item.boundDeploymentCount}</td>
           </tr>)}
-          {keys.isPending || keys.isError || items.length === 0 ? <tr><td className="invoker-table__state" colSpan={2}>
+          {keys.isPending || keys.isError || items.length === 0 ? <tr><td className="invoker-table__state" colSpan={3}>
             {keys.isPending ? <LoadingState label={t('Loading call keys')} /> : keys.isError
               ? <ErrorState error={keys.error} retry={() => void keys.refetch()} />
               : <div className="invoker-empty"><strong>{t('No call keys yet')}</strong><p>{t('Create an alias, then bind one or more Deployments.')}</p></div>}
@@ -65,10 +66,13 @@ export function InvokerDetailPage(): JSX.Element {
   const { t, formatDate } = useI18n();
   const online = useNetworkOnline();
   const cache = useQueryClient();
+  const navigate = useNavigate();
   const { invokerId = '' } = useParams();
   const [renaming, setRenaming] = useState(false);
   const [binding, setBinding] = useState(false);
   const [confirmRotate, setConfirmRotate] = useState(false);
+  const [confirmDisable, setConfirmDisable] = useState(false);
+  const [confirmDelete, setConfirmDelete] = useState(false);
   const [unbindId, setUnbindId] = useState<string | null>(null);
   const [revealed, setRevealed] = useState<{ id: string; secret: string } | null>(null);
   const key = useQuery({ queryKey: queryKeys.invoker(invokerId), queryFn: () => platformClient.getInvoker(invokerId) });
@@ -94,6 +98,26 @@ export function InvokerDetailPage(): JSX.Element {
       await refresh();
     },
   });
+  const disable = useMutation({
+    mutationFn: () => platformClient.disableInvoker(invokerId),
+    onSuccess: async () => {
+      setConfirmDisable(false);
+      await refresh();
+    },
+  });
+  const enable = useMutation({
+    mutationFn: () => platformClient.enableInvoker(invokerId),
+    onSuccess: async () => { await refresh(); },
+  });
+  const remove = useMutation({
+    mutationFn: () => platformClient.deleteInvoker(invokerId),
+    onSuccess: async () => {
+      setConfirmDelete(false);
+      await cache.invalidateQueries({ queryKey: queryKeys.invokers });
+      await navigate('/invokers');
+    },
+  });
+  const disabled = key.data?.status === 'disabled';
 
   const names = new Map((deployments.data?.items ?? []).map((item) => [item.id, item.name]));
   return <section className="invoker-page">
@@ -101,12 +125,20 @@ export function InvokerDetailPage(): JSX.Element {
       title={key.data?.subject ?? t('Call key')}
       description={t('Local only. This page is not production key distribution.')}
       meta={<Link to="/invokers">{t('← Call keys')}</Link>}
-      actions={key.data ? <button className="button button--secondary" type="button" onClick={() => setRenaming(true)}>{t('Rename alias')}</button> : null}
+      actions={key.data ? <>
+        <button className="button button--secondary" type="button" onClick={() => setRenaming(true)}>{t('Rename alias')}</button>
+        {disabled
+          ? <button className="button button--primary" type="button" disabled={enable.isPending || !online} onClick={() => enable.mutate()}>{enable.isPending ? t('Saving…') : t('Enable')}</button>
+          : <button className="button button--secondary" type="button" onClick={() => setConfirmDisable(true)}>{t('Disable')}</button>}
+        <button className="button button--danger" type="button" onClick={() => setConfirmDelete(true)}>{t('Delete')}</button>
+      </> : null}
     />
     {revealed?.id === invokerId ? <OneTimeSecret secret={revealed.secret} heading={t('Regenerated key')} /> : null}
     {key.isPending ? <LoadingState label={t('Loading call key')} /> : null}
     {key.isError ? <ErrorState error={key.error} retry={() => void key.refetch()} /> : null}
     {key.data ? <>
+    {enable.isError ? <ErrorState error={enable.error} /> : null}
+    <KeyState status={key.data.status} />
     <div className="invoker-settings">
       <section className="surface" aria-label={t('Authorized Deployments')}>
         <div className="invoker-panel__header">
@@ -126,9 +158,10 @@ export function InvokerDetailPage(): JSX.Element {
       <section className="surface" aria-label={t('Credential')}>
         <div className="invoker-panel__header">
           <h2>{t('Credential')}</h2>
-          <button className="button button--secondary" type="button" onClick={() => setConfirmRotate(true)}>{t('Regenerate')}</button>
+          <button className="button button--secondary" type="button" disabled={disabled} onClick={() => setConfirmRotate(true)}>{t('Regenerate')}</button>
         </div>
         <div className="invoker-panel__body">
+          {disabled ? <p>{t('Enable this key before regenerating. The current secret stays until then.')}</p> : null}
           {key.data.currentSecretHint ? <>
             <code className="mono invoker-secret-hint">{key.data.currentSecretHint}</code>
             <p>{t('Only the last four characters of the current secret are shown. The full secret appears once when issued.')}</p>
@@ -180,6 +213,22 @@ export function InvokerDetailPage(): JSX.Element {
         <button className="button button--danger" type="button" disabled={rotate.isPending || !online} onClick={() => rotate.mutate()}>{rotate.isPending ? t('Saving…') : t('Regenerate')}</button>
       </div>
     </Dialog> : null}
+    {confirmDisable ? <Dialog className="invoker-dialog" title={t('Confirm disable')} onClose={() => { if (!disable.isPending) setConfirmDisable(false); }}>
+      <p>{t('Disabling keeps this key in the list. The current secret cannot start a new call until you enable it. Bindings, history, and in-flight Runs stay.')}</p>
+      {disable.isError ? <ErrorState error={disable.error} /> : null}
+      <div className="dialog__actions">
+        <button className="button button--secondary" type="button" data-initial-focus="true" disabled={disable.isPending} onClick={() => setConfirmDisable(false)}>{t('Cancel')}</button>
+        <button className="button button--danger" type="button" disabled={disable.isPending || !online} onClick={() => disable.mutate()}>{disable.isPending ? t('Saving…') : t('Disable')}</button>
+      </div>
+    </Dialog> : null}
+    {confirmDelete ? <Dialog className="invoker-dialog" title={t('Confirm delete')} onClose={() => { if (!remove.isPending) setConfirmDelete(false); }}>
+      <p>{t('Deleting removes this key from the list and invalidates the current secret immediately. Bindings are removed. In-flight Runs continue. This cannot be undone.')}</p>
+      {remove.isError ? <ErrorState error={remove.error} /> : null}
+      <div className="dialog__actions">
+        <button className="button button--secondary" type="button" data-initial-focus="true" disabled={remove.isPending} onClick={() => setConfirmDelete(false)}>{t('Cancel')}</button>
+        <button className="button button--danger" type="button" disabled={remove.isPending || !online} onClick={() => remove.mutate()}>{remove.isPending ? t('Saving…') : t('Delete')}</button>
+      </div>
+    </Dialog> : null}
     {unbindId ? <Dialog className="invoker-dialog" title={t('Confirm unbind')} onClose={() => { if (!unbind.isPending) setUnbindId(null); }}>
       <p>{t('Unbind removes this Deployment from the key. A Run already in progress continues. A new call returns 403.')}</p>
       <p className="invoker-dialog__target">{names.get(unbindId) ?? unbindId}</p>
@@ -191,6 +240,15 @@ export function InvokerDetailPage(): JSX.Element {
     </Dialog> : null}
     </> : null}
   </section>;
+}
+
+function KeyState({ status }: { readonly status: 'enabled' | 'disabled' }): JSX.Element {
+  const { t } = useI18n();
+  const disabled = status === 'disabled';
+  return <span className={`status invoker-key-status ${disabled ? 'status--denied' : 'status--succeeded'}`}>
+    <span aria-hidden="true" className="status__dot" />
+    {t(disabled ? 'Disabled' : 'Enabled')}
+  </span>;
 }
 
 function OneTimeSecret({ secret, heading, invokerId }: { readonly secret: string; readonly heading: string; readonly invokerId?: string }): JSX.Element {

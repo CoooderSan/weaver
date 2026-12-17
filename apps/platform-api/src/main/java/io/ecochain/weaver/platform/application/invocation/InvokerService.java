@@ -79,7 +79,7 @@ public class InvokerService {
         Instant now = Instant.now(clock);
         UUID id = ids.get();
         invokers.insertInvoker(id, subject, now);
-        Invoker created = new Invoker(id, subject, now, List.of(), null);
+        Invoker created = new Invoker(id, subject, now, List.of(), null, false, false);
         audits.append(ids.get(), actor(), "invoker.created", "invoker", id.toString(),
                 details("subject", subject), now);
         return created;
@@ -97,6 +97,7 @@ public class InvokerService {
         authorizer.require("create", "invoker-credential", invokerId.toString());
         requireInvoker(invokerId);
         invokers.lock(invokerId);
+        requireInvoker(invokerId);
         if (invokers.hasActiveCredential(invokerId)) {
             throw new InvokerAccessException(HttpStatus.CONFLICT, "An active credential already exists. Rotate it to issue a replacement.");
         }
@@ -115,6 +116,10 @@ public class InvokerService {
         authorizer.require("rotate", "invoker-credential", invokerId.toString());
         requireInvoker(invokerId);
         invokers.lock(invokerId);
+        if (requireInvoker(invokerId).disabled()) {
+            throw new InvokerAccessException(HttpStatus.CONFLICT,
+                    "Enable the key before regenerating its credential.", "invoker-disabled");
+        }
         Instant now = Instant.now(clock);
         invokers.revokeActiveCredentials(invokerId, now);
         return insertCredential(requireInvoker(invokerId), "invoker.credential-rotated");
@@ -142,6 +147,8 @@ public class InvokerService {
         authorizer.require("update", "invoker", invokerId.toString());
         InvokerSubjects.requireValid(subject);
         requireInvoker(invokerId);
+        invokers.lock(invokerId);
+        requireInvoker(invokerId);
         Instant now = Instant.now(clock);
         if (!invokers.updateSubject(invokerId, subject)) {
             throw new ResourceNotFoundException("invoker");
@@ -161,6 +168,8 @@ public class InvokerService {
     @Transactional
     public Invoker unbind(UUID invokerId, UUID deploymentId) {
         authorizer.require("update", "invoker", invokerId.toString());
+        requireInvoker(invokerId);
+        invokers.lock(invokerId);
         requireInvoker(invokerId);
         platform.findDeployment(deploymentId).orElseThrow(() -> new ResourceNotFoundException("deployment"));
         Instant now = Instant.now(clock);
@@ -182,6 +191,8 @@ public class InvokerService {
     @Transactional
     public Binding bind(UUID invokerId, UUID deploymentId) {
         authorizer.require("update", "invoker", invokerId.toString());
+        requireInvoker(invokerId);
+        invokers.lock(invokerId);
         requireInvoker(invokerId);
         platform.findDeployment(deploymentId).orElseThrow(() -> new ResourceNotFoundException("deployment"));
         Instant now = Instant.now(clock);
@@ -215,9 +226,71 @@ public class InvokerService {
     }
 
     /**
-     * 用明文密钥解析仍有效的调用方。未知、作废或格式非法一律 401，响应不区分哈希是否存在。
+     * 禁用调用方。不作废凭证哈希，不取消已创建的 Run。已禁用时保持原状态。
      *
-     * @param secret 请求携带的凭证；可空
+     * @param invokerId 调用方
+     * @return 禁用后的调用方
+     */
+    @Transactional
+    public Invoker disable(UUID invokerId) {
+        authorizer.require("update", "invoker", invokerId.toString());
+        requireInvoker(invokerId);
+        invokers.lock(invokerId);
+        requireInvoker(invokerId);
+        Instant now = Instant.now(clock);
+        if (invokers.disable(invokerId, now)) {
+            audits.append(ids.get(), actor(), "invoker.disabled", "invoker", invokerId.toString(),
+                    details("status", "disabled"), now);
+        }
+        return requireInvoker(invokerId);
+    }
+
+    /**
+     * 重新启用。接受禁用前的同一把凭证，不重新签发。
+     *
+     * @param invokerId 调用方
+     * @return 启用后的调用方
+     */
+    @Transactional
+    public Invoker enable(UUID invokerId) {
+        authorizer.require("update", "invoker", invokerId.toString());
+        requireInvoker(invokerId);
+        invokers.lock(invokerId);
+        requireInvoker(invokerId);
+        Instant now = Instant.now(clock);
+        if (invokers.enable(invokerId)) {
+            audits.append(ids.get(), actor(), "invoker.enabled", "invoker", invokerId.toString(),
+                    details("status", "enabled"), now);
+        }
+        return requireInvoker(invokerId);
+    }
+
+    /**
+     * 软删除。作废当前凭证并移除全部开通。不取消已创建的 Run，身份行保留给调用方证据。
+     *
+     * @param invokerId 调用方
+     */
+    @Transactional
+    public void delete(UUID invokerId) {
+        authorizer.require("delete", "invoker", invokerId.toString());
+        requireInvoker(invokerId);
+        invokers.lock(invokerId);
+        requireInvoker(invokerId);
+        Instant now = Instant.now(clock);
+        invokers.revokeActiveCredentials(invokerId, now);
+        invokers.deleteBindings(invokerId);
+        if (!invokers.markDeleted(invokerId, now)) {
+            throw new ResourceNotFoundException("invoker");
+        }
+        audits.append(ids.get(), actor(), "invoker.deleted", "invoker", invokerId.toString(),
+                details("status", "deleted"), now);
+    }
+
+    /**
+     * 用明文密钥解析仍有效的调用方。未知、作废或格式非法一律 401，响应不区分哈希是否存在。
+     * 禁用与删除由调用门禁另行判断：禁用不在这里作废哈希。
+     *
+     * @param secret 请求携带的凭证，可空
      * @return 调用方
      */
     public Invoker authenticate(String secret) {

@@ -7,7 +7,7 @@ import org.springframework.http.HttpStatus;
  *
  * @param allowed       是否允许创建并派发 Run
  * @param status        拒绝时的 HTTP 状态；允许时为 null
- * @param reason        链上匹配原因：bound / missing-credential / invalid-credential / not-bound
+ * @param reason        链上匹配原因：bound / missing-credential / invalid-credential / not-bound / invoker-disabled / invoker-deleted
  * @param clientMessage 对外说明；允许时为 null，且不得含密钥
  * @param invoker       已认证调用方；缺失或无效凭证时为 null
  */
@@ -22,6 +22,8 @@ public record InvocationAuthDecision(
     public static final String REASON_MISSING = "missing-credential";
     public static final String REASON_INVALID = "invalid-credential";
     public static final String REASON_NOT_BOUND = "not-bound";
+    public static final String REASON_DISABLED = "invoker-disabled";
+    public static final String REASON_DELETED = "invoker-deleted";
 
     /**
      * @param invoker 已绑定的调用方；不可空

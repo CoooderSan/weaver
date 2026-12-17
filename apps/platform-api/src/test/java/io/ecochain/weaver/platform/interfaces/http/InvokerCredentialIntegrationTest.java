@@ -468,11 +468,15 @@ class InvokerCredentialIntegrationTest {
                 Long.class)).isEqualTo(1L);
         assertThat(legacy.queryForList("SELECT secret_hash FROM invoker_credential", String.class))
                 .containsExactlyInAnyOrder(olderHash, tiedHash, retainedHash);
+        migration.target("39").load().migrate();
         var repository = new JdbcInvokerRepository(legacy);
         assertThat(repository.findBySecretHash(olderHash)).isEmpty();
         assertThat(repository.findBySecretHash(tiedHash)).isEmpty();
-        assertThat(repository.findBySecretHash(retainedHash)).hasValueSatisfying(invoker ->
-                assertThat(invoker.id()).isEqualTo(invokerId));
+        assertThat(repository.findBySecretHash(retainedHash)).hasValueSatisfying(invoker -> {
+            assertThat(invoker.id()).isEqualTo(invokerId);
+            assertThat(invoker.disabled()).isFalse();
+            assertThat(invoker.deleted()).isFalse();
+        });
     }
 
     private static String secretHint(String secret) {
@@ -558,6 +562,124 @@ class InvokerCredentialIntegrationTest {
         assertThat(items.findValuesAsText("runId")).doesNotContain(strangerRun);
         assertThat(jdbc.queryForObject("SELECT status FROM platform_run WHERE id=?", String.class,
                 UUID.fromString(runningId))).isEqualTo("RUNNING");
+    }
+
+    @Test
+    void disableEnableAndDeleteRejectNewCallsWithoutCancellingRuns() throws Exception {
+        UUID deploymentId = seedLegacyDeployment("lifecycle");
+        UUID otherId = seedLegacyDeployment("lifecycle-other");
+        InvokerHttpSupport.Issued issued = InvokerHttpSupport.issueAndBind(mvc, json, USER, deploymentId, "lifecycle-alias");
+
+        String runningId = json.readTree(invoke(deploymentId, "lifecycle-inflight", issued.secret())
+                .andExpect(status().isCreated()).andReturn().getResponse().getContentAsString()).path("id").asText();
+        jdbc.update("UPDATE platform_run SET status='RUNNING' WHERE id=?", UUID.fromString(runningId));
+        Long cancelsBefore = jdbc.queryForObject(
+                "SELECT count(*) FROM outbox_event WHERE event_type='run.cancel'", Long.class);
+
+        JsonNode disabled = json.readTree(mvc.perform(post("/api/v1/invokers/" + issued.invokerId() + "/disable")
+                        .header("Authorization", "Bearer " + USER))
+                .andExpect(status().isOk()).andReturn().getResponse().getContentAsString());
+        assertThat(disabled.path("status").asText()).isEqualTo("disabled");
+        assertSecretHint(disabled, issued.secret());
+        assertOmitsSensitiveText(disabled.toString(), issued.secret());
+        assertThat(jdbc.queryForObject(
+                "SELECT count(*) FROM invoker_credential WHERE invoker_id=? AND revoked_at IS NULL",
+                Long.class, issued.invokerId())).isEqualTo(1L);
+        JsonNode listed = json.readTree(mvc.perform(get("/api/v1/invokers")
+                        .header("Authorization", "Bearer " + USER))
+                .andExpect(status().isOk()).andReturn().getResponse().getContentAsString());
+        assertThat(listed.findValuesAsText("id")).contains(issued.invokerId().toString());
+        assertThat(listed.findValuesAsText("status")).contains("disabled");
+
+        JsonNode denied = json.readTree(invoke(deploymentId, "lifecycle-disabled", issued.secret())
+                .andExpect(status().isUnauthorized()).andReturn().getResponse().getContentAsString());
+        assertDeniedCallChain(denied, USER, "invoker-disabled", issued.invokerId(), issued.secret());
+        assertStillRunning(runningId, cancelsBefore);
+
+        String rotateBody = mvc.perform(post("/api/v1/invokers/" + issued.invokerId() + "/credentials/rotate")
+                        .header("Authorization", "Bearer " + USER))
+                .andExpect(status().isConflict()).andReturn().getResponse().getContentAsString();
+        assertOmitsSensitiveText(rotateBody, issued.secret());
+        assertThat(json.readTree(rotateBody).path("type").asText()).endsWith("/invoker-disabled");
+        mvc.perform(post("/api/v1/invokers/" + issued.invokerId() + "/credentials")
+                        .header("Authorization", "Bearer " + USER))
+                .andExpect(status().isConflict());
+
+        mvc.perform(put("/api/v1/invokers/" + issued.invokerId())
+                        .header("Authorization", "Bearer " + USER)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"subject\":\"lifecycle-renamed\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("disabled"))
+                .andExpect(jsonPath("$.subject").value("lifecycle-renamed"));
+        mvc.perform(delete("/api/v1/invokers/" + issued.invokerId() + "/deployments/" + deploymentId)
+                        .header("Authorization", "Bearer " + USER))
+                .andExpect(status().isOk());
+        mvc.perform(put("/api/v1/invokers/" + issued.invokerId() + "/deployments/" + deploymentId)
+                        .header("Authorization", "Bearer " + USER))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.status").value("disabled"));
+        String history = mvc.perform(get("/api/v1/invokers/" + issued.invokerId() + "/runs")
+                        .header("Authorization", "Bearer " + USER))
+                .andExpect(status().isOk()).andReturn().getResponse().getContentAsString();
+        assertOmitsSensitiveText(history, issued.secret(), "wvk_");
+        assertThat(json.readTree(history).findValuesAsText("outcome")).contains("denied");
+
+        JsonNode enabled = json.readTree(mvc.perform(post("/api/v1/invokers/" + issued.invokerId() + "/enable")
+                        .header("Authorization", "Bearer " + USER))
+                .andExpect(status().isOk()).andReturn().getResponse().getContentAsString());
+        assertThat(enabled.path("status").asText()).isEqualTo("enabled");
+        assertOmitsSensitiveText(enabled.toString(), issued.secret());
+        invoke(deploymentId, "lifecycle-enabled", issued.secret()).andExpect(status().isCreated());
+
+        String laterId = json.readTree(invoke(deploymentId, "lifecycle-later", issued.secret())
+                .andExpect(status().isCreated()).andReturn().getResponse().getContentAsString()).path("id").asText();
+        jdbc.update("UPDATE platform_run SET status='RUNNING' WHERE id=?", UUID.fromString(laterId));
+
+        mvc.perform(post("/api/v1/invokers/" + issued.invokerId() + "/disable")
+                        .header("Authorization", "Bearer " + USER))
+                .andExpect(status().isOk());
+        mvc.perform(delete("/api/v1/invokers/" + issued.invokerId())
+                        .header("Authorization", "Bearer " + USER))
+                .andExpect(status().isNoContent());
+
+        JsonNode afterDelete = json.readTree(mvc.perform(get("/api/v1/invokers")
+                        .header("Authorization", "Bearer " + USER))
+                .andExpect(status().isOk()).andReturn().getResponse().getContentAsString());
+        assertThat(afterDelete.findValuesAsText("id")).doesNotContain(issued.invokerId().toString());
+        mvc.perform(get("/api/v1/invokers/" + issued.invokerId())
+                        .header("Authorization", "Bearer " + USER))
+                .andExpect(status().isNotFound());
+        assertThat(jdbc.queryForObject(
+                "SELECT count(*) FROM invoker_credential WHERE invoker_id=? AND revoked_at IS NULL",
+                Long.class, issued.invokerId())).isZero();
+        assertThat(jdbc.queryForObject(
+                "SELECT count(*) FROM invoker_deployment_binding WHERE invoker_id=?",
+                Long.class, issued.invokerId())).isZero();
+
+        JsonNode deletedCall = json.readTree(invoke(deploymentId, "lifecycle-deleted", issued.secret())
+                .andExpect(status().isUnauthorized()).andReturn().getResponse().getContentAsString());
+        assertDeniedCallChain(deletedCall, USER, "invoker-deleted", issued.invokerId(), issued.secret());
+        invoke(otherId, "lifecycle-deleted-other", issued.secret()).andExpect(status().isUnauthorized());
+        assertStillRunning(runningId, cancelsBefore);
+        assertStillRunning(laterId, cancelsBefore);
+        mvc.perform(get("/api/v1/runs/" + runningId).header("Authorization", "Bearer " + USER))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.keyCaller.invokerId").value(issued.invokerId().toString()))
+                .andExpect(jsonPath("$.keyCaller.invokerSubject").value("lifecycle-alias"))
+                .andExpect(jsonPath("$.status").value("running"));
+        mvc.perform(get("/api/v1/runs/" + deletedCall.path("runId").asText()).header("Authorization", "Bearer " + USER))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.keyCallOutcome").value("denied"))
+                .andExpect(jsonPath("$.keyCaller.invokerId").value(issued.invokerId().toString()))
+                .andExpect(jsonPath("$.keyCaller.invokerSubject").value("lifecycle-renamed"));
+    }
+
+    private void assertStillRunning(String runId, Long cancelsBefore) {
+        assertThat(jdbc.queryForObject("SELECT status FROM platform_run WHERE id=?", String.class,
+                UUID.fromString(runId))).isEqualTo("RUNNING");
+        assertThat(jdbc.queryForObject(
+                "SELECT count(*) FROM outbox_event WHERE event_type='run.cancel'", Long.class)).isEqualTo(cancelsBefore);
     }
 
     private int indexOf(JsonNode items, UUID id) {

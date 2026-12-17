@@ -25,7 +25,9 @@ public interface RunCallerEvidenceRepository {
      */
     Optional<String> find(UUID runId);
 
-    /** Reads the invocation decision and current public caller identity, when available. */
+    /**
+     * 读取授权决定和调用方身份。Key 仍在时用当前别名；已删除时用落库时的别名，不要求 Key 仍可列出。
+     */
     Optional<Invocation> findInvocation(UUID runId);
 
     record Invocation(UUID invokerId, String invokerSubject, String decision) {}

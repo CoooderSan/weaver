@@ -42,23 +42,24 @@ describe('call key console', () => {
           createdAt: '2026-12-16T00:00:00Z',
           boundDeploymentCount: 1,
           deploymentIds: [deploymentId],
+          status: 'enabled',
         }],
       });
     vi.spyOn(platformClient, 'listDeployments').mockResolvedValue({
       items: [{ id: deploymentId, name: 'Billing', activeRevisionId: deploymentId, createdAt: '2026-12-16T00:00:00Z' }],
     });
     const create = vi.spyOn(platformClient, 'createInvoker').mockResolvedValue({
-      id: keyId, subject: 'billing-bot', createdAt: '2026-12-16T00:00:00Z', deploymentIds: [],
+      id: keyId, subject: 'billing-bot', createdAt: '2026-12-16T00:00:00Z', status: 'enabled', deploymentIds: [],
     });
     const issue = vi.spyOn(platformClient, 'issueInvokerCredential').mockResolvedValue({
       credentialId: keyId, invokerId: keyId, subject: 'billing-bot', secret,
     });
     const rotate = vi.spyOn(platformClient, 'rotateInvokerCredential');
     vi.spyOn(platformClient, 'bindInvokerDeployment').mockResolvedValue({
-      id: keyId, subject: 'billing-bot', createdAt: '2026-12-16T00:00:00Z', deploymentIds: [deploymentId],
+      id: keyId, subject: 'billing-bot', createdAt: '2026-12-16T00:00:00Z', status: 'enabled', deploymentIds: [deploymentId],
     });
     vi.spyOn(platformClient, 'getInvoker').mockResolvedValue({
-      id: keyId, subject: 'billing-bot', createdAt: '2026-12-16T00:00:00Z', deploymentIds: [deploymentId],
+      id: keyId, subject: 'billing-bot', createdAt: '2026-12-16T00:00:00Z', status: 'enabled', deploymentIds: [deploymentId],
       currentSecretHint: 'wvk_****abab',
     });
     vi.spyOn(platformClient, 'listInvokerRuns').mockResolvedValue({ items: [] });
@@ -68,6 +69,7 @@ describe('call key console', () => {
 
     const table = await screen.findByRole('table', { name: 'Call keys' });
     expect(within(table).getByRole('columnheader', { name: 'Alias' })).toBeTruthy();
+    expect(within(table).getByRole('columnheader', { name: 'Status' })).toBeTruthy();
     expect(within(table).getByRole('columnheader', { name: 'Bound Deployment count' })).toBeTruthy();
     await within(table).findByText('No call keys yet');
     await userEvent.click(screen.getAllByRole('button', { name: 'Create call key' })[0]!);
@@ -83,7 +85,7 @@ describe('call key console', () => {
     expect(create).toHaveBeenCalledTimes(1);
     expect(issue).toHaveBeenCalledTimes(1);
     expect(rotate).not.toHaveBeenCalled();
-    const row = await within(table).findByRole('row', { name: 'billing-bot 1' });
+    const row = await within(table).findByRole('row', { name: 'billing-bot Enabled 1' });
     expect(within(row).getByRole('link', { name: 'billing-bot' }).getAttribute('href')).toBe(`/invokers/${keyId}`);
     expect(within(row).getByRole('cell', { name: '1' })).toBeTruthy();
 
@@ -102,13 +104,13 @@ describe('call key console', () => {
 
   it('renames from an explicit dialog and regenerates through rotate, not append', async () => {
     const getInvoker = vi.spyOn(platformClient, 'getInvoker').mockResolvedValue({
-      id: keyId, subject: 'billing-bot', createdAt: '2026-12-16T00:00:00Z', deploymentIds: [deploymentId, otherDeploymentId],
+      id: keyId, subject: 'billing-bot', createdAt: '2026-12-16T00:00:00Z', status: 'enabled', deploymentIds: [deploymentId, otherDeploymentId],
     });
     vi.spyOn(platformClient, 'listInvokerRuns').mockResolvedValue({ items: [] });
     vi.spyOn(platformClient, 'listDeployments').mockResolvedValue({ items: [] });
     vi.spyOn(platformClient, 'listInvokers').mockResolvedValue({ items: [] });
     const rename = vi.spyOn(platformClient, 'renameInvoker').mockResolvedValue({
-      id: keyId, subject: 'renamed-bot', createdAt: '2026-12-16T00:00:00Z', deploymentIds: [deploymentId, otherDeploymentId],
+      id: keyId, subject: 'renamed-bot', createdAt: '2026-12-16T00:00:00Z', status: 'enabled', deploymentIds: [deploymentId, otherDeploymentId],
     });
     const rotate = vi.spyOn(platformClient, 'rotateInvokerCredential').mockResolvedValue({
       credentialId: keyId, invokerId: keyId, subject: 'billing-bot', secret,
@@ -131,7 +133,7 @@ describe('call key console', () => {
     await waitFor(() => expect(rename).toHaveBeenCalledWith(keyId, { subject: 'renamed-bot' }));
 
     getInvoker.mockResolvedValue({
-      id: keyId, subject: 'renamed-bot', createdAt: '2026-12-16T00:00:00Z',
+      id: keyId, subject: 'renamed-bot', createdAt: '2026-12-16T00:00:00Z', status: 'enabled',
       deploymentIds: [deploymentId, otherDeploymentId], currentSecretHint: 'wvk_****abab',
     });
     await userEvent.click(screen.getByRole('button', { name: 'Regenerate' }));
@@ -146,7 +148,7 @@ describe('call key console', () => {
   });
 
   it('retries only issuance and keeps the secret through a failed binding refresh', async () => {
-    const invoker = { id: keyId, subject: 'billing-bot', createdAt: '2026-12-16T00:00:00Z', deploymentIds: [] };
+    const invoker = { id: keyId, subject: 'billing-bot', createdAt: '2026-12-16T00:00:00Z', status: 'enabled', deploymentIds: [] };
     vi.spyOn(platformClient, 'listInvokers').mockResolvedValue({ items: [] });
     vi.spyOn(platformClient, 'listDeployments').mockResolvedValue({
       items: [{ id: deploymentId, name: 'Billing', activeRevisionId: deploymentId, createdAt: invoker.createdAt }],
@@ -174,7 +176,7 @@ describe('call key console', () => {
   });
 
   it('refreshes Deployment grants and retries only the remaining binding', async () => {
-    const invoker = { id: keyId, subject: 'billing-bot', createdAt: '2026-12-16T00:00:00Z', deploymentIds: [] };
+    const invoker = { id: keyId, subject: 'billing-bot', createdAt: '2026-12-16T00:00:00Z', status: 'enabled', deploymentIds: [] };
     const partial = { ...invoker, deploymentIds: [deploymentId] };
     const complete = { ...invoker, deploymentIds: [deploymentId, otherDeploymentId] };
     const get = vi.spyOn(platformClient, 'getInvoker')
@@ -207,7 +209,7 @@ describe('call key console', () => {
 
   it('keeps the regenerated secret visible and copyable when detail refresh fails', async () => {
     vi.spyOn(platformClient, 'getInvoker').mockResolvedValueOnce({
-      id: keyId, subject: 'billing-bot', createdAt: '2026-12-16T00:00:00Z', deploymentIds: [],
+      id: keyId, subject: 'billing-bot', createdAt: '2026-12-16T00:00:00Z', status: 'enabled', deploymentIds: [],
     }).mockRejectedValue(new Error('Refresh unavailable'));
     vi.spyOn(platformClient, 'listDeployments').mockResolvedValue({ items: [] });
     vi.spyOn(platformClient, 'rotateInvokerCredential').mockResolvedValue({
@@ -233,6 +235,7 @@ describe('call key console', () => {
         createdAt: '2026-12-16T00:00:00Z',
         boundDeploymentCount: 1,
         deploymentIds: [deploymentId],
+        status: 'enabled',
       }],
     });
     renderPage(<BoundCallKeys deploymentId={deploymentId} />);
@@ -244,13 +247,58 @@ describe('call key console', () => {
     expect(within(section).queryByRole('button', { name: 'Create call key' })).toBeNull();
   });
 
+  it('confirms disable and delete, and refuses regenerate while disabled', async () => {
+    const enabled = {
+      id: keyId, subject: 'billing-bot', createdAt: '2026-12-16T00:00:00Z', status: 'enabled' as const,
+      deploymentIds: [deploymentId], currentSecretHint: 'wvk_****abab',
+    };
+    const disabled = { ...enabled, status: 'disabled' as const };
+    const getInvoker = vi.spyOn(platformClient, 'getInvoker').mockResolvedValue(enabled);
+    vi.spyOn(platformClient, 'listInvokerRuns').mockResolvedValue({ items: [] });
+    vi.spyOn(platformClient, 'listDeployments').mockResolvedValue({ items: [] });
+    vi.spyOn(platformClient, 'listInvokers').mockResolvedValue({
+      items: [{ ...enabled, boundDeploymentCount: 1 }],
+    });
+    const disable = vi.spyOn(platformClient, 'disableInvoker').mockImplementation(async () => {
+      getInvoker.mockResolvedValue(disabled);
+      return disabled;
+    });
+    const enable = vi.spyOn(platformClient, 'enableInvoker');
+    const remove = vi.spyOn(platformClient, 'deleteInvoker').mockResolvedValue(undefined);
+    const rotate = vi.spyOn(platformClient, 'rotateInvokerCredential');
+    renderConsole(`/invokers/${keyId}`);
+
+    expect(await screen.findByText('Enabled')).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Regenerate' })).toHaveProperty('disabled', false);
+    await userEvent.click(screen.getByRole('button', { name: 'Disable' }));
+    const disableDialog = within(screen.getByRole('dialog', { name: 'Confirm disable' }));
+    expect(disable).not.toHaveBeenCalled();
+    await userEvent.click(disableDialog.getByRole('button', { name: 'Disable' }));
+    await waitFor(() => expect(disable).toHaveBeenCalledWith(keyId));
+    getInvoker.mockResolvedValue(disabled);
+    await screen.findByText('Disabled');
+    expect(screen.getByRole('button', { name: 'Regenerate' })).toHaveProperty('disabled', true);
+    expect(screen.getByText('Enable this key before regenerating. The current secret stays until then.')).toBeTruthy();
+    expect(rotate).not.toHaveBeenCalled();
+    expect(enable).not.toHaveBeenCalled();
+
+    await userEvent.click(screen.getByRole('button', { name: 'Delete' }));
+    const deleteDialog = within(screen.getByRole('dialog', { name: 'Confirm delete' }));
+    expect(remove).not.toHaveBeenCalled();
+    await userEvent.click(deleteDialog.getByRole('button', { name: 'Cancel' }));
+    expect(remove).not.toHaveBeenCalled();
+    await userEvent.click(screen.getByRole('button', { name: 'Delete' }));
+    await userEvent.click(within(screen.getByRole('dialog', { name: 'Confirm delete' })).getByRole('button', { name: 'Delete' }));
+    await waitFor(() => expect(remove).toHaveBeenCalledWith(keyId));
+  });
+
   it('lists this key’s calls newest first as succeeded, failed, or no access', async () => {
     const newest = '10000000-0000-4000-8000-000000000001';
     const denied = '10000000-0000-4000-8000-000000000002';
     const failed = '10000000-0000-4000-8000-000000000003';
     const oldest = '10000000-0000-4000-8000-000000000004';
     vi.spyOn(platformClient, 'getInvoker').mockResolvedValue({
-      id: keyId, subject: 'billing-bot', createdAt: '2026-12-16T00:00:00Z', deploymentIds: [deploymentId],
+      id: keyId, subject: 'billing-bot', createdAt: '2026-12-16T00:00:00Z', status: 'enabled', deploymentIds: [deploymentId],
     });
     vi.spyOn(platformClient, 'listDeployments').mockResolvedValue({ items: [] });
     vi.spyOn(platformClient, 'listInvokers').mockResolvedValue({ items: [] });
