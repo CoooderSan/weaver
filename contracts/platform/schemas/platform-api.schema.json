@@ -1458,6 +1458,20 @@
         "status": {
           "$ref": "runtime-adapter.schema.json#/$defs/RunStatus"
         },
+        "keyCallOutcome": {
+          "description": "Stored call-key authorization and Run outcome. Also present for unattributed invocation denials.",
+          "enum": ["succeeded", "failed", "denied", "pending"]
+        },
+        "keyCaller": {
+          "description": "Current public alias and ID of the Key that can be attributed to the invocation.",
+          "type": "object",
+          "required": ["invokerId", "invokerSubject"],
+          "properties": {
+            "invokerId": { "type": "string", "format": "uuid" },
+            "invokerSubject": { "type": ["string", "null"] }
+          },
+          "additionalProperties": false
+        },
         "input": {},
         "result": {
           "oneOf": [
@@ -1586,7 +1600,7 @@
           "$ref": "runtime-adapter.schema.json#/$defs/RunStatus"
         },
         "keyCallOutcome": {
-          "description": "Display outcome for a Run attributed to a call key. Null for other Runs. The status filter uses lifecycle status.",
+          "description": "Display outcome for a call-key Run or unattributed invocation denial. Null for other Runs. The status filter uses lifecycle status.",
           "enum": ["succeeded", "failed", "denied", "pending", null]
         },
         "createdAt": {

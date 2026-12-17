@@ -19,6 +19,13 @@ public final class InvokerRunOutcome {
     }
 
     /**
+     * An unattributed denial still has an outcome on the Run. Other unattributed Runs use lifecycle status.
+     */
+    public static String forRun(boolean attributed, String authorizationDecision, String runStatus) {
+        return attributed || "deny".equals(authorizationDecision) ? of(authorizationDecision, runStatus) : null;
+    }
+
+    /**
      * 由落库的授权决定和 Run 状态得出历史三态。
      *
      * @param authorizationDecision 证据里的 authorization.decision；可空表示没有拒绝快照

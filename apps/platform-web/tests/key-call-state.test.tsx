@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { cleanup, render, screen, waitFor, within } from '@testing-library/react';
+import { cleanup, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -32,18 +32,15 @@ describe('key-initiated run three-state', () => {
       reason: 'bound',
       boundDeploymentIds: [deploymentId],
       toolDenied: true,
-    }));
-    vi.spyOn(platformClient, 'getInvoker').mockResolvedValue({
-      id: invokerId,
-      subject: 'renamed-bot',
-      createdAt: timestamp,
-      deploymentIds: [deploymentId],
-    });
+    }), 'succeeded', { invokerId, invokerSubject: 'renamed-bot' });
     mount();
 
     const panel = await screen.findByTestId('key-call-state');
     expect(screen.queryByTestId('call-chain')).toBeNull();
-    await waitFor(() => expect(callerValue(panel)).toBe(`renamed-bot ${invokerId}`));
+    expect(callerValue(panel)).toBe(`renamed-bot ${invokerId}`);
+    const authorization = screen.getByText('Authorization passed');
+    const execution = screen.getByText('Runtime execution');
+    expect(authorization.compareDocumentPosition(execution) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(outcomeValue(panel)).toBe('succeeded');
     expect(topStatus()).toBe('succeeded');
     expect(panel.textContent).not.toContain('调用 Key');
@@ -60,38 +57,36 @@ describe('key-initiated run three-state', () => {
     expect(screen.queryByTestId('call-chain')).toBeNull();
   });
 
-  it('shows no access for an auth denial and does not open the call chain', async () => {
-    mockRun('failed', keyEvents({ decision: 'deny', reason: 'not-bound', boundDeploymentIds: [], deniedEvent: true }));
-    vi.spyOn(platformClient, 'getInvoker').mockResolvedValue({
-      id: invokerId,
-      subject: 'billing-bot',
-      createdAt: timestamp,
-      deploymentIds: [],
-    });
+  it('shows authorization denial and keeps raw platform events folded', async () => {
+    mockRun('failed', keyEvents({ decision: 'deny', reason: 'not-bound', boundDeploymentIds: [], deniedEvent: true }), 'denied');
+    const getStudio = vi.spyOn(platformClient, 'getStudioLink');
     mount();
 
     const panel = await screen.findByTestId('key-call-state');
     expect(outcomeValue(panel)).toBe('No access');
     expect(topStatus()).toBe('No access');
     expect(topStatus()).not.toBe('failed');
-    await waitFor(() => expect(callerValue(panel)).toBe(`billing-bot ${invokerId}`));
+    expect(callerValue(panel)).toBe(`billing-bot ${invokerId}`);
     expect(screen.queryByTestId('call-chain')).toBeNull();
     await userEvent.selectOptions(screen.getByTestId('language-select'), 'zh-CN');
     expect(outcomeValue(panel)).toBe('无权限');
     expect(topStatus()).toBe('无权限');
+    expect(screen.getByText('鉴权拒绝')).toBeTruthy();
+    expect(screen.getByText('Weaver · 未派发')).toBeTruthy();
+    expect(screen.getByText('平台原始事件（排障）').parentElement?.hasAttribute('open')).toBe(false);
+    expect(screen.queryByText('run started')).toBeNull();
+    expect(screen.queryByText('Runtime Studio')).toBeNull();
+    expect(screen.queryByText('等待中')).toBeNull();
+    expect(screen.queryByText('Runtime 执行')).toBeNull();
+    expect(document.querySelector('.pending-result')).toBeNull();
+    expect(getStudio).not.toHaveBeenCalled();
     expect(topStatus()).not.toBe('失败');
     expect(callerValue(panel)).toBe(`billing-bot ${invokerId}`);
     expect(panel.textContent).not.toContain('调用 Key');
   });
 
   it('shows failed only after auth passed', async () => {
-    mockRun('failed', keyEvents({ decision: 'allow', reason: 'bound', boundDeploymentIds: [deploymentId] }));
-    vi.spyOn(platformClient, 'getInvoker').mockResolvedValue({
-      id: invokerId,
-      subject: 'billing-bot',
-      createdAt: timestamp,
-      deploymentIds: [deploymentId],
-    });
+    mockRun('failed', [], 'failed');
     mount();
     const failed = await screen.findByTestId('key-call-state');
     expect(outcomeValue(failed)).toBe('failed');
@@ -104,13 +99,7 @@ describe('key-initiated run three-state', () => {
   });
 
   it('keeps an in-flight key run on its own status instead of failed', async () => {
-    mockRun('running', keyEvents({ decision: 'allow', reason: 'bound', boundDeploymentIds: [deploymentId] }));
-    vi.spyOn(platformClient, 'getInvoker').mockResolvedValue({
-      id: invokerId,
-      subject: 'billing-bot',
-      createdAt: timestamp,
-      deploymentIds: [deploymentId],
-    });
+    mockRun('running', [], 'pending');
     mount();
     const pending = await screen.findByTestId('key-call-state');
     expect(outcomeValue(pending)).toBe('running');
@@ -124,15 +113,16 @@ describe('key-initiated run three-state', () => {
     expect(outcomeValue(pending)).not.toBe('失败');
   });
 
-  it('falls back to the event alias when the current key cannot be loaded', async () => {
-    mockRun('succeeded', keyEvents({ decision: 'allow', reason: 'bound', boundDeploymentIds: [deploymentId] }));
-    const getInvoker = vi.spyOn(platformClient, 'getInvoker').mockRejectedValue(new Error('offline'));
+  it('shows caller and failure for a Run cancelled before dispatch', async () => {
+    mockRun('cancelled', [], 'failed');
     mount();
+
     const panel = await screen.findByTestId('key-call-state');
-    await waitFor(() => expect(getInvoker).toHaveBeenCalled());
-    expect(callerValue(panel)).toBe(`old-alias ${invokerId}`);
-    expect(outcomeValue(panel)).toBe('succeeded');
-    expect(screen.queryByText('offline')).toBeNull();
+    expect(callerValue(panel)).toBe(`billing-bot ${invokerId}`);
+    expect(outcomeValue(panel)).toBe('failed');
+    expect(topStatus()).toBe('failed');
+    expect(screen.getByText('Authorization passed')).toBeTruthy();
+    expect(await screen.findByText('No events recorded')).toBeTruthy();
     expect(screen.queryByTestId('call-chain')).toBeNull();
   });
 
@@ -155,33 +145,28 @@ describe('key-initiated run three-state', () => {
     expect(getInvoker).not.toHaveBeenCalled();
   });
 
-  it('does not show the call chain while events are still loading', async () => {
-    mockRun('failed', []);
-    const pending: Array<(value: { events: RunEvent[] }) => void> = [];
-    vi.spyOn(platformClient, 'listRunEvents').mockImplementation(
-      () => new Promise((resolve) => { pending.push(resolve); }),
-    );
+  it('shows an unattributed denial with no caller before events load', async () => {
+    mockRun('failed', [], 'denied', null);
+    vi.spyOn(platformClient, 'listRunEvents').mockImplementation(() => new Promise(() => {}));
     mount();
-    await screen.findByTestId('run-status');
-    expect(screen.queryByTestId('call-chain')).toBeNull();
-    expect(screen.queryByRole('heading', { name: 'Call chain' })).toBeNull();
-    expect(screen.queryByTestId('key-call-state')).toBeNull();
-    for (const resolve of pending) {
-      resolve({ events: keyEvents({ decision: 'deny', reason: 'invalid-credential', boundDeploymentIds: [], deniedEvent: true }) });
-    }
-    expect(await screen.findByTestId('key-call-state')).toBeTruthy();
-    expect(screen.queryByTestId('call-chain')).toBeNull();
+
+    const panel = await screen.findByTestId('key-call-state');
+    expect(callerValue(panel)).toBe('');
     expect(topStatus()).toBe('No access');
+    expect(screen.getByText('Authorization denied')).toBeTruthy();
+    expect(screen.queryByTestId('call-chain')).toBeNull();
   });
 
-  it('does not leave the call chain up when events fail to load', async () => {
-    mockRun('failed', []);
+  it('keeps the caller and outcome when events fail to load', async () => {
+    mockRun('succeeded', [], 'succeeded');
     vi.spyOn(platformClient, 'listRunEvents').mockRejectedValue(new Error('events unavailable'));
     mount();
-    expect(await screen.findByRole('alert')).toBeTruthy();
+
+    expect(await screen.findByText('events unavailable')).toBeTruthy();
+    const panel = screen.getByTestId('key-call-state');
+    expect(callerValue(panel)).toBe(`billing-bot ${invokerId}`);
+    expect(topStatus()).toBe('succeeded');
     expect(screen.queryByTestId('call-chain')).toBeNull();
-    expect(screen.queryByRole('heading', { name: 'Call chain' })).toBeNull();
-    expect(screen.queryByTestId('key-call-state')).toBeNull();
   });
 });
 
@@ -200,7 +185,12 @@ function mount(): { unmount: () => void } {
   return { unmount: view.unmount };
 }
 
-function mockRun(status: RunStatus, events: RunEvent[]): void {
+function mockRun(
+  status: RunStatus,
+  events: RunEvent[],
+  outcome?: Run['keyCallOutcome'],
+  caller: Run['keyCaller'] | null = { invokerId, invokerSubject: 'billing-bot' },
+): void {
   const run: Run = {
     id: runId,
     deploymentRevisionId: deploymentId,
@@ -208,6 +198,8 @@ function mockRun(status: RunStatus, events: RunEvent[]): void {
     runtimeId: deploymentId,
     sessionId: null,
     status,
+    ...(outcome === undefined ? {} : { keyCallOutcome: outcome }),
+    ...(outcome === undefined || caller == null ? {} : { keyCaller: caller }),
     input: {},
     result: null,
     createdAt: timestamp,

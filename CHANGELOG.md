@@ -7,7 +7,7 @@
 
 ### Changed
 
-- **Key call history**: aligned table columns and added outcome badges shared with the Key-initiated Run summary.
+- **Key call history**: a Key detail lists its Runs newest first with time, target Deployment, and 成功 / 失败 / 无权限. The Run list and detail use the same stored authorization outcome, including before Runtime dispatch or when events are unavailable. Run detail shows the current Key alias and ID, then Weaver authorization followed by Runtime execution when allowed. A denied Run shows 鉴权拒绝、未派发 and folds the platform events for troubleshooting. Missing or unknown credentials show 无权限 with an empty caller. Local profile only. Flyway `V37__invoker_run_history_index`.
 - **Runs list**: shows the same Key call outcome as Run detail, including 无权限 for an authorization denial. The status filter continues to use platform lifecycle status.
 
 ### Added

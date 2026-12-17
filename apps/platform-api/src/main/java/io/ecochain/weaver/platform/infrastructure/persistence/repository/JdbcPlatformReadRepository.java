@@ -117,9 +117,8 @@ public class JdbcPlatformReadRepository implements PlatformReadRepository {
 
     private RunSummary summary(ResultSet rs, int row) throws SQLException {
         String status = rs.getString("status").toLowerCase(Locale.ROOT);
-        String outcome = rs.getBoolean("key_initiated")
-                ? InvokerRunOutcome.of(rs.getString("authorization_decision"), status)
-                : null;
+        String outcome = InvokerRunOutcome.forRun(rs.getBoolean("key_initiated"),
+                rs.getString("authorization_decision"), status);
         return new RunSummary(uuid(rs,"id"),uuid(rs,"agent_id"),rs.getString("agent_name"),
                 uuid(rs,"agent_version_id"),rs.getString("version"),uuid(rs,"deployment_id"),
                 rs.getString("deployment_name"),uuid(rs,"deployment_revision_id"),rs.getInt("revision"),

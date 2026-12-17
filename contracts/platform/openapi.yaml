@@ -933,6 +933,7 @@ paths:
   /api/v1/runs/{runId}:
     get:
       operationId: getRun
+      description: Call-key outcome and caller come from persisted invocation evidence and do not require Runtime events.
       parameters:
         - $ref: '#/components/parameters/RunId'
       responses:

@@ -122,7 +122,10 @@ public class PlatformController {
     }
 
     @GetMapping("/runs/{runId}")
-    public RunResponse getRun(@PathVariable UUID runId) { return run(service.getRun(runId)); }
+    public RunResponse getRun(@PathVariable UUID runId) {
+        var detail = service.getRunDetail(runId);
+        return RunProjection.project(detail.run(), detail.result(), detail.invocation(), json);
+    }
 
     /**
      * JSON 批次不声明 produces，这样默认 Accept 与 application/json 仍走轮询；

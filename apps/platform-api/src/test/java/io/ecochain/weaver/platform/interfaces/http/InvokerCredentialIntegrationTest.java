@@ -520,6 +520,21 @@ class InvokerCredentialIntegrationTest {
                 Timestamp.from(Instant.parse("2026-12-16T00:00:05Z")), UUID.fromString(revokedId));
         jdbc.update("UPDATE platform_run SET status='RUNNING' WHERE id=?", UUID.fromString(runningId));
 
+        mvc.perform(put("/api/v1/invokers/" + issued.invokerId())
+                        .header("Authorization", "Bearer " + USER)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"subject\":\"updated-history-alias\"}"))
+                .andExpect(status().isOk());
+        mvc.perform(get("/api/v1/runs/" + succeededId + "/events").header("Authorization", "Bearer " + USER))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.events").isEmpty());
+        mvc.perform(get("/api/v1/runs/" + succeededId).header("Authorization", "Bearer " + USER))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.keyCaller.invokerId").value(issued.invokerId().toString()))
+                .andExpect(jsonPath("$.keyCaller.invokerSubject").value("updated-history-alias"))
+                .andExpect(jsonPath("$.keyCallOutcome").value("succeeded"));
+        assertThat(listedRun(succeededId, "succeeded", USER, current).path("keyCallOutcome").asText())
+                .isEqualTo("succeeded");
+
         String body = mvc.perform(get("/api/v1/invokers/" + issued.invokerId() + "/runs")
                         .header("Authorization", "Bearer " + USER))
                 .andExpect(status().isOk()).andReturn().getResponse().getContentAsString();
@@ -574,10 +589,12 @@ class InvokerCredentialIntegrationTest {
         assertThat(run.path("status").asText()).isEqualTo("failed");
         JsonNode listed = listedRun(runId, "failed", userToken, secret);
         assertThat(listed.path("status").asText()).isEqualTo("failed");
+        assertThat(listed.path("keyCallOutcome").asText()).isEqualTo("denied");
+        assertThat(run.path("keyCallOutcome").asText()).isEqualTo("denied");
         if (invokerId == null) {
-            assertThat(listed.path("keyCallOutcome").isNull()).isTrue();
+            assertThat(run.has("keyCaller")).isFalse();
         } else {
-            assertThat(listed.path("keyCallOutcome").asText()).isEqualTo("denied");
+            assertThat(run.path("keyCaller").path("invokerId").asText()).isEqualTo(invokerId.toString());
         }
         JsonNode chain = json.readTree(mvc.perform(get("/api/v1/runs/" + runId + "/events")
                         .header("Authorization", "Bearer " + userToken))

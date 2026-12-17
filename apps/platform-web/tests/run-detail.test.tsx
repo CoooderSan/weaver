@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { StudioLinkSchema } from '@ecochain/weaver-runtime-adapter-contracts';
 import { routePaths } from '../src/app/routes';
 import { keyCallOutcomeMessage } from '../src/components/KeyCallStatus';
-import { extractCallChainView, keyCallOutcome, resolveStudioRoot } from '../src/pages/RunDetailPage';
+import { extractCallChainView, resolveStudioRoot } from '../src/pages/RunDetailPage';
 import type { RunEvent } from '../src/api/contracts';
 
 describe('Run detail page contract', () => {
@@ -244,66 +244,10 @@ describe('Run detail page contract', () => {
     expect(view.grantGaps).toEqual([]);
   });
 
-  it('maps a key-initiated run to succeeded, failed, denied, or pending', () => {
-    const denied = extractCallChainView([{
-      runId: '10000000-0000-4000-8000-000000000094',
-      sessionId: 'weaver-denied-10000000-0000-4000-8000-000000000094',
-      cursor: 0,
-      type: 'run.started',
-      occurredAt: '2026-09-05T00:00:00Z',
-      payload: {
-        caller: {
-          invokerId: '00000000-0000-4000-8000-0000000000bb',
-          invokerSubject: 'billing-bot',
-          authorization: {
-            schemaVersion: 'weaver.invocation-authorization-scope.v1',
-            decision: 'deny',
-            reason: 'invalid-credential',
-            targetDeploymentId: '10000000-0000-4000-8000-0000000000aa',
-            boundDeploymentIds: [],
-          },
-        },
-      },
-    }]);
-    expect(keyCallOutcome(denied, 'failed')).toBe('denied');
+  it('labels the persisted call outcome and uses lifecycle status while pending', () => {
     expect(keyCallOutcomeMessage('denied', 'failed')).toBe('No access');
-
-    const allowed = extractCallChainView([{
-      runId: '10000000-0000-4000-8000-000000000095',
-      sessionId: 'session-95',
-      cursor: 0,
-      type: 'run.started',
-      occurredAt: '2026-09-05T00:00:00Z',
-      payload: {
-        caller: {
-          invokerId: '00000000-0000-4000-8000-0000000000bb',
-          invokerSubject: 'billing-bot',
-          authorization: {
-            schemaVersion: 'weaver.invocation-authorization-scope.v1',
-            decision: 'allow',
-            reason: 'bound',
-            targetDeploymentId: '10000000-0000-4000-8000-0000000000aa',
-            boundDeploymentIds: ['10000000-0000-4000-8000-0000000000aa'],
-          },
-        },
-      },
-    }, {
-      runId: '10000000-0000-4000-8000-000000000095',
-      sessionId: 'session-95',
-      cursor: 1,
-      type: 'tool.authorization.denied',
-      occurredAt: '2026-09-05T00:00:01Z',
-      payload: { toolName: 'allowed_tool', decision: 'deny', matched: { reason: 'not-in-allowlist' } },
-    }]);
-    expect(keyCallOutcome(allowed, 'succeeded')).toBe('succeeded');
-    expect(keyCallOutcome(allowed, 'failed')).toBe('failed');
-    expect(keyCallOutcome(allowed, 'cancelled')).toBe('failed');
-    expect(keyCallOutcome(allowed, 'running')).toBe('pending');
     expect(keyCallOutcomeMessage('pending', 'running')).toBe('running');
     expect(keyCallOutcomeMessage('succeeded', 'succeeded')).toBe('succeeded');
-    expect(keyCallOutcomeMessage('failed', 'failed')).toBe('failed');
-
-    const consoleRun = extractCallChainView([]);
-    expect(keyCallOutcome(consoleRun, 'failed')).toBeNull();
+    expect(keyCallOutcomeMessage('failed', 'cancelled')).toBe('failed');
   });
 });
