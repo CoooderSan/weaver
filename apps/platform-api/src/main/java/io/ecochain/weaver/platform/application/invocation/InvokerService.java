@@ -77,7 +77,7 @@ public class InvokerService {
         Instant now = Instant.now(clock);
         UUID id = ids.get();
         invokers.insertInvoker(id, subject, now);
-        Invoker created = new Invoker(id, subject, now, java.util.List.of());
+        Invoker created = new Invoker(id, subject, now, List.of(), null);
         audits.append(ids.get(), actor(), "invoker.created", "invoker", id.toString(),
                 details("subject", subject), now);
         return created;
@@ -85,7 +85,7 @@ public class InvokerService {
 
     /**
      * 追加签发一把凭证。旧凭证仍然有效。这不是重新生成。
-     * 响应含明文 secret，库中只存 SHA-256。明文不进审计。
+     * 响应含明文 secret，库中存 SHA-256 和显示用末四位。审计只记 credentialId。
      *
      * @param invokerId 调用方
      * @return 一次性明文凭证
@@ -233,7 +233,7 @@ public class InvokerService {
     }
 
     /**
-     * 写入一把新哈希并返回明文。调用方已持有事务和行锁。审计只记 credentialId。
+     * 写入新哈希和末四位并返回明文。调用方已持有事务和行锁。审计只记 credentialId。
      *
      * @param invoker 当前调用方
      * @param action  审计动作
@@ -243,7 +243,7 @@ public class InvokerService {
         String secret = SECRET_PREFIX + HexFormat.of().formatHex(randomBytes());
         Instant now = Instant.now(clock);
         UUID credentialId = ids.get();
-        invokers.insertCredential(credentialId, invoker.id(), sha256(secret), now);
+        invokers.insertCredential(credentialId, invoker.id(), sha256(secret), secret.substring(secret.length() - 4), now);
         audits.append(ids.get(), actor(), action, "invoker", invoker.id().toString(),
                 details("credentialId", credentialId.toString()), now);
         return new IssuedInvokerCredential(credentialId, invoker, secret);

@@ -59,6 +59,7 @@ describe('call key console', () => {
     });
     vi.spyOn(platformClient, 'getInvoker').mockResolvedValue({
       id: keyId, subject: 'billing-bot', createdAt: '2026-12-16T00:00:00Z', deploymentIds: [deploymentId],
+      currentSecretHint: 'wvk_****abab',
     });
     const writeText = vi.fn().mockResolvedValue(undefined);
     Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } });
@@ -88,7 +89,7 @@ describe('call key console', () => {
     await userEvent.click(screen.getByRole('link', { name: 'Open call key' }));
     expect(await screen.findByRole('heading', { name: 'billing-bot' })).toBeTruthy();
     expect(screen.queryByDisplayValue(secret)).toBeNull();
-    expect(screen.getByText('The current secret is not shown again.')).toBeTruthy();
+    expect(within(screen.getByRole('region', { name: 'Credential' })).getByText('wvk_****abab')).toBeTruthy();
     const example = screen.getByLabelText('Create Run request');
     expect(example).toHaveProperty('value', expect.stringContaining('X-Weaver-Invoker-Credential'));
     expect((example as HTMLTextAreaElement).value).not.toContain('WEAVER_USER_TOKEN');
@@ -98,7 +99,7 @@ describe('call key console', () => {
   });
 
   it('renames from an explicit dialog and regenerates through rotate, not append', async () => {
-    vi.spyOn(platformClient, 'getInvoker').mockResolvedValue({
+    const getInvoker = vi.spyOn(platformClient, 'getInvoker').mockResolvedValue({
       id: keyId, subject: 'billing-bot', createdAt: '2026-12-16T00:00:00Z', deploymentIds: [deploymentId, otherDeploymentId],
     });
     vi.spyOn(platformClient, 'listDeployments').mockResolvedValue({ items: [] });
@@ -113,6 +114,8 @@ describe('call key console', () => {
     renderConsole(`/invokers/${keyId}`);
 
     await screen.findByRole('heading', { name: 'billing-bot' });
+    const credential = within(screen.getByRole('region', { name: 'Credential' }));
+    expect(credential.getByText('The current secret is not shown again.')).toBeTruthy();
     await userEvent.click(screen.getByRole('button', { name: 'Rename alias' }));
     const alias = within(screen.getByRole('dialog')).getByLabelText('Alias');
     expect(document.activeElement).toBe(alias);
@@ -124,9 +127,17 @@ describe('call key console', () => {
     await userEvent.keyboard('{Enter}');
     await waitFor(() => expect(rename).toHaveBeenCalledWith(keyId, { subject: 'renamed-bot' }));
 
+    getInvoker.mockResolvedValue({
+      id: keyId, subject: 'renamed-bot', createdAt: '2026-12-16T00:00:00Z',
+      deploymentIds: [deploymentId, otherDeploymentId], currentSecretHint: 'wvk_****abab',
+    });
     await userEvent.click(screen.getByRole('button', { name: 'Regenerate' }));
     await userEvent.click(within(screen.getByRole('dialog', { name: 'Confirm regenerate' })).getByRole('button', { name: 'Regenerate' }));
     expect(await screen.findByDisplayValue(secret)).toBeTruthy();
+    expect(await credential.findByText('wvk_****abab')).toBeTruthy();
+    expect(credential.queryByRole('button', { name: /Copy/ })).toBeNull();
+    await userEvent.click(screen.getByRole('link', { name: '← Call keys' }));
+    expect(screen.queryByDisplayValue(secret)).toBeNull();
     expect(rotate).toHaveBeenCalledWith(keyId);
     expect(issue).not.toHaveBeenCalled();
   });

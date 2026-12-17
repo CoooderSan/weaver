@@ -273,6 +273,7 @@ export const zhCN = {
   'Loading call keys': '正在加载调用 Key',
   'Loading call key': '正在加载调用 Key',
   'The current secret is not shown again.': '当前密钥不会再次显示。',
+  'Only the last four characters of the current secret are shown. The full secret appears once when issued.': '当前密钥只显示末四位，完整密钥仅在签发时出现一次。',
   'Regenerated key': '重新生成的密钥',
   'Authorized Deployments': '已授权 Deployment',
   'No Deployments bound. Every new call returns 403 until you bind one.': '尚未绑定 Deployment。在绑定之前，每次新调用都会返回 403。',

@@ -4,7 +4,7 @@
 import { z } from 'zod';
 import * as Runtime from './runtime-adapter.js';
 
-export const PLATFORM_API_SCHEMA_SHA256 = 'fcce6781f50b8cbfb8a7bf4a40f41a8f80e6c5bd9026258446f2032c9861268b' as const;
+export const PLATFORM_API_SCHEMA_SHA256 = 'd5efa8268bd4dcc4f74b5d7016dd73db7ea9e44eaf09fd415e1a2f430b1fd9c3' as const;
 
 export const AgentTemplateProblemSchema = z.object({
   "type": z.string().url(),
@@ -334,6 +334,7 @@ export const InvokerSchema = z.object({
   "subject": z.string().min(1).max(128),
   "createdAt": z.string().datetime({ offset: true }),
   "deploymentIds": z.array(z.uuid()),
+  "currentSecretHint": z.string().regex(new RegExp("^wvk_\\*{4}[a-f0-9]{4}$", 'u')).optional(),
 }).strict();
 export type Invoker = z.infer<typeof InvokerSchema>;
 
@@ -343,6 +344,7 @@ export const InvokerSummarySchema = z.object({
   "createdAt": z.string().datetime({ offset: true }),
   "boundDeploymentCount": z.number().int().min(0),
   "deploymentIds": z.array(z.uuid()),
+  "currentSecretHint": z.string().regex(new RegExp("^wvk_\\*{4}[a-f0-9]{4}$", 'u')).optional(),
 }).strict();
 export type InvokerSummary = z.infer<typeof InvokerSummarySchema>;
 

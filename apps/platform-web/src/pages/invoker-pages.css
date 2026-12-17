@@ -51,6 +51,12 @@
 .invoker-panel__body .api-example [role="status"] { margin: 0; }
 .invoker-panel__body .api-example [role="status"]:not(:empty) { margin-top: 8px; }
 
+.invoker-secret-hint {
+  color: var(--text);
+  display: block;
+  margin-bottom: 6px;
+}
+
 .invoker-secret {
   background: #1c1a16;
   border-color: #615034;

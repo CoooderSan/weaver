@@ -18,14 +18,15 @@ public interface InvokerRepository {
     void insertInvoker(UUID id, String subject, Instant createdAt);
 
     /**
-     * 插入凭证哈希。同一哈希冲突视为编程错误。
+     * 插入凭证哈希和显示用末四位。同一哈希冲突视为编程错误。
      *
      * @param id         凭证行 ID
      * @param invokerId  调用方 ID
      * @param secretHash SHA-256 小写十六进制
+     * @param secretLast4 显示用末四位
      * @param createdAt  创建时间
      */
-    void insertCredential(UUID id, UUID invokerId, String secretHash, Instant createdAt);
+    void insertCredential(UUID id, UUID invokerId, String secretHash, String secretLast4, Instant createdAt);
 
     /**
      * 绑定 Deployment。相同主键重放返回 false。

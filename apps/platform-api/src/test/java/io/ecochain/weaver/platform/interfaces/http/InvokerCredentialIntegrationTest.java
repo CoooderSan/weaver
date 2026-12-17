@@ -66,7 +66,8 @@ class InvokerCredentialIntegrationTest {
         JsonNode stored = json.readTree(mvc.perform(get("/api/v1/invokers/" + issued.invokerId())
                         .header("Authorization", "Bearer " + USER))
                 .andExpect(status().isOk()).andReturn().getResponse().getContentAsString());
-        assertThat(stored.toString()).doesNotContain(issued.secret(), "wvk_", "Bearer");
+        assertThat(stored.toString()).doesNotContain(issued.secret(), "Bearer");
+        assertThat(stored.path("currentSecretHint").asText()).isEqualTo(secretHint(issued.secret()));
         assertThat(stored.path("deploymentIds").get(0).asText()).isEqualTo(deploymentId.toString());
 
         Long dispatchBefore = jdbc.queryForObject("SELECT count(*) FROM outbox_event WHERE event_type='run.dispatch'",
@@ -254,11 +255,14 @@ class InvokerCredentialIntegrationTest {
         assertThat(newerRow.path("subject").asText()).isEqualTo("list-newer-alias");
         assertThat(newerRow.path("boundDeploymentCount").asInt()).isEqualTo(2);
         assertThat(newerRow.path("deploymentIds")).hasSize(2);
-        assertThat(body).doesNotContain(older.secret(), newer.secret(), "wvk_");
+        assertThat(newerRow.path("currentSecretHint").asText()).isEqualTo(secretHint(newer.secret()));
+        assertThat(items.get(olderAt).path("currentSecretHint").asText()).isEqualTo(secretHint(older.secret()));
+        assertThat(body).doesNotContain(older.secret(), newer.secret());
         String detail = mvc.perform(get("/api/v1/invokers/" + newer.invokerId())
                         .header("Authorization", "Bearer " + USER))
                 .andExpect(status().isOk()).andReturn().getResponse().getContentAsString();
-        assertThat(detail).doesNotContain(newer.secret(), "wvk_");
+        assertThat(detail).doesNotContain(newer.secret());
+        assertThat(json.readTree(detail).path("currentSecretHint").asText()).isEqualTo(secretHint(newer.secret()));
     }
 
     @Test
@@ -279,7 +283,8 @@ class InvokerCredentialIntegrationTest {
                 .andExpect(status().isOk()).andReturn().getResponse().getContentAsString());
         assertThat(renamed.path("subject").asText()).isEqualTo("after-rename");
         assertThat(renamed.path("deploymentIds").get(0).asText()).isEqualTo(deploymentId.toString());
-        assertThat(renamed.toString()).doesNotContain(issued.secret(), "wvk_");
+        assertThat(renamed.toString()).doesNotContain(issued.secret());
+        assertThat(renamed.path("currentSecretHint").asText()).isEqualTo(secretHint(issued.secret()));
         assertThat(jdbc.queryForObject(
                 "SELECT secret_hash FROM invoker_credential WHERE invoker_id=? AND revoked_at IS NULL",
                 String.class, issued.invokerId())).isEqualTo(hashBefore);
@@ -298,6 +303,32 @@ class InvokerCredentialIntegrationTest {
                 String.class, UUID.fromString(runId)));
         assertThat(evidence.path("invokerSubject").asText()).isEqualTo("after-rename");
         assertThat(evidence.toString()).doesNotContain(issued.secret());
+    }
+
+    @Test
+    void legacyCredentialHasNoHintUntilRotated() throws Exception {
+        String created = mvc.perform(post("/api/v1/invokers")
+                        .header("Authorization", "Bearer " + USER)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"subject\":\"legacy-credential\"}"))
+                .andExpect(status().isCreated()).andReturn().getResponse().getContentAsString();
+        UUID invokerId = UUID.fromString(json.readTree(created).path("id").asText());
+        jdbc.update("INSERT INTO invoker_credential(id, invoker_id, secret_hash, created_at) VALUES (?, ?, ?, ?)",
+                UUID.randomUUID(), invokerId, "7".repeat(64), Timestamp.from(Instant.now()));
+
+        String detailPath = "/api/v1/invokers/" + invokerId;
+        String before = mvc.perform(get(detailPath).header("Authorization", "Bearer " + USER))
+                .andExpect(status().isOk()).andReturn().getResponse().getContentAsString();
+        assertThat(json.readTree(before).has("currentSecretHint")).isFalse();
+
+        String rotated = mvc.perform(post(detailPath + "/credentials/rotate")
+                        .header("Authorization", "Bearer " + USER))
+                .andExpect(status().isCreated()).andReturn().getResponse().getContentAsString();
+        String secret = json.readTree(rotated).path("secret").asText();
+        String after = mvc.perform(get(detailPath).header("Authorization", "Bearer " + USER))
+                .andExpect(status().isOk()).andReturn().getResponse().getContentAsString();
+        assertThat(after).doesNotContain(secret);
+        assertThat(json.readTree(after).path("currentSecretHint").asText()).isEqualTo(secretHint(secret));
     }
 
     @Test
@@ -330,13 +361,16 @@ class InvokerCredentialIntegrationTest {
         String stored = mvc.perform(get("/api/v1/invokers/" + first.invokerId())
                         .header("Authorization", "Bearer " + USER))
                 .andExpect(status().isOk()).andReturn().getResponse().getContentAsString();
-        assertThat(stored).doesNotContain(first.secret(), second, current, "wvk_");
+        assertThat(stored).doesNotContain(first.secret(), second, current);
+        assertThat(json.readTree(stored).path("currentSecretHint").asText()).isEqualTo(secretHint(current));
         assertThat(jdbc.queryForObject(
                 "SELECT count(*) FROM audit_record WHERE resource_id=? AND action='invoker.credential-rotated'",
                 Integer.class, first.invokerId().toString())).isEqualTo(1);
-        assertThat(jdbc.queryForObject(
+        String rotationAudit = jdbc.queryForObject(
                 "SELECT details::text FROM audit_record WHERE resource_id=? AND action='invoker.credential-rotated'",
-                String.class, first.invokerId().toString())).doesNotContain(current, first.secret(), second);
+                String.class, first.invokerId().toString());
+        assertThat(json.readTree(rotationAudit)).isEqualTo(
+                json.createObjectNode().put("credentialId", rotated.path("credentialId").asText()));
 
         JsonNode oldDenied = json.readTree(invoke(deploymentId, "rotated-old", first.secret())
                 .andExpect(status().isUnauthorized()).andReturn().getResponse().getContentAsString());
@@ -386,6 +420,10 @@ class InvokerCredentialIntegrationTest {
                         .header("Authorization", "Bearer " + USER))
                 .andExpect(status().isOk());
         invoke(dropped, "rebound", issued.secret()).andExpect(status().isCreated());
+    }
+
+    private static String secretHint(String secret) {
+        return "wvk_****" + secret.substring(secret.length() - 4);
     }
 
     private int indexOf(JsonNode items, UUID id) {

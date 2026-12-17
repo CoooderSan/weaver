@@ -22,6 +22,12 @@ import java.util.UUID;
  */
 @Repository
 public class JdbcInvokerRepository implements InvokerRepository {
+    private static final String CURRENT_SECRET_LAST4 = """
+            (SELECT c.secret_last4 FROM invoker_credential c
+             WHERE c.invoker_id = i.id AND c.revoked_at IS NULL
+             ORDER BY c.created_at DESC, c.id DESC LIMIT 1) AS current_secret_last4
+            """;
+
     private final JdbcTemplate jdbc;
 
     /**
@@ -46,19 +52,20 @@ public class JdbcInvokerRepository implements InvokerRepository {
     }
 
     /**
-     * 插入凭证哈希。同一哈希冲突视为编程错误。
+     * 插入凭证哈希和显示用末四位。同一哈希冲突视为编程错误。
      *
      * @param id        凭证行 ID
      * @param invokerId 调用方 ID
      * @param secretHash SHA-256 小写十六进制
+     * @param secretLast4 显示用末四位
      * @param createdAt 创建时间
      */
-    public void insertCredential(UUID id, UUID invokerId, String secretHash, Instant createdAt) {
+    public void insertCredential(UUID id, UUID invokerId, String secretHash, String secretLast4, Instant createdAt) {
         try {
             jdbc.update("""
-                    INSERT INTO invoker_credential(id, invoker_id, secret_hash, created_at)
-                    VALUES (?, ?, ?, ?)
-                    """, id, invokerId, secretHash, timestamp(createdAt));
+                    INSERT INTO invoker_credential(id, invoker_id, secret_hash, secret_last4, created_at)
+                    VALUES (?, ?, ?, ?, ?)
+                    """, id, invokerId, secretHash, secretLast4, timestamp(createdAt));
         } catch (DuplicateKeyException failure) {
             throw new IllegalStateException("invoker credential hash already exists", failure);
         }
@@ -143,16 +150,18 @@ public class JdbcInvokerRepository implements InvokerRepository {
     public List<InvokerSummary> list() {
         return jdbc.query("""
                 SELECT i.id, i.subject, i.created_at,
+                       %s,
                        COALESCE(array_agg(b.deployment_id ORDER BY b.created_at, b.deployment_id)
                            FILTER (WHERE b.deployment_id IS NOT NULL), ARRAY[]::uuid[]) AS deployment_ids
                 FROM invoker i
                 LEFT JOIN invoker_deployment_binding b ON b.invoker_id = i.id
                 GROUP BY i.id, i.subject, i.created_at
                 ORDER BY i.created_at DESC, i.id DESC
-                """, (rs, row) -> {
+                """.formatted(CURRENT_SECRET_LAST4), (rs, row) -> {
                     List<UUID> deploymentIds = uuids(rs.getArray("deployment_ids"));
                     return new InvokerSummary(rs.getObject("id", UUID.class), rs.getString("subject"),
-                            rs.getTimestamp("created_at").toInstant(), deploymentIds.size(), deploymentIds);
+                            rs.getTimestamp("created_at").toInstant(), deploymentIds.size(), deploymentIds,
+                            rs.getString("current_secret_last4"));
                 });
     }
 
@@ -162,12 +171,14 @@ public class JdbcInvokerRepository implements InvokerRepository {
      */
     public Optional<Invoker> find(UUID id) {
         List<Invoker> rows = jdbc.query("""
-                SELECT id, subject, created_at FROM invoker WHERE id=?
-                """, (rs, row) -> new Invoker(
+                SELECT i.id, i.subject, i.created_at, %s
+                FROM invoker i WHERE i.id=?
+                """.formatted(CURRENT_SECRET_LAST4), (rs, row) -> new Invoker(
                 rs.getObject("id", UUID.class),
                 rs.getString("subject"),
                 rs.getTimestamp("created_at").toInstant(),
-                List.of()), id);
+                List.of(),
+                rs.getString("current_secret_last4")), id);
         if (rows.isEmpty()) {
             return Optional.empty();
         }
@@ -176,7 +187,7 @@ public class JdbcInvokerRepository implements InvokerRepository {
                 SELECT deployment_id FROM invoker_deployment_binding
                 WHERE invoker_id=? ORDER BY created_at, deployment_id
                 """, (rs, row) -> rs.getObject(1, UUID.class), id);
-        return Optional.of(new Invoker(base.id(), base.subject(), base.createdAt(), deployments));
+        return Optional.of(new Invoker(base.id(), base.subject(), base.createdAt(), deployments, base.currentSecretLast4()));
     }
 
     /**

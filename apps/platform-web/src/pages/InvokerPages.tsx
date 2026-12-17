@@ -118,7 +118,12 @@ export function InvokerDetailPage(): JSX.Element {
           <h2>{t('Credential')}</h2>
           <button className="button button--secondary" type="button" onClick={() => setConfirmRotate(true)}>{t('Regenerate')}</button>
         </div>
-        <p className="invoker-panel__body">{t('The current secret is not shown again.')}</p>
+        <div className="invoker-panel__body">
+          {key.data.currentSecretHint ? <>
+            <code className="mono invoker-secret-hint">{key.data.currentSecretHint}</code>
+            <p>{t('Only the last four characters of the current secret are shown. The full secret appears once when issued.')}</p>
+          </> : <p>{t('The current secret is not shown again.')}</p>}
+        </div>
       </section>
     </div>
     <section className="surface" aria-label={t('Integrator example')}>

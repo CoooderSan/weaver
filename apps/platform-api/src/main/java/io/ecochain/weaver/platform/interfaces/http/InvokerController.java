@@ -1,5 +1,6 @@
 package io.ecochain.weaver.platform.interfaces.http;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
 import io.ecochain.weaver.platform.application.invocation.Invoker;
 import io.ecochain.weaver.platform.application.invocation.InvokerService;
 import io.ecochain.weaver.platform.application.invocation.InvokerSummary;
@@ -94,18 +95,23 @@ public class InvokerController {
     }
 
     /**
-     * 投影公开身份。不得带密钥或哈希。
+     * 投影公开身份和掩码提示。
      *
      * @param invoker 调用方；不可空
      * @return 接口响应
      */
     private static InvokerResponse toResponse(Invoker invoker) {
-        return new InvokerResponse(invoker.id(), invoker.subject(), invoker.createdAt(), invoker.deploymentIds());
+        return new InvokerResponse(invoker.id(), invoker.subject(), invoker.createdAt(), invoker.deploymentIds(),
+                secretHint(invoker.currentSecretLast4()));
     }
 
     private static InvokerSummaryResponse toSummary(InvokerSummary summary) {
         return new InvokerSummaryResponse(summary.id(), summary.subject(), summary.createdAt(),
-                summary.boundDeploymentCount(), summary.deploymentIds());
+                summary.boundDeploymentCount(), summary.deploymentIds(), secretHint(summary.currentSecretLast4()));
+    }
+
+    private static String secretHint(String last4) {
+        return last4 == null ? null : "wvk_****" + last4;
     }
 
     private static IssuedCredentialResponse issued(IssuedInvokerCredential issued) {
@@ -117,11 +123,14 @@ public class InvokerController {
             @NotBlank @Size(max = 128) String subject) {
     }
 
-    public record InvokerResponse(UUID id, String subject, Instant createdAt, List<UUID> deploymentIds) {
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    public record InvokerResponse(UUID id, String subject, Instant createdAt, List<UUID> deploymentIds,
+            String currentSecretHint) {
     }
 
+    @JsonInclude(JsonInclude.Include.NON_NULL)
     public record InvokerSummaryResponse(UUID id, String subject, Instant createdAt, int boundDeploymentCount,
-            List<UUID> deploymentIds) {
+            List<UUID> deploymentIds, String currentSecretHint) {
     }
 
     public record InvokerCollectionResponse(List<InvokerSummaryResponse> items) {

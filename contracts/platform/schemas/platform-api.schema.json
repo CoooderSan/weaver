@@ -1230,7 +1230,7 @@
       "additionalProperties": false
     },
     "Invoker": {
-      "description": "Caller identity and bound deployments. Secrets and hashes are omitted.",
+      "description": "Caller identity and bound deployments, with an optional masked credential hint.",
       "type": "object",
       "required": [
         "id",
@@ -1258,12 +1258,17 @@
             "type": "string",
             "format": "uuid"
           }
+        },
+        "currentSecretHint": {
+          "description": "Masked hint for the latest active credential. Omitted when its suffix is unavailable.",
+          "type": "string",
+          "pattern": "^wvk_\\*{4}[a-f0-9]{4}$"
         }
       },
       "additionalProperties": false
     },
     "InvokerSummary": {
-      "description": "List row for one call key. Alias, bound deployment count, and deployment ids. No secrets or hashes.",
+      "description": "List row for one call key, with an optional masked credential hint.",
       "type": "object",
       "required": [
         "id",
@@ -1296,6 +1301,11 @@
             "type": "string",
             "format": "uuid"
           }
+        },
+        "currentSecretHint": {
+          "description": "Masked hint for the latest active credential. Omitted when its suffix is unavailable.",
+          "type": "string",
+          "pattern": "^wvk_\\*{4}[a-f0-9]{4}$"
         }
       },
       "additionalProperties": false
