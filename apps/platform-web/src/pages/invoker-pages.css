@@ -104,7 +104,7 @@
 .invoker-empty strong { color: var(--text); }
 .invoker-empty p { margin: 6px 0 0; }
 
-.invoker-dialog { max-width: 500px; }
+.dialog.invoker-dialog { max-width: 500px; }
 .invoker-dialog .dialog__header { align-items: center; }
 .invoker-dialog .dialog__header h2 { margin: 0; }
 .invoker-dialog > p, .invoker-dialog fieldset p { color: var(--text-muted); line-height: 1.6; }

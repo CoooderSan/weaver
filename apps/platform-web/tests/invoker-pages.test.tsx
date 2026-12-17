@@ -74,6 +74,7 @@ describe('call key console', () => {
     await userEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Create call key' }));
 
     expect(await screen.findByLabelText('Call key')).toHaveProperty('value', secret);
+    expect(document.activeElement).toBe(screen.getByRole('region', { name: 'New call key' }));
     expect(screen.getByText('The secret is shown only once. It cannot be shown again after you leave this page.')).toBeTruthy();
     await userEvent.click(screen.getByRole('button', { name: 'Copy Call key' }));
     expect(writeText).toHaveBeenCalledWith(secret);

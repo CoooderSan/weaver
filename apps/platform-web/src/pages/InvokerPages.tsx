@@ -158,7 +158,9 @@ export function InvokerDetailPage(): JSX.Element {
 
 function OneTimeSecret({ secret, heading, invokerId }: { readonly secret: string; readonly heading: string; readonly invokerId?: string }): JSX.Element {
   const { t } = useI18n();
-  return <section className="surface invoker-secret" aria-label={heading}>
+  const panel = useRef<HTMLElement>(null);
+  useEffect(() => { panel.current?.focus(); }, [secret]);
+  return <section ref={panel} tabIndex={-1} className="surface invoker-secret" aria-label={heading}>
     <div className="invoker-panel__header"><h2>{heading}</h2></div>
     <div className="invoker-panel__body">
       <p>{t('The secret is shown only once. It cannot be shown again after you leave this page.')}</p>
