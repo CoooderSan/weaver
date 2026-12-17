@@ -655,9 +655,9 @@ paths:
     post:
       operationId: issueInvokerCredential
       description: >-
-        Append one secret (`wvk_` + 64 hex). Previously issued secrets stay
-        valid. This is not rotation. The plaintext appears only in this
-        response; storage keeps SHA-256. Not an operator or runtime token.
+        Issue one call-key secret when the invoker has no active credential.
+        If a credential is already active, use the rotate endpoint.
+        The plaintext appears only in the issuance response. Storage keeps SHA-256.
       parameters:
         - name: invokerId
           in: path
@@ -670,6 +670,12 @@ paths:
             application/json:
               schema:
                 $ref: ./schemas/platform-api.schema.json#/$defs/IssuedInvokerCredential
+        '409':
+          description: An active credential already exists. Use the rotate endpoint.
+          content:
+            application/problem+json:
+              schema:
+                $ref: ./schemas/platform-api.schema.json#/$defs/Problem
         default:
           $ref: '#/components/responses/Problem'
   /api/v1/invokers/{invokerId}/credentials/rotate:
@@ -678,8 +684,7 @@ paths:
       description: >-
         Issue one new secret and revoke every previous credential for this key,
         so only the new secret authenticates. Bindings and the alias stay.
-        The plaintext appears only in this response and is not logged. This is
-        not POST /credentials, which remains append-only. Local profile only.
+        The plaintext appears only in this response. Local profile only.
       parameters:
         - name: invokerId
           in: path
