@@ -35,4 +35,9 @@ export type {
   Runtime,
   RuntimeCollection,
   RuntimeRegistration,
+  Invoker,
+  InvokerSummary,
+  InvokerCollection,
+  CreateInvokerRequest,
+  IssuedInvokerCredential,
 } from '@ecochain/weaver-runtime-adapter-contracts';

@@ -4,6 +4,8 @@ export const routePaths = [
   '/templates/:templateId/versions/:versionId',
   '/agents',
   '/deployments',
+  '/invokers',
+  '/invokers/:invokerId',
   '/runtimes',
   '/runs',
   '/runs/:runId',

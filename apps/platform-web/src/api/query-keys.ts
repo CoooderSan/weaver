@@ -15,6 +15,8 @@ export const queryKeys = {
   agent: (id: string) => ['agent', id] as const,
   agentVersions: (id: string) => ['agent-versions', id] as const,
   deployments: ['deployments'] as const,
+  invokers: ['invokers'] as const,
+  invoker: (id: string) => ['invoker', id] as const,
   deployment: (id: string) => ['deployment', id] as const,
   runtimes: ['runtimes'] as const,
   runtime: (id: string) => ['runtime', id] as const,

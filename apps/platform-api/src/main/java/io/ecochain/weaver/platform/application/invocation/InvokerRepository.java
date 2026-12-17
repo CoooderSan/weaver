@@ -18,14 +18,15 @@ public interface InvokerRepository {
     void insertInvoker(UUID id, String subject, Instant createdAt);
 
     /**
-     * 插入凭证哈希。同一哈希冲突视为编程错误。
+     * 插入凭证哈希和显示用末四位。同一哈希冲突视为编程错误。
      *
      * @param id         凭证行 ID
      * @param invokerId  调用方 ID
      * @param secretHash SHA-256 小写十六进制
+     * @param secretLast4 显示用末四位
      * @param createdAt  创建时间
      */
-    void insertCredential(UUID id, UUID invokerId, String secretHash, Instant createdAt);
+    void insertCredential(UUID id, UUID invokerId, String secretHash, String secretLast4, Instant createdAt);
 
     /**
      * 绑定 Deployment。相同主键重放返回 false。
@@ -36,6 +37,50 @@ public interface InvokerRepository {
      * @return 是否新插入
      */
     boolean insertBinding(UUID invokerId, UUID deploymentId, Instant createdAt);
+
+    /**
+     * 锁住调用方行，使轮换与首次签发串行。
+     *
+     * @param id 调用方 ID
+     */
+    void lock(UUID id);
+
+    /** @return 是否已有有效凭证，包括没有掩码提示的旧凭证 */
+    boolean hasActiveCredential(UUID invokerId);
+
+    /**
+     * 修改公开别名。不触碰凭证或绑定。
+     *
+     * @param id      调用方 ID
+     * @param subject 新别名
+     * @return 是否更新到一行
+     */
+    boolean updateSubject(UUID id, String subject);
+
+    /**
+     * 把仍有效的凭证哈希标成作废。不改哈希，不删行，不写明文。
+     *
+     * @param invokerId 调用方
+     * @param revokedAt 作废时间
+     * @return 作废行数
+     */
+    int revokeActiveCredentials(UUID invokerId, Instant revokedAt);
+
+    /**
+     * 删除一条开通。不存在则 false。
+     *
+     * @param invokerId    调用方
+     * @param deploymentId Deployment
+     * @return 是否删掉一行
+     */
+    boolean deleteBinding(UUID invokerId, UUID deploymentId);
+
+    /**
+     * 按创建时间新到旧列出调用方。一次查出绑定，不含密钥。
+     *
+     * @return 列表；可空
+     */
+    java.util.List<InvokerSummary> list();
 
     /**
      * @param id 调用方 ID

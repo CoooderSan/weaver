@@ -12,6 +12,8 @@ describe('Run detail page contract', () => {
       '/templates/:templateId/versions/:versionId',
       '/agents',
       '/deployments',
+      '/invokers',
+      '/invokers/:invokerId',
       '/runtimes',
       '/runs',
       '/runs/:runId',
@@ -56,7 +58,7 @@ describe('Run detail page contract', () => {
       .toEqual({ reason: 'Studio disabled by environment policy.' });
   });
 
-  it('reads caller, scope, grant gaps and tool actions from the same Run events', () => {
+  it('reads caller, scope, grant gaps and tool actions from a non-key Run', () => {
     const sessionId = 'pi-durable-10000000-0000-4000-8000-000000000091';
     const events: RunEvent[] = [
       {
@@ -70,7 +72,6 @@ describe('Run detail page contract', () => {
             schemaVersion: 'weaver.run-caller.v1',
             actorSubject: 'local-developer',
             invokerSubject: 'billing-bot',
-            invokerId: '00000000-0000-4000-8000-0000000000bb',
             entry: 'by-id',
             secret: 'must-not-surface',
           },
@@ -113,6 +114,8 @@ describe('Run detail page contract', () => {
     expect(view.caller?.invokerSubject).toBe('billing-bot');
     expect(view.caller?.actorSubject).toBe('local-developer');
     expect(view.caller).not.toHaveProperty('secret');
+    expect(view.caller).not.toHaveProperty('invokerId');
+    expect(view.authorizationScope?.schemaVersion).toBe('weaver.tool-authorization-scope.v1');
     expect(view.grantGaps).toEqual([{ serverId: 'fake', missingFromEffective: ['shadow_tool'] }]);
     expect(view.actions.map((action) => action.type)).toEqual([
       'tool.call.completed',
@@ -120,6 +123,36 @@ describe('Run detail page contract', () => {
       'tool.authorization.denied',
     ]);
     expect(view.denials.map((denial) => denial.reason)).toEqual(['not-bound', 'not-in-allowlist']);
+  });
+
+  it('drops MCP tool scope from a key-initiated Run', () => {
+    const view = extractCallChainView([{
+      runId: '10000000-0000-4000-8000-000000000094',
+      sessionId: 'pi-durable-10000000-0000-4000-8000-000000000094',
+      cursor: 0,
+      type: 'run.started',
+      occurredAt: '2026-09-05T00:00:00Z',
+      payload: {
+        caller: {
+          schemaVersion: 'weaver.run-caller.v1',
+          actorSubject: 'local-developer',
+          invokerSubject: 'billing-bot',
+          invokerId: '00000000-0000-4000-8000-0000000000bb',
+          entry: 'by-id',
+        },
+        authorizationScope: {
+          schemaVersion: 'weaver.tool-authorization-scope.v1',
+          mcpServers: [{
+            id: 'fake',
+            toolAllowlist: ['allowed_tool', 'shadow_tool'],
+            effectiveToolAllowlist: ['allowed_tool'],
+          }],
+        },
+      },
+    }]);
+    expect(view.caller?.invokerId).toBe('00000000-0000-4000-8000-0000000000bb');
+    expect(view.authorizationScope).toBeNull();
+    expect(view.grantGaps).toEqual([]);
   });
 
   it('reads a rejected external invocation from the same Run events', () => {
@@ -165,6 +198,8 @@ describe('Run detail page contract', () => {
     ];
     const view = extractCallChainView(events);
     expect(view.caller?.invokerSubject).toBe('billing-bot');
+    expect(view.authorizationScope?.schemaVersion).toBe('weaver.invocation-authorization-scope.v1');
+    expect(view.authorizationScope).not.toHaveProperty('mcpServers');
     expect(view.grantGaps).toEqual([{ serverId: target, missingFromEffective: [target] }]);
     expect(view.actions).toEqual([
       {
@@ -177,5 +212,34 @@ describe('Run detail page contract', () => {
       },
     ]);
     expect(view.denials.map((denial) => denial.reason)).toEqual(['not-bound']);
+  });
+
+  it('fills authorization scope from caller.authorization when the top-level field is absent', () => {
+    const target = '10000000-0000-4000-8000-0000000000aa';
+    const view = extractCallChainView([{
+      runId: '10000000-0000-4000-8000-000000000093',
+      sessionId: 'pi-durable-10000000-0000-4000-8000-000000000093',
+      cursor: 0,
+      type: 'run.started',
+      occurredAt: '2026-09-05T00:00:00Z',
+      payload: {
+        caller: {
+          schemaVersion: 'weaver.run-caller.v1',
+          actorSubject: 'local-developer',
+          invokerSubject: 'local-dev',
+          entry: 'by-key',
+          authorization: {
+            schemaVersion: 'weaver.invocation-authorization-scope.v1',
+            decision: 'allow',
+            reason: 'bound',
+            targetDeploymentId: target,
+            boundDeploymentIds: [target],
+          },
+        },
+      },
+    }]);
+    expect(view.caller?.invokerSubject).toBe('local-dev');
+    expect(view.authorizationScope?.reason).toBe('bound');
+    expect(view.grantGaps).toEqual([]);
   });
 });

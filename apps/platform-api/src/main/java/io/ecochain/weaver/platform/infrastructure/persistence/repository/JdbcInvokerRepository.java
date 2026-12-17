@@ -2,13 +2,17 @@ package io.ecochain.weaver.platform.infrastructure.persistence.repository;
 
 import io.ecochain.weaver.platform.application.invocation.Invoker;
 import io.ecochain.weaver.platform.application.invocation.InvokerRepository;
+import io.ecochain.weaver.platform.application.invocation.InvokerSummary;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Repository;
 
+import java.sql.Array;
+import java.sql.SQLException;
 import java.sql.Timestamp;
 import java.time.Instant;
 import java.time.ZoneOffset;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
@@ -18,6 +22,12 @@ import java.util.UUID;
  */
 @Repository
 public class JdbcInvokerRepository implements InvokerRepository {
+    private static final String CURRENT_SECRET_LAST4 = """
+            (SELECT c.secret_last4 FROM invoker_credential c
+             WHERE c.invoker_id = i.id AND c.revoked_at IS NULL
+             ORDER BY c.created_at DESC, c.id DESC LIMIT 1) AS current_secret_last4
+            """;
+
     private final JdbcTemplate jdbc;
 
     /**
@@ -42,19 +52,20 @@ public class JdbcInvokerRepository implements InvokerRepository {
     }
 
     /**
-     * 插入凭证哈希。同一哈希冲突视为编程错误。
+     * 插入凭证哈希和显示用末四位。同一哈希冲突视为编程错误。
      *
      * @param id        凭证行 ID
      * @param invokerId 调用方 ID
      * @param secretHash SHA-256 小写十六进制
+     * @param secretLast4 显示用末四位
      * @param createdAt 创建时间
      */
-    public void insertCredential(UUID id, UUID invokerId, String secretHash, Instant createdAt) {
+    public void insertCredential(UUID id, UUID invokerId, String secretHash, String secretLast4, Instant createdAt) {
         try {
             jdbc.update("""
-                    INSERT INTO invoker_credential(id, invoker_id, secret_hash, created_at)
-                    VALUES (?, ?, ?, ?)
-                    """, id, invokerId, secretHash, timestamp(createdAt));
+                    INSERT INTO invoker_credential(id, invoker_id, secret_hash, secret_last4, created_at)
+                    VALUES (?, ?, ?, ?, ?)
+                    """, id, invokerId, secretHash, secretLast4, timestamp(createdAt));
         } catch (DuplicateKeyException failure) {
             throw new IllegalStateException("invoker credential hash already exists", failure);
         }
@@ -78,17 +89,103 @@ public class JdbcInvokerRepository implements InvokerRepository {
     }
 
     /**
+     * 锁住调用方行，使轮换与首次签发串行。
+     *
+     * @param id 调用方 ID
+     */
+    @Override
+    public void lock(UUID id) {
+        jdbc.query("SELECT id FROM invoker WHERE id=? FOR UPDATE", rs -> {
+        }, id);
+    }
+
+    @Override
+    public boolean hasActiveCredential(UUID invokerId) {
+        return Boolean.TRUE.equals(jdbc.queryForObject("""
+                SELECT EXISTS (SELECT 1 FROM invoker_credential WHERE invoker_id=? AND revoked_at IS NULL)
+                """, Boolean.class, invokerId));
+    }
+
+    /**
+     * 修改公开别名。不触碰凭证或绑定。
+     *
+     * @param id      调用方 ID
+     * @param subject 新别名
+     * @return 是否更新到一行
+     */
+    @Override
+    public boolean updateSubject(UUID id, String subject) {
+        return jdbc.update("UPDATE invoker SET subject=? WHERE id=?", subject, id) == 1;
+    }
+
+    /**
+     * 把仍有效的凭证哈希标成作废。不改哈希，不删行，不写明文。
+     *
+     * @param invokerId 调用方
+     * @param revokedAt 作废时间
+     * @return 作废行数
+     */
+    @Override
+    public int revokeActiveCredentials(UUID invokerId, Instant revokedAt) {
+        return jdbc.update("""
+                UPDATE invoker_credential SET revoked_at=?
+                WHERE invoker_id=? AND revoked_at IS NULL
+                """, timestamp(revokedAt), invokerId);
+    }
+
+    /**
+     * 删除一条开通。不存在则 false。
+     *
+     * @param invokerId    调用方
+     * @param deploymentId Deployment
+     * @return 是否删掉一行
+     */
+    @Override
+    public boolean deleteBinding(UUID invokerId, UUID deploymentId) {
+        return jdbc.update("""
+                DELETE FROM invoker_deployment_binding
+                WHERE invoker_id=? AND deployment_id=?
+                """, invokerId, deploymentId) == 1;
+    }
+
+    /**
+     * 按创建时间新到旧列出调用方。一次查出绑定，不含密钥。
+     *
+     * @return 列表；可空
+     */
+    @Override
+    public List<InvokerSummary> list() {
+        return jdbc.query("""
+                SELECT i.id, i.subject, i.created_at,
+                       %s,
+                       COALESCE(array_agg(b.deployment_id ORDER BY b.created_at, b.deployment_id)
+                           FILTER (WHERE b.deployment_id IS NOT NULL), ARRAY[]::uuid[]) AS deployment_ids
+                FROM invoker i
+                LEFT JOIN invoker_deployment_binding b ON b.invoker_id = i.id
+                GROUP BY i.id, i.subject, i.created_at
+                ORDER BY i.created_at DESC, i.id DESC
+                """.formatted(CURRENT_SECRET_LAST4), (rs, row) -> {
+                    List<UUID> deploymentIds = uuids(rs.getArray("deployment_ids"));
+                    return new InvokerSummary(rs.getObject("id", UUID.class), rs.getString("subject"),
+                            rs.getTimestamp("created_at").toInstant(), deploymentIds.size(), deploymentIds,
+                            rs.getString("current_secret_last4"));
+                });
+    }
+
+    /**
      * @param id 调用方 ID
      * @return 调用方；缺失 empty
      */
     public Optional<Invoker> find(UUID id) {
         List<Invoker> rows = jdbc.query("""
-                SELECT id, subject, created_at FROM invoker WHERE id=?
-                """, (rs, row) -> new Invoker(
+                SELECT i.id, i.subject, i.created_at, %s
+                FROM invoker i WHERE i.id=?
+                """.formatted(CURRENT_SECRET_LAST4), (rs, row) -> new Invoker(
                 rs.getObject("id", UUID.class),
                 rs.getString("subject"),
                 rs.getTimestamp("created_at").toInstant(),
-                List.of()), id);
+                List.of(),
+                rs.getString("current_secret_last4")), id);
         if (rows.isEmpty()) {
             return Optional.empty();
         }
@@ -97,7 +194,7 @@ public class JdbcInvokerRepository implements InvokerRepository {
                 SELECT deployment_id FROM invoker_deployment_binding
                 WHERE invoker_id=? ORDER BY created_at, deployment_id
                 """, (rs, row) -> rs.getObject(1, UUID.class), id);
-        return Optional.of(new Invoker(base.id(), base.subject(), base.createdAt(), deployments));
+        return Optional.of(new Invoker(base.id(), base.subject(), base.createdAt(), deployments, base.currentSecretLast4()));
     }
 
     /**
@@ -108,7 +205,8 @@ public class JdbcInvokerRepository implements InvokerRepository {
      */
     public Optional<Invoker> findBySecretHash(String secretHash) {
         List<UUID> ids = jdbc.query("""
-                SELECT invoker_id FROM invoker_credential WHERE secret_hash=?
+                SELECT invoker_id FROM invoker_credential
+                WHERE secret_hash=? AND revoked_at IS NULL
                 """, (rs, row) -> rs.getObject(1, UUID.class), secretHash);
         if (ids.isEmpty()) {
             return Optional.empty();
@@ -131,5 +229,27 @@ public class JdbcInvokerRepository implements InvokerRepository {
 
     private static Timestamp timestamp(Instant instant) {
         return Timestamp.from(instant.atZone(ZoneOffset.UTC).toInstant());
+    }
+
+    private static List<UUID> uuids(Array array) throws SQLException {
+        if (array == null) {
+            return List.of();
+        }
+        Object raw = array.getArray();
+        if (raw instanceof UUID[] typed) {
+            return List.of(typed);
+        }
+        if (!(raw instanceof Object[] objects)) {
+            return List.of();
+        }
+        List<UUID> ids = new ArrayList<>();
+        for (Object object : objects) {
+            if (object instanceof UUID uuid) {
+                ids.add(uuid);
+            } else if (object != null) {
+                ids.add(UUID.fromString(object.toString()));
+            }
+        }
+        return List.copyOf(ids);
     }
 }

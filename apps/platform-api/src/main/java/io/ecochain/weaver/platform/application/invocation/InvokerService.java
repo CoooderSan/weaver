@@ -19,6 +19,7 @@ import java.security.SecureRandom;
 import java.time.Clock;
 import java.time.Instant;
 import java.util.HexFormat;
+import java.util.List;
 import java.util.UUID;
 import java.util.function.Supplier;
 
@@ -76,14 +77,15 @@ public class InvokerService {
         Instant now = Instant.now(clock);
         UUID id = ids.get();
         invokers.insertInvoker(id, subject, now);
-        Invoker created = new Invoker(id, subject, now, java.util.List.of());
+        Invoker created = new Invoker(id, subject, now, List.of(), null);
         audits.append(ids.get(), actor(), "invoker.created", "invoker", id.toString(),
                 details("subject", subject), now);
         return created;
     }
 
     /**
-     * 签发一把新凭证。响应含明文 secret，库中只存 SHA-256。
+     * 仅在没有有效凭证时签发。已有有效凭证时返回冲突，客户端须使用重新生成。
+     * 响应含明文 secret，库中存 SHA-256 和显示用末四位。审计只记 credentialId。
      *
      * @param invokerId 调用方
      * @return 一次性明文凭证
@@ -91,14 +93,81 @@ public class InvokerService {
     @Transactional
     public IssuedInvokerCredential issue(UUID invokerId) {
         authorizer.require("create", "invoker-credential", invokerId.toString());
-        Invoker invoker = requireInvoker(invokerId);
-        String secret = SECRET_PREFIX + HexFormat.of().formatHex(randomBytes());
+        requireInvoker(invokerId);
+        invokers.lock(invokerId);
+        if (invokers.hasActiveCredential(invokerId)) {
+            throw new InvokerAccessException(HttpStatus.CONFLICT, "An active credential already exists. Rotate it to issue a replacement.");
+        }
+        return insertCredential(requireInvoker(invokerId), "invoker.credential-issued");
+    }
+
+    /**
+     * 重新生成：作废该 Key 上每一把仍有效的凭证，再签发一把新的。
+     * 绑定和别名不变。同一时刻只留一把有效凭证。明文只出现在返回值里。
+     *
+     * @param invokerId 调用方
+     * @return 一次性明文新凭证
+     */
+    @Transactional
+    public IssuedInvokerCredential rotate(UUID invokerId) {
+        authorizer.require("rotate", "invoker-credential", invokerId.toString());
+        requireInvoker(invokerId);
+        invokers.lock(invokerId);
         Instant now = Instant.now(clock);
-        UUID credentialId = ids.get();
-        invokers.insertCredential(credentialId, invokerId, sha256(secret), now);
-        audits.append(ids.get(), actor(), "invoker.credential-issued", "invoker", invokerId.toString(),
-                details("credentialId", credentialId.toString()), now);
-        return new IssuedInvokerCredential(credentialId, invoker, secret);
+        invokers.revokeActiveCredentials(invokerId, now);
+        return insertCredential(requireInvoker(invokerId), "invoker.credential-rotated");
+    }
+
+    /**
+     * 按创建时间新到旧列出调用方。不含密钥。
+     *
+     * @return 列表
+     */
+    public List<InvokerSummary> list() {
+        authorizer.require("read", "invoker", "list");
+        return invokers.list();
+    }
+
+    /**
+     * 修改别名。规则与创建相同。不轮换凭证，不改绑定。
+     *
+     * @param invokerId 调用方
+     * @param subject   新别名
+     * @return 更新后的调用方
+     */
+    @Transactional
+    public Invoker rename(UUID invokerId, String subject) {
+        authorizer.require("update", "invoker", invokerId.toString());
+        InvokerSubjects.requireValid(subject);
+        requireInvoker(invokerId);
+        Instant now = Instant.now(clock);
+        if (!invokers.updateSubject(invokerId, subject)) {
+            throw new ResourceNotFoundException("invoker");
+        }
+        audits.append(ids.get(), actor(), "invoker.renamed", "invoker", invokerId.toString(),
+                details("subject", subject), now);
+        return requireInvoker(invokerId);
+    }
+
+    /**
+     * 拿掉一条 Deployment 开通。不取消已创建的 Run。
+     *
+     * @param invokerId    调用方
+     * @param deploymentId Deployment
+     * @return 更新后的调用方
+     */
+    @Transactional
+    public Invoker unbind(UUID invokerId, UUID deploymentId) {
+        authorizer.require("update", "invoker", invokerId.toString());
+        requireInvoker(invokerId);
+        platform.findDeployment(deploymentId).orElseThrow(() -> new ResourceNotFoundException("deployment"));
+        Instant now = Instant.now(clock);
+        if (!invokers.deleteBinding(invokerId, deploymentId)) {
+            throw new ResourceNotFoundException("invoker deployment binding");
+        }
+        audits.append(ids.get(), actor(), "invoker.deployment-unbound", "invoker", invokerId.toString(),
+                details("deploymentId", deploymentId.toString()), now);
+        return requireInvoker(invokerId);
     }
 
     /**
@@ -164,6 +233,23 @@ public class InvokerService {
      */
     public boolean isBound(UUID invokerId, UUID deploymentId) {
         return invokers.isBound(invokerId, deploymentId);
+    }
+
+    /**
+     * 写入新哈希和末四位并返回明文。调用方已持有事务和行锁。审计只记 credentialId。
+     *
+     * @param invoker 当前调用方
+     * @param action  审计动作
+     * @return 一次性明文凭证
+     */
+    private IssuedInvokerCredential insertCredential(Invoker invoker, String action) {
+        String secret = SECRET_PREFIX + HexFormat.of().formatHex(randomBytes());
+        Instant now = Instant.now(clock);
+        UUID credentialId = ids.get();
+        invokers.insertCredential(credentialId, invoker.id(), sha256(secret), secret.substring(secret.length() - 4), now);
+        audits.append(ids.get(), actor(), action, "invoker", invoker.id().toString(),
+                details("credentialId", credentialId.toString()), now);
+        return new IssuedInvokerCredential(credentialId, invoker, secret);
     }
 
     private Invoker requireInvoker(UUID id) {

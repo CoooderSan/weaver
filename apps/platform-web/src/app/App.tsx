@@ -9,6 +9,7 @@ import { AgentDetailPage, DeploymentDetailPage, RuntimeDetailPage } from '../pag
 import { createQueryClient } from './query';
 import { I18nProvider } from '../i18n';
 import { AgentTemplatesPage, AgentTemplateDetailPage, AgentTemplateVersionPage } from '../pages/AgentTemplatePages';
+import { InvokerDetailPage, InvokersPage } from '../pages/InvokerPages';
 
 const router = createBrowserRouter([
   {
@@ -23,6 +24,8 @@ const router = createBrowserRouter([
       { path: 'agents/:agentId', element: <AgentDetailPage /> },
       { path: 'deployments', element: <DeploymentsPage /> },
       { path: 'deployments/:deploymentId', element: <DeploymentDetailPage /> },
+      { path: 'invokers', element: <InvokersPage /> },
+      { path: 'invokers/:invokerId', element: <InvokerDetailPage /> },
       { path: 'runtimes', element: <RuntimesPage /> },
       { path: 'runtimes/:runtimeId', element: <RuntimeDetailPage /> },
       { path: 'conversations', element: <ConversationsPage /> },

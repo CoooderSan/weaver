@@ -2,12 +2,16 @@ package io.ecochain.weaver.platform.interfaces.http;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import io.ecochain.weaver.platform.infrastructure.persistence.repository.JdbcInvokerRepository;
+import org.flywaydb.core.Flyway;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
+import org.springframework.boot.test.autoconfigure.web.servlet.MockMvcPrint;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.datasource.DriverManagerDataSource;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
@@ -16,19 +20,23 @@ import org.testcontainers.containers.PostgreSQLContainer;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 
+import java.sql.Timestamp;
+import java.time.Instant;
 import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 /**
  * Issue #22：外部调用入口的凭证绑定、幂等隔离与完整调用链，含 401/403 拒绝记录。
  */
 @SpringBootTest
-@AutoConfigureMockMvc
+@AutoConfigureMockMvc(print = MockMvcPrint.NONE)
 @ActiveProfiles("local")
 @Testcontainers(disabledWithoutDocker = true)
 class InvokerCredentialIntegrationTest {
@@ -63,7 +71,8 @@ class InvokerCredentialIntegrationTest {
         JsonNode stored = json.readTree(mvc.perform(get("/api/v1/invokers/" + issued.invokerId())
                         .header("Authorization", "Bearer " + USER))
                 .andExpect(status().isOk()).andReturn().getResponse().getContentAsString());
-        assertThat(stored.toString()).doesNotContain(issued.secret(), "wvk_", "Bearer");
+        assertOmitsSensitiveText(stored.toString(), issued.secret(), "Bearer");
+        assertSecretHint(stored, issued.secret());
         assertThat(stored.path("deploymentIds").get(0).asText()).isEqualTo(deploymentId.toString());
 
         Long dispatchBefore = jdbc.queryForObject("SELECT count(*) FROM outbox_event WHERE event_type='run.dispatch'",
@@ -87,15 +96,15 @@ class InvokerCredentialIntegrationTest {
 
         String runBody = invoke(deploymentId, "allowed", issued.secret(), "{\"prompt\":\"ok\"}")
                 .andExpect(status().isCreated()).andReturn().getResponse().getContentAsString();
+        assertOmitsSensitiveText(runBody, issued.secret());
         String runId = json.readTree(runBody).path("id").asText();
         String runtimeId = json.readTree(runBody).path("runtimeId").asText();
-        assertThat(runBody).doesNotContain(issued.secret());
         JsonNode evidence = json.readTree(jdbc.queryForObject(
                 "SELECT evidence::text FROM run_caller_evidence WHERE run_id=?",
                 String.class, UUID.fromString(runId)));
+        assertOmitsSensitiveText(evidence.toString(), issued.secret());
         assertThat(evidence.path("authorization").path("decision").asText()).isEqualTo("allow");
         assertThat(evidence.path("invokerId").asText()).isEqualTo(issued.invokerId().toString());
-        assertThat(evidence.toString()).doesNotContain(issued.secret());
 
         mvc.perform(put("/api/v1/deployments/" + deploymentId + "/invocation-key")
                         .header("Authorization", "Bearer " + USER)
@@ -108,7 +117,7 @@ class InvokerCredentialIntegrationTest {
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"input\":{}}"))
                 .andExpect(status().isCreated()).andReturn().getResponse().getContentAsString();
-        assertThat(byKeyBody).doesNotContain(issued.secret());
+        assertOmitsSensitiveText(byKeyBody, issued.secret());
         JsonNode byKeyMissing = json.readTree(mvc.perform(post("/api/v1/invocations/by-key/billing-bot-key/runs")
                         .header("Idempotency-Key", "by-key-missing")
                         .contentType(MediaType.APPLICATION_JSON)
@@ -144,6 +153,7 @@ class InvokerCredentialIntegrationTest {
         JsonNode chain = json.readTree(mvc.perform(get("/api/v1/runs/" + runId + "/events")
                         .header("X-Weaver-Invoker-Credential", issued.secret()))
                 .andExpect(status().isOk()).andReturn().getResponse().getContentAsString());
+        assertOmitsSensitiveText(chain.toString(), issued.secret(), "wvk_", "Bearer", "password");
         assertThat(chain.path("events")).hasSize(3);
         JsonNode started = chain.path("events").get(0);
         JsonNode completed = chain.path("events").get(1);
@@ -164,7 +174,6 @@ class InvokerCredentialIntegrationTest {
         assertThat(completed.path("payload").path("decision").asText()).isEqualTo("allow");
         assertThat(denied.path("type").asText()).isEqualTo("tool.authorization.denied");
         assertThat(denied.path("payload").path("matched").path("reason").asText()).isEqualTo("not-in-allowlist");
-        assertThat(chain.toString()).doesNotContain(issued.secret(), "wvk_", "Bearer", "password");
     }
 
     @Test
@@ -226,6 +235,257 @@ class InvokerCredentialIntegrationTest {
                 Long.class)).isEqualTo(dispatchBefore);
     }
 
+    @Test
+    void listIsNewestFirstWithBoundCountAndNoSecret() throws Exception {
+        UUID olderDeployment = seedLegacyDeployment("list-older");
+        UUID newerDeployment = seedLegacyDeployment("list-newer");
+        InvokerHttpSupport.Issued older = InvokerHttpSupport.issueAndBind(mvc, json, USER, olderDeployment, "list-older-alias");
+        InvokerHttpSupport.Issued newer = InvokerHttpSupport.issueAndBind(mvc, json, USER, newerDeployment, "list-newer-alias");
+        jdbc.update("UPDATE invoker SET created_at=? WHERE id=?",
+                Timestamp.from(Instant.parse("2020-01-01T00:00:00Z")), older.invokerId());
+        jdbc.update("UPDATE invoker SET created_at=? WHERE id=?",
+                Timestamp.from(Instant.parse("2024-01-01T00:00:00Z")), newer.invokerId());
+        mvc.perform(put("/api/v1/invokers/" + newer.invokerId() + "/deployments/" + olderDeployment)
+                        .header("Authorization", "Bearer " + USER))
+                .andExpect(status().isCreated());
+
+        String body = mvc.perform(get("/api/v1/invokers").header("Authorization", "Bearer " + USER))
+                .andExpect(status().isOk()).andReturn().getResponse().getContentAsString();
+        assertOmitsSensitiveText(body, older.secret(), newer.secret());
+        JsonNode items = json.readTree(body).path("items");
+        int newerAt = indexOf(items, newer.invokerId());
+        int olderAt = indexOf(items, older.invokerId());
+        assertThat(newerAt).isGreaterThanOrEqualTo(0);
+        assertThat(olderAt).isGreaterThan(newerAt);
+        JsonNode newerRow = items.get(newerAt);
+        assertThat(newerRow.path("subject").asText()).isEqualTo("list-newer-alias");
+        assertThat(newerRow.path("boundDeploymentCount").asInt()).isEqualTo(2);
+        assertThat(newerRow.path("deploymentIds")).hasSize(2);
+        assertSecretHint(newerRow, newer.secret());
+        assertSecretHint(items.get(olderAt), older.secret());
+        String detail = mvc.perform(get("/api/v1/invokers/" + newer.invokerId())
+                        .header("Authorization", "Bearer " + USER))
+                .andExpect(status().isOk()).andReturn().getResponse().getContentAsString();
+        assertOmitsSensitiveText(detail, newer.secret());
+        assertSecretHint(json.readTree(detail), newer.secret());
+    }
+
+    @Test
+    void renameKeepsSecretAndBindingsAndUpdatesCallChainSubject() throws Exception {
+        UUID deploymentId = seedLegacyDeployment("rename");
+        InvokerHttpSupport.Issued issued = InvokerHttpSupport.issueAndBind(mvc, json, USER, deploymentId, "before-rename");
+        String hashBefore = jdbc.queryForObject(
+                "SELECT secret_hash FROM invoker_credential WHERE invoker_id=? AND revoked_at IS NULL",
+                String.class, issued.invokerId());
+        Integer bindingsBefore = jdbc.queryForObject(
+                "SELECT count(*) FROM invoker_deployment_binding WHERE invoker_id=?",
+                Integer.class, issued.invokerId());
+
+        JsonNode renamed = json.readTree(mvc.perform(put("/api/v1/invokers/" + issued.invokerId())
+                        .header("Authorization", "Bearer " + USER)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"subject\":\"after-rename\"}"))
+                .andExpect(status().isOk()).andReturn().getResponse().getContentAsString());
+        assertOmitsSensitiveText(renamed.toString(), issued.secret());
+        assertThat(renamed.path("subject").asText()).isEqualTo("after-rename");
+        assertThat(renamed.path("deploymentIds").get(0).asText()).isEqualTo(deploymentId.toString());
+        assertSecretHint(renamed, issued.secret());
+        assertThat(jdbc.queryForObject(
+                "SELECT secret_hash FROM invoker_credential WHERE invoker_id=? AND revoked_at IS NULL",
+                String.class, issued.invokerId())).isEqualTo(hashBefore);
+        assertThat(jdbc.queryForObject(
+                "SELECT count(*) FROM invoker_deployment_binding WHERE invoker_id=?",
+                Integer.class, issued.invokerId())).isEqualTo(bindingsBefore);
+        assertThat(jdbc.queryForObject(
+                "SELECT count(*) FROM invoker_credential WHERE invoker_id=? AND revoked_at IS NULL",
+                Integer.class, issued.invokerId())).isEqualTo(1);
+
+        String runBody = invoke(deploymentId, "rename-still-valid", issued.secret())
+                .andExpect(status().isCreated()).andReturn().getResponse().getContentAsString();
+        String runId = json.readTree(runBody).path("id").asText();
+        JsonNode evidence = json.readTree(jdbc.queryForObject(
+                "SELECT evidence::text FROM run_caller_evidence WHERE run_id=?",
+                String.class, UUID.fromString(runId)));
+        assertOmitsSensitiveText(evidence.toString(), issued.secret());
+        assertThat(evidence.path("invokerSubject").asText()).isEqualTo("after-rename");
+    }
+
+    @Test
+    void rotateReplacesAllLegacyCredentialsWithoutHints() throws Exception {
+        String created = mvc.perform(post("/api/v1/invokers")
+                        .header("Authorization", "Bearer " + USER)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"subject\":\"legacy-credential\"}"))
+                .andExpect(status().isCreated()).andReturn().getResponse().getContentAsString();
+        UUID invokerId = UUID.fromString(json.readTree(created).path("id").asText());
+        jdbc.update("INSERT INTO invoker_credential(id, invoker_id, secret_hash, created_at) VALUES (?, ?, ?, ?)",
+                UUID.randomUUID(), invokerId, "7".repeat(64), Timestamp.from(Instant.now()));
+
+        jdbc.update("INSERT INTO invoker_credential(id, invoker_id, secret_hash, created_at) VALUES (?, ?, ?, ?)",
+                UUID.randomUUID(), invokerId, "8".repeat(64), Timestamp.from(Instant.now()));
+
+        String detailPath = "/api/v1/invokers/" + invokerId;
+        String before = mvc.perform(get(detailPath).header("Authorization", "Bearer " + USER))
+                .andExpect(status().isOk()).andReturn().getResponse().getContentAsString();
+        assertThat(json.readTree(before).has("currentSecretHint")).isFalse();
+
+        mvc.perform(post(detailPath + "/credentials").header("Authorization", "Bearer " + USER))
+                .andExpect(status().isConflict());
+        String rotated = mvc.perform(post(detailPath + "/credentials/rotate")
+                        .header("Authorization", "Bearer " + USER))
+                .andExpect(status().isCreated()).andReturn().getResponse().getContentAsString();
+        String secret = json.readTree(rotated).path("secret").asText();
+        String after = mvc.perform(get(detailPath).header("Authorization", "Bearer " + USER))
+                .andExpect(status().isOk()).andReturn().getResponse().getContentAsString();
+        assertOmitsSensitiveText(after, secret);
+        assertSecretHint(json.readTree(after), secret);
+        assertThat(jdbc.queryForObject(
+                "SELECT count(*) FROM invoker_credential WHERE invoker_id=? AND revoked_at IS NOT NULL",
+                Integer.class, invokerId)).isEqualTo(2);
+        assertThat(jdbc.queryForObject(
+                "SELECT count(*) FROM invoker_credential WHERE invoker_id=? AND revoked_at IS NULL",
+                Integer.class, invokerId)).isEqualTo(1);
+    }
+
+    @Test
+    void repeatIssueConflictsAndRotateReplacesCredential() throws Exception {
+        UUID deploymentId = seedLegacyDeployment("rotate");
+        InvokerHttpSupport.Issued first = InvokerHttpSupport.issueAndBind(mvc, json, USER, deploymentId, "rotate-alias");
+        mvc.perform(post("/api/v1/invokers/" + first.invokerId() + "/credentials")
+                        .header("Authorization", "Bearer " + USER))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.detail").value("An active credential already exists. Rotate it to issue a replacement."));
+        invoke(deploymentId, "issue-conflict-keeps-first-valid", first.secret()).andExpect(status().isCreated());
+
+        JsonNode rotated = json.readTree(mvc.perform(post("/api/v1/invokers/" + first.invokerId() + "/credentials/rotate")
+                        .header("Authorization", "Bearer " + USER))
+                .andExpect(status().isCreated()).andReturn().getResponse().getContentAsString());
+        String current = rotated.path("secret").asText();
+        assertThat(current.startsWith("wvk_") && !current.equals(first.secret()))
+                .as("rotated credential has the expected prefix and differs from the previous credential")
+                .isTrue();
+        assertThat(rotated.path("subject").asText()).isEqualTo("rotate-alias");
+        assertThat(jdbc.queryForObject(
+                "SELECT count(*) FROM invoker_credential WHERE invoker_id=? AND revoked_at IS NULL",
+                Integer.class, first.invokerId())).isEqualTo(1);
+        assertThat(jdbc.queryForObject(
+                "SELECT count(*) FROM invoker_credential WHERE invoker_id=? AND revoked_at IS NOT NULL",
+                Integer.class, first.invokerId())).isEqualTo(1);
+        String stored = mvc.perform(get("/api/v1/invokers/" + first.invokerId())
+                        .header("Authorization", "Bearer " + USER))
+                .andExpect(status().isOk()).andReturn().getResponse().getContentAsString();
+        assertOmitsSensitiveText(stored, first.secret(), current);
+        assertSecretHint(json.readTree(stored), current);
+        assertThat(jdbc.queryForObject(
+                "SELECT count(*) FROM audit_record WHERE resource_id=? AND action='invoker.credential-rotated'",
+                Integer.class, first.invokerId().toString())).isEqualTo(1);
+        String rotationAudit = jdbc.queryForObject(
+                "SELECT details::text FROM audit_record WHERE resource_id=? AND action='invoker.credential-rotated'",
+                String.class, first.invokerId().toString());
+        assertThat(json.readTree(rotationAudit).equals(
+                json.createObjectNode().put("credentialId", rotated.path("credentialId").asText())))
+                .as("rotation audit contains only the credential ID").isTrue();
+
+        JsonNode oldDenied = json.readTree(invoke(deploymentId, "rotated-old", first.secret())
+                .andExpect(status().isUnauthorized()).andReturn().getResponse().getContentAsString());
+        assertDeniedCallChain(oldDenied, USER, "invalid-credential", null, first.secret());
+        String allowed = invoke(deploymentId, "rotated-new", current)
+                .andExpect(status().isCreated()).andReturn().getResponse().getContentAsString();
+        assertOmitsSensitiveText(allowed, current);
+        assertThat(json.readTree(allowed).path("id").asText()).isNotBlank();
+    }
+
+    @Test
+    void unbindDeniesNewRunAndLeavesExistingRun() throws Exception {
+        UUID kept = seedLegacyDeployment("unbind-kept");
+        UUID dropped = seedLegacyDeployment("unbind-dropped");
+        InvokerHttpSupport.Issued issued = InvokerHttpSupport.issueAndBind(mvc, json, USER, kept, "unbind-alias");
+        mvc.perform(put("/api/v1/invokers/" + issued.invokerId() + "/deployments/" + dropped)
+                        .header("Authorization", "Bearer " + USER))
+                .andExpect(status().isCreated());
+        String beforeBody = invoke(dropped, "before-unbind", issued.secret())
+                .andExpect(status().isCreated()).andReturn().getResponse().getContentAsString();
+        UUID beforeId = UUID.fromString(json.readTree(beforeBody).path("id").asText());
+        jdbc.update("UPDATE platform_run SET status='RUNNING' WHERE id=?", beforeId);
+
+        JsonNode after = json.readTree(mvc.perform(delete("/api/v1/invokers/" + issued.invokerId()
+                        + "/deployments/" + dropped).header("Authorization", "Bearer " + USER))
+                .andExpect(status().isOk()).andReturn().getResponse().getContentAsString());
+        assertOmitsSensitiveText(after.toString(), issued.secret());
+        assertThat(after.path("deploymentIds").toString()).doesNotContain(dropped.toString());
+        assertThat(after.path("deploymentIds").toString()).contains(kept.toString());
+        assertThat(jdbc.queryForObject("SELECT status FROM platform_run WHERE id=?", String.class, beforeId))
+                .isEqualTo("RUNNING");
+
+        JsonNode denied = json.readTree(invoke(dropped, "after-unbind", issued.secret())
+                .andExpect(status().isForbidden()).andReturn().getResponse().getContentAsString());
+        assertDeniedCallChain(denied, USER, "not-bound", issued.invokerId(), issued.secret());
+        invoke(kept, "still-bound", issued.secret()).andExpect(status().isCreated());
+        assertThat(jdbc.queryForObject("SELECT status FROM platform_run WHERE id=?", String.class, beforeId))
+                .isEqualTo("RUNNING");
+
+        mvc.perform(put("/api/v1/invokers/" + issued.invokerId() + "/deployments/" + dropped)
+                        .header("Authorization", "Bearer " + USER))
+                .andExpect(status().isCreated());
+        mvc.perform(put("/api/v1/invokers/" + issued.invokerId() + "/deployments/" + dropped)
+                        .header("Authorization", "Bearer " + USER))
+                .andExpect(status().isOk());
+        invoke(dropped, "rebound", issued.secret()).andExpect(status().isCreated());
+    }
+
+    @Test
+    void upgradeRevokesSupersededCredentialsAndKeepsTheirHashes() {
+        String schema = "invoker_upgrade";
+        var migration = Flyway.configure()
+                .dataSource(POSTGRES.getJdbcUrl(), POSTGRES.getUsername(), POSTGRES.getPassword())
+                .schemas(schema);
+        migration.target("34").load().migrate();
+        var dataSource = new DriverManagerDataSource(POSTGRES.getJdbcUrl(), POSTGRES.getUsername(),
+                POSTGRES.getPassword());
+        dataSource.setSchema(schema);
+        var legacy = new JdbcTemplate(dataSource);
+        UUID invokerId = UUID.randomUUID();
+        Timestamp older = Timestamp.from(Instant.parse("2026-12-15T00:00:00Z"));
+        Timestamp newer = Timestamp.from(Instant.parse("2026-12-16T00:00:00Z"));
+        legacy.update("INSERT INTO invoker (id, subject, created_at) VALUES (?, ?, ?)",
+                invokerId, "legacy-invoker", older);
+        String olderHash = "a".repeat(64);
+        String tiedHash = "b".repeat(64);
+        String retainedHash = "c".repeat(64);
+        String insert = "INSERT INTO invoker_credential (id, invoker_id, secret_hash, created_at) VALUES (?, ?, ?, ?)";
+        legacy.update(insert, UUID.fromString("00000000-0000-0000-0000-000000000003"), invokerId, olderHash, older);
+        legacy.update(insert, UUID.fromString("00000000-0000-0000-0000-000000000001"), invokerId, tiedHash, newer);
+        legacy.update(insert, UUID.fromString("00000000-0000-0000-0000-000000000002"), invokerId, retainedHash, newer);
+        migration.target("36").load().migrate();
+        assertThat(legacy.queryForObject("SELECT count(*) FROM invoker_credential WHERE revoked_at IS NULL",
+                Long.class)).isEqualTo(3L);
+
+        migration.target("37").load().migrate();
+
+        assertThat(legacy.queryForObject("SELECT count(*) FROM invoker_credential WHERE revoked_at IS NULL",
+                Long.class)).isEqualTo(1L);
+        assertThat(legacy.queryForList("SELECT secret_hash FROM invoker_credential", String.class))
+                .containsExactlyInAnyOrder(olderHash, tiedHash, retainedHash);
+        var repository = new JdbcInvokerRepository(legacy);
+        assertThat(repository.findBySecretHash(olderHash)).isEmpty();
+        assertThat(repository.findBySecretHash(tiedHash)).isEmpty();
+        assertThat(repository.findBySecretHash(retainedHash)).hasValueSatisfying(invoker ->
+                assertThat(invoker.id()).isEqualTo(invokerId));
+    }
+
+    private static String secretHint(String secret) {
+        return "wvk_****" + secret.substring(secret.length() - 4);
+    }
+
+    private int indexOf(JsonNode items, UUID id) {
+        for (int index = 0; index < items.size(); index += 1) {
+            if (id.toString().equals(items.get(index).path("id").asText())) {
+                return index;
+            }
+        }
+        return -1;
+    }
+
     /**
      * 外部调用被拒后必须留下同链记录：FAILED、invocation.authorization.denied、无派发、无密钥。
      *
@@ -242,10 +502,12 @@ class InvokerCredentialIntegrationTest {
         JsonNode run = json.readTree(mvc.perform(get("/api/v1/runs/" + runId)
                         .header("Authorization", "Bearer " + userToken))
                 .andExpect(status().isOk()).andReturn().getResponse().getContentAsString());
+        assertOmitsSensitiveText(run.toString(), secret);
         assertThat(run.path("status").asText()).isEqualTo("failed");
         JsonNode chain = json.readTree(mvc.perform(get("/api/v1/runs/" + runId + "/events")
                         .header("Authorization", "Bearer " + userToken))
                 .andExpect(status().isOk()).andReturn().getResponse().getContentAsString());
+        assertOmitsSensitiveText(chain.toString(), secret, "wvk_", "Bearer");
         assertThat(chain.path("events")).hasSize(2);
         JsonNode started = chain.path("events").get(0);
         JsonNode denied = chain.path("events").get(1);
@@ -263,8 +525,17 @@ class InvokerCredentialIntegrationTest {
             assertThat(started.path("payload").path("caller").path("invokerId").asText())
                     .isEqualTo(invokerId.toString());
         }
-        assertThat(chain.toString()).doesNotContain(secret, "wvk_", "Bearer");
-        assertThat(run.toString()).doesNotContain(secret);
+    }
+
+    private static void assertSecretHint(JsonNode response, String secret) {
+        assertThat(response.path("currentSecretHint").asText().equals(secretHint(secret)))
+                .as("current credential hint matches the masked suffix").isTrue();
+    }
+
+    private static void assertOmitsSensitiveText(String actual, String... forbidden) {
+        for (String fragment : forbidden) {
+            assertThat(actual.contains(fragment)).as("response or evidence contains sensitive text").isFalse();
+        }
     }
 
     /**
