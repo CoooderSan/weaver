@@ -2,7 +2,7 @@ import { useI18n } from '../i18n';
 import { useEffect, useId, useRef, type ReactNode } from 'react';
 
 /** Shared modal boundary: keyboard containment, Escape and invoking-focus restoration. */
-export function Dialog({ children, title, eyebrow, onClose }: { readonly children: ReactNode; readonly title: string; readonly eyebrow?: string; readonly onClose: () => void }): JSX.Element {
+export function Dialog({ children, title, eyebrow, onClose, className }: { readonly children: ReactNode; readonly title: string; readonly eyebrow?: string; readonly onClose: () => void; readonly className?: string }): JSX.Element {
   const { t } = useI18n();
   const titleId = useId();
   const dialog = useRef<HTMLDivElement>(null);
@@ -38,5 +38,5 @@ export function Dialog({ children, title, eyebrow, onClose }: { readonly childre
       previous?.focus();
     };
   }, []);
-  return <div className="dialog-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) onClose(); }}><div ref={dialog} tabIndex={-1} role="dialog" aria-modal="true" aria-labelledby={titleId} className="dialog"><div className="dialog__header"><div>{eyebrow ? <span className="eyebrow">{eyebrow}</span> : null}<h2 id={titleId}>{title}</h2></div><button aria-label={t("Close dialog")} className="icon-button" type="button" onClick={onClose}>×</button></div>{children}</div></div>;
+  return <div className="dialog-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) onClose(); }}><div ref={dialog} tabIndex={-1} role="dialog" aria-modal="true" aria-labelledby={titleId} className={className ? `dialog ${className}` : 'dialog'}><div className="dialog__header"><div>{eyebrow ? <span className="eyebrow">{eyebrow}</span> : null}<h2 id={titleId}>{title}</h2></div><button aria-label={t("Close dialog")} className="icon-button" type="button" onClick={onClose}>×</button></div>{children}</div></div>;
 }

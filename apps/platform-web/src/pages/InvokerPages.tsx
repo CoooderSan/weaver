@@ -6,9 +6,10 @@ import { queryKeys } from '../api/query-keys';
 import { aliasError, invokerCallExample } from '../components/invoker-call-example';
 import { Dialog } from '../components/Dialog';
 import { PageHeader } from '../components/PageHeader';
-import { EmptyState, ErrorState, LoadingState } from '../components/States';
+import { ErrorState, LoadingState } from '../components/States';
 import { useNetworkOnline } from '../components/NetworkStatus';
 import { useI18n } from '../i18n';
+import './invoker-pages.css';
 
 export function InvokersPage(): JSX.Element {
   const { t } = useI18n();
@@ -19,24 +20,31 @@ export function InvokersPage(): JSX.Element {
   const [bindError, setBindError] = useState<unknown>(null);
   const keys = useQuery({ queryKey: queryKeys.invokers, queryFn: () => platformClient.listInvokers() });
   const items = keys.data?.items ?? [];
-  return <section>
+  return <section className="invoker-page">
     <PageHeader
       title={t('Call keys')}
       description={t('A call key is an alias, one current secret, and its Deployment grants.')}
       actions={<button className="button button--primary" type="button" onClick={() => setCreating(true)}>{t('Create call key')}</button>}
     />
-    <p className="api-warning">{t('Local only. This page is not production key distribution.')}</p>
-    {revealed ? <OneTimeSecret secret={revealed.secret} heading={t('New call key')} /> : null}
+    <p className="invoker-page__notice">{t('Local only. This page is not production key distribution.')}</p>
+    {revealed ? <OneTimeSecret secret={revealed.secret} heading={t('New call key')} invokerId={revealed.id} /> : null}
     {bindError ? <ErrorState error={bindError} /> : null}
-    {revealed ? <p><Link to={`/invokers/${revealed.id}`}>{t('Open call key')}</Link></p> : null}
-    {keys.isPending ? <LoadingState label={t('Loading call keys')} /> : null}
-    {keys.isError ? <ErrorState error={keys.error} retry={() => void keys.refetch()} /> : null}
-    {!keys.isPending && !keys.isError && items.length === 0 ? <div className="surface"><EmptyState eyebrow={t('Call keys')} title={t('No call keys yet')} description={t('Create an alias, then bind one or more Deployments.')} action={<button className="button button--secondary" type="button" onClick={() => setCreating(true)}>{t('Create call key')}</button>} /></div> : null}
-    {items.length > 0 ? <div className="surface surface--table">
-      <div className="surface__bar"><strong>{t('Call keys')}</strong><span>{items.length}</span></div>
-      <div className="resource-row" aria-hidden="true"><span>{t('Alias')}</span><span>{t('Bound Deployment count')}</span></div>
-      {items.map((item) => <Link className="resource-row" key={item.id} to={`/invokers/${item.id}`}><span><strong>{item.subject}</strong></span><span>{item.boundDeploymentCount}</span></Link>)}
-    </div> : null}
+    <div className="surface invoker-table-panel">
+      <table className="invoker-table invoker-table--keys" aria-label={t('Call keys')}>
+        <thead><tr><th scope="col">{t('Alias')}</th><th scope="col">{t('Bound Deployment count')}</th></tr></thead>
+        <tbody>
+          {items.map((item) => <tr className="invoker-table__linked-row" key={item.id}>
+            <th scope="row"><Link className="invoker-table__link" to={`/invokers/${item.id}`}>{item.subject}</Link></th>
+            <td>{item.boundDeploymentCount}</td>
+          </tr>)}
+          {keys.isPending || keys.isError || items.length === 0 ? <tr><td className="invoker-table__state" colSpan={2}>
+            {keys.isPending ? <LoadingState label={t('Loading call keys')} /> : keys.isError
+              ? <ErrorState error={keys.error} retry={() => void keys.refetch()} />
+              : <div className="invoker-empty"><strong>{t('No call keys yet')}</strong><p>{t('Create an alias, then bind one or more Deployments.')}</p></div>}
+          </td></tr> : null}
+        </tbody>
+      </table>
+    </div>
     {creating ? <CreateCallKeyDialog online={online} onClose={() => setCreating(false)} onCreated={(created) => {
       setRevealed({ id: created.id, secret: created.secret });
       setBindError(created.bindError);
@@ -81,33 +89,46 @@ export function InvokerDetailPage(): JSX.Element {
   if (key.isPending) return <LoadingState label={t('Loading call key')} />;
   if (key.isError) return <ErrorState error={key.error} retry={() => void key.refetch()} />;
   const names = new Map((deployments.data?.items ?? []).map((item) => [item.id, item.name]));
-  return <section>
+  return <section className="invoker-page">
     <PageHeader
       title={key.data.subject}
-      description={t('A call key is an alias, one current secret, and its Deployment grants.')}
+      description={t('Local only. This page is not production key distribution.')}
       meta={<Link to="/invokers">{t('← Call keys')}</Link>}
-      actions={<>
-        <button className="button button--secondary" type="button" onClick={() => setRenaming(true)}>{t('Rename alias')}</button>
-        <button className="button button--secondary" type="button" onClick={() => setBinding(true)}>{t('Bind')}</button>
-        <button className="button button--primary" type="button" onClick={() => setConfirmRotate(true)}>{t('Regenerate')}</button>
-      </>}
+      actions={<button className="button button--secondary" type="button" onClick={() => setRenaming(true)}>{t('Rename alias')}</button>}
     />
-    <p className="api-warning">{t('Local only. This page is not production key distribution.')}</p>
-    <p className="muted-copy">{t('The current secret is not shown again.')}</p>
     {revealed ? <OneTimeSecret secret={revealed} heading={t('Regenerated key')} /> : null}
-    {rotate.isError ? <ErrorState error={rotate.error} /> : null}
-    <section className="surface info-panel" aria-label={t('Authorized Deployments')}>
-      <h2>{t('Authorized Deployments')}</h2>
-      {key.data.deploymentIds.length === 0 ? <p>{t('No Deployments bound. Every new call returns 403 until you bind one.')}</p> : null}
-      {key.data.deploymentIds.map((deploymentId) => <div className="resource-row" key={deploymentId}>
-        <span><strong>{names.get(deploymentId) ?? deploymentId}</strong><small className="mono">{deploymentId}</small></span>
-        <button className="button button--secondary" type="button" onClick={() => setUnbindId(deploymentId)}>{t('Unbind')}</button>
-      </div>)}
-    </section>
-    <section className="surface info-panel" aria-label={t('Integrator example')}>
-      <h2>{t('Integrator example')}</h2>
-      <p>{t('Call the invocations API with header X-Weaver-Invoker-Credential. Do not send the admin user token.')}</p>
-      {key.data.deploymentIds.map((deploymentId) => <CopyBlock key={deploymentId} label={t('Create Run request')} value={invokerCallExample(deploymentId)} />)}
+    <div className="invoker-settings">
+      <section className="surface" aria-label={t('Authorized Deployments')}>
+        <div className="invoker-panel__header">
+          <h2>{t('Authorized Deployments')}</h2>
+          <button className="button button--primary" type="button" onClick={() => setBinding(true)}>{t('Bind')}</button>
+        </div>
+        {key.data.deploymentIds.length === 0 ? <p className="invoker-panel__body">{t('No Deployments bound. Every new call returns 403 until you bind one.')}</p> : <ul className="invoker-grants">
+          {key.data.deploymentIds.map((deploymentId) => <li key={deploymentId}>
+            <span className="invoker-identity">
+              <strong>{names.get(deploymentId) ?? deploymentId}</strong>
+              {names.has(deploymentId) ? <small className="mono">{deploymentId}</small> : null}
+            </span>
+            <button className="button button--secondary" type="button" onClick={() => setUnbindId(deploymentId)}>{t('Unbind')}</button>
+          </li>)}
+        </ul>}
+      </section>
+      <section className="surface" aria-label={t('Credential')}>
+        <div className="invoker-panel__header">
+          <h2>{t('Credential')}</h2>
+          <button className="button button--secondary" type="button" onClick={() => setConfirmRotate(true)}>{t('Regenerate')}</button>
+        </div>
+        <p className="invoker-panel__body">{t('The current secret is not shown again.')}</p>
+      </section>
+    </div>
+    <section className="surface" aria-label={t('Integrator example')}>
+      <div className="invoker-panel__header"><h2>{t('Integrator example')}</h2></div>
+      <div className="invoker-panel__body">
+        <p>{t('Call the invocations API with header X-Weaver-Invoker-Credential. Do not send the admin user token.')}</p>
+        {key.data.deploymentIds.map((deploymentId) => (
+          <CopyBlock key={deploymentId} label={t('Create Run request')} name={names.get(deploymentId) ?? deploymentId} value={invokerCallExample(deploymentId)} />
+        ))}
+      </div>
     </section>
     {renaming ? <RenameDialog subject={key.data.subject} pending={!online} onClose={() => setRenaming(false)} onSave={async (subject) => {
       await platformClient.renameInvoker(invokerId, { subject });
@@ -115,38 +136,43 @@ export function InvokerDetailPage(): JSX.Element {
       await refresh();
     }} /> : null}
     {binding ? <BindDialog deploymentIds={key.data.deploymentIds} onClose={() => setBinding(false)} onBound={async () => { setBinding(false); await refresh(); }} invokerId={invokerId} /> : null}
-    {confirmRotate ? <Dialog title={t('Confirm regenerate')} onClose={() => { if (!rotate.isPending) setConfirmRotate(false); }}>
+    {confirmRotate ? <Dialog className="invoker-dialog" title={t('Confirm regenerate')} onClose={() => { if (!rotate.isPending) setConfirmRotate(false); }}>
       <p>{t('Regenerating issues a new secret and immediately revokes the previous one. The alias and bindings stay.')}</p>
-      <div className="form-actions">
+      {rotate.isError ? <ErrorState error={rotate.error} /> : null}
+      <div className="dialog__actions">
         <button className="button button--secondary" type="button" data-initial-focus="true" disabled={rotate.isPending} onClick={() => setConfirmRotate(false)}>{t('Cancel')}</button>
-        <button className="button button--primary" type="button" disabled={rotate.isPending || !online} onClick={() => rotate.mutate()}>{rotate.isPending ? t('Saving…') : t('Regenerate')}</button>
+        <button className="button button--danger" type="button" disabled={rotate.isPending || !online} onClick={() => rotate.mutate()}>{rotate.isPending ? t('Saving…') : t('Regenerate')}</button>
       </div>
     </Dialog> : null}
-    {unbindId ? <Dialog title={t('Confirm unbind')} onClose={() => { if (!unbind.isPending) setUnbindId(null); }}>
+    {unbindId ? <Dialog className="invoker-dialog" title={t('Confirm unbind')} onClose={() => { if (!unbind.isPending) setUnbindId(null); }}>
       <p>{t('Unbind removes this Deployment from the key. A Run already in progress continues. A new call returns 403.')}</p>
-      <p className="mono">{names.get(unbindId) ?? unbindId}</p>
+      <p className="invoker-dialog__target">{names.get(unbindId) ?? unbindId}</p>
       {unbind.isError ? <ErrorState error={unbind.error} /> : null}
-      <div className="form-actions">
+      <div className="dialog__actions">
         <button className="button button--secondary" type="button" data-initial-focus="true" disabled={unbind.isPending} onClick={() => setUnbindId(null)}>{t('Cancel')}</button>
-        <button className="button button--primary" type="button" disabled={unbind.isPending || !online} onClick={() => unbind.mutate(unbindId)}>{unbind.isPending ? t('Saving…') : t('Unbind')}</button>
+        <button className="button button--danger" type="button" disabled={unbind.isPending || !online} onClick={() => unbind.mutate(unbindId)}>{unbind.isPending ? t('Saving…') : t('Unbind')}</button>
       </div>
     </Dialog> : null}
   </section>;
 }
 
-function OneTimeSecret({ secret, heading }: { readonly secret: string; readonly heading: string }): JSX.Element {
+function OneTimeSecret({ secret, heading, invokerId }: { readonly secret: string; readonly heading: string; readonly invokerId?: string }): JSX.Element {
   const { t } = useI18n();
-  return <section className="surface info-panel" aria-label={heading}>
-    <h2>{heading}</h2>
-    <p className="api-warning">{t('The secret is shown only once. It cannot be shown again after you leave this page.')}</p>
-    <CopyBlock label={t('Call key')} value={secret} />
+  return <section className="surface invoker-secret" aria-label={heading}>
+    <div className="invoker-panel__header"><h2>{heading}</h2></div>
+    <div className="invoker-panel__body">
+      <p>{t('The secret is shown only once. It cannot be shown again after you leave this page.')}</p>
+      <CopyBlock label={t('Call key')} value={secret} secret />
+      {invokerId ? <Link className="button button--secondary" to={`/invokers/${invokerId}`}>{t('Open call key')}</Link> : null}
+    </div>
   </section>;
 }
 
-function CopyBlock({ label, value }: { readonly label: string; readonly value: string }): JSX.Element {
+function CopyBlock({ label, name, value, secret = false }: { readonly label: string; readonly name?: string; readonly value: string; readonly secret?: boolean }): JSX.Element {
   const { t } = useI18n();
   const field = useRef<HTMLTextAreaElement>(null);
   const [status, setStatus] = useState<'idle' | 'copied' | 'failed'>('idle');
+  useEffect(() => { setStatus('idle'); }, [value]);
   const copy = async (): Promise<void> => {
     try {
       await navigator.clipboard.writeText(value);
@@ -158,9 +184,45 @@ function CopyBlock({ label, value }: { readonly label: string; readonly value: s
     }
   };
   return <div className="api-example">
-    <div className="api-example__heading"><strong>{label}</strong><button className="button button--secondary" type="button" aria-label={t('Copy {label}', { label })} onClick={() => void copy()}>{t('Copy')}</button></div>
+    <div className="api-example__heading">
+      <span className="invoker-identity"><strong>{label}</strong>{name ? <small>{name}</small> : null}</span>
+      <button className="button button--secondary" type="button" aria-label={t('Copy {label}', { label })} onClick={() => void copy()}>{t('Copy')}</button>
+    </div>
     <textarea ref={field} className="api-example__code mono" readOnly wrap="off" aria-label={label} value={value} rows={Math.min(12, value.split('\n').length)} />
-    <p role="status" className="muted-copy">{status === 'copied' ? t('Copied to clipboard.') : status === 'failed' ? t('Copy unavailable. The text is selected; copy it manually.') : t('Copy the secret before leaving. It is not stored in the browser.')}</p>
+    <p role="status" className="muted-copy">{status === 'copied' ? t('Copied to clipboard.') : status === 'failed' ? t('Copy unavailable. The text is selected; copy it manually.') : secret ? t('Copy the secret before leaving. It is not stored in the browser.') : ''}</p>
+  </div>;
+}
+
+function AliasField({ value, invalid, onChange }: {
+  readonly value: string;
+  readonly invalid: ReturnType<typeof aliasError>;
+  readonly onChange: (value: string) => void;
+}): JSX.Element {
+  const { t } = useI18n();
+  const inputId = useId();
+  const errorId = useId();
+  return <div className="field invoker-alias">
+    <label htmlFor={inputId}>{t('Alias')}</label>
+    <input id={inputId} value={value} autoComplete="off" aria-invalid={invalid !== null} aria-describedby={invalid ? errorId : undefined} onChange={(event) => onChange(event.target.value)} />
+    {invalid ? <p className="inline-error" id={errorId} role="alert">
+      {invalid === 'empty' ? t('Alias is required.') : t('Alias must be 1–128 characters and must not contain control characters.')}
+    </p> : null}
+  </div>;
+}
+
+function DeploymentOptions({ items, selected, onChange }: {
+  readonly items: readonly { readonly id: string; readonly name: string }[];
+  readonly selected: readonly string[];
+  readonly onChange: (ids: readonly string[]) => void;
+}): JSX.Element | null {
+  if (items.length === 0) return null;
+  return <div className="invoker-options">
+    {items.map(({ id, name }) => <label key={id}>
+      <input type="checkbox" checked={selected.includes(id)} onChange={(event) => {
+        onChange(event.target.checked ? [...selected, id] : selected.filter((selectedId) => selectedId !== id));
+      }} />
+      <span>{name}</span>
+    </label>)}
   </div>;
 }
 
@@ -170,7 +232,6 @@ function CreateCallKeyDialog({ online, onClose, onCreated }: {
   readonly onCreated: (created: { readonly id: string; readonly secret: string; readonly bindError: unknown }) => void;
 }): JSX.Element {
   const { t } = useI18n();
-  const aliasId = useId();
   const [alias, setAlias] = useState('');
   const [selected, setSelected] = useState<readonly string[]>([]);
   const [invalid, setInvalid] = useState<'empty' | 'invalid' | null>(null);
@@ -195,28 +256,25 @@ function CreateCallKeyDialog({ online, onClose, onCreated }: {
   const submit = (): void => {
     const problem = aliasError(alias);
     setInvalid(problem);
-    if (problem || create.isPending) return;
+    if (problem || create.isPending || !online) return;
     create.mutate();
   };
-  return <Dialog title={t('Create call key')} onClose={() => { if (!create.isPending) onClose(); }}>
-    <label htmlFor={aliasId}>{t('Alias')}</label>
-    <input id={aliasId} value={alias} autoComplete="off" aria-invalid={invalid !== null} onChange={(event) => { setAlias(event.target.value); setInvalid(null); }} />
-    {invalid === 'empty' ? <p role="alert">{t('Alias is required.')}</p> : null}
-    {invalid === 'invalid' ? <p role="alert">{t('Alias must be 1–128 characters and must not contain control characters.')}</p> : null}
-    <fieldset>
-      <legend>{t('Deployments to bind now')}</legend>
-      <p className="muted-copy">{t('Leave every Deployment unchecked to bind later. With no binding, every new call returns 403.')}</p>
-      {deployments.isPending ? <LoadingState label={t('Loading deployments')} /> : null}
-      {deployments.isError ? <ErrorState error={deployments.error} retry={() => void deployments.refetch()} /> : null}
-      {(deployments.data?.items ?? []).map((deployment) => <label key={deployment.id}><input type="checkbox" checked={selected.includes(deployment.id)} onChange={(event) => {
-        setSelected((current) => event.target.checked ? [...current, deployment.id] : current.filter((id) => id !== deployment.id));
-      }} /> {deployment.name}</label>)}
-    </fieldset>
-    {create.isError ? <ErrorState error={create.error} /> : null}
-    <div className="form-actions">
-      <button className="button button--secondary" type="button" disabled={create.isPending} onClick={onClose}>{t('Cancel')}</button>
-      <button className="button button--primary" type="button" disabled={create.isPending || !online} onClick={submit}>{create.isPending ? t('Saving…') : t('Create call key')}</button>
-    </div>
+  return <Dialog className="invoker-dialog" title={t('Create call key')} onClose={() => { if (!create.isPending) onClose(); }}>
+    <form onSubmit={(event) => { event.preventDefault(); submit(); }}>
+      <AliasField value={alias} invalid={invalid} onChange={(value) => { setAlias(value); setInvalid(null); }} />
+      <fieldset>
+        <legend>{t('Deployments to bind now')}</legend>
+        <p className="muted-copy">{t('Leave every Deployment unchecked to bind later. With no binding, every new call returns 403.')}</p>
+        {deployments.isPending ? <LoadingState label={t('Loading deployments')} /> : null}
+        {deployments.isError ? <ErrorState error={deployments.error} retry={() => void deployments.refetch()} /> : null}
+        <DeploymentOptions items={deployments.data?.items ?? []} selected={selected} onChange={setSelected} />
+      </fieldset>
+      {create.isError ? <ErrorState error={create.error} /> : null}
+      <div className="dialog__actions">
+        <button className="button button--secondary" type="button" disabled={create.isPending} onClick={onClose}>{t('Cancel')}</button>
+        <button className="button button--primary" type="submit" disabled={create.isPending || !online}>{create.isPending ? t('Saving…') : t('Create call key')}</button>
+      </div>
+    </form>
   </Dialog>;
 }
 
@@ -227,7 +285,6 @@ function RenameDialog({ subject, pending, onClose, onSave }: {
   readonly onSave: (subject: string) => Promise<void>;
 }): JSX.Element {
   const { t } = useI18n();
-  const inputId = useId();
   const [alias, setAlias] = useState(subject);
   const [invalid, setInvalid] = useState<'empty' | 'invalid' | null>(null);
   const [error, setError] = useState<unknown>(null);
@@ -235,7 +292,7 @@ function RenameDialog({ subject, pending, onClose, onSave }: {
   const save = async (): Promise<void> => {
     const problem = aliasError(alias);
     setInvalid(problem);
-    if (problem) return;
+    if (problem || saving || pending) return;
     setSaving(true);
     try {
       await onSave(alias);
@@ -244,16 +301,15 @@ function RenameDialog({ subject, pending, onClose, onSave }: {
       setSaving(false);
     }
   };
-  return <Dialog title={t('Rename alias')} onClose={() => { if (!saving) onClose(); }}>
-    <label htmlFor={inputId}>{t('Alias')}</label>
-    <input id={inputId} value={alias} autoComplete="off" aria-invalid={invalid !== null} onChange={(event) => { setAlias(event.target.value); setInvalid(null); }} />
-    {invalid === 'empty' ? <p role="alert">{t('Alias is required.')}</p> : null}
-    {invalid === 'invalid' ? <p role="alert">{t('Alias must be 1–128 characters and must not contain control characters.')}</p> : null}
-    {error ? <ErrorState error={error} /> : null}
-    <div className="form-actions">
-      <button className="button button--secondary" type="button" disabled={saving} onClick={onClose}>{t('Cancel')}</button>
-      <button className="button button--primary" type="button" disabled={saving || pending} onClick={() => void save()}>{saving ? t('Saving…') : t('Save alias')}</button>
-    </div>
+  return <Dialog className="invoker-dialog" title={t('Rename alias')} onClose={() => { if (!saving) onClose(); }}>
+    <form onSubmit={(event) => { event.preventDefault(); void save(); }}>
+      <AliasField value={alias} invalid={invalid} onChange={(value) => { setAlias(value); setInvalid(null); }} />
+      {error ? <ErrorState error={error} /> : null}
+      <div className="dialog__actions">
+        <button className="button button--secondary" type="button" disabled={saving} onClick={onClose}>{t('Cancel')}</button>
+        <button className="button button--primary" type="submit" disabled={saving || pending}>{saving ? t('Saving…') : t('Save alias')}</button>
+      </div>
+    </form>
   </Dialog>;
 }
 
@@ -282,15 +338,13 @@ function BindDialog({ invokerId, deploymentIds, onClose, onBound }: {
       setSaving(false);
     }
   };
-  return <Dialog title={t('Bind')} onClose={() => { if (!saving) onClose(); }}>
+  return <Dialog className="invoker-dialog" title={t('Bind')} onClose={() => { if (!saving) onClose(); }}>
     {deployments.isPending ? <LoadingState label={t('Loading deployments')} /> : null}
     {deployments.isError ? <ErrorState error={deployments.error} retry={() => void deployments.refetch()} /> : null}
-    {available.length === 0 && !deployments.isPending ? <p>{t('Every Deployment is already bound.')}</p> : null}
-    {available.map((deployment) => <label key={deployment.id}><input type="checkbox" checked={selected.includes(deployment.id)} onChange={(event) => {
-      setSelected((current) => event.target.checked ? [...current, deployment.id] : current.filter((id) => id !== deployment.id));
-    }} /> {deployment.name}</label>)}
+    {available.length === 0 && deployments.isSuccess ? <p>{t('Every Deployment is already bound.')}</p> : null}
+    <DeploymentOptions items={available} selected={selected} onChange={setSelected} />
     {error ? <ErrorState error={error} /> : null}
-    <div className="form-actions">
+    <div className="dialog__actions">
       <button className="button button--secondary" type="button" data-initial-focus="true" disabled={saving} onClick={onClose}>{t('Cancel')}</button>
       <button className="button button--primary" type="button" disabled={saving || !online || selected.length === 0} onClick={() => void save()}>{saving ? t('Saving…') : t('Bind')}</button>
     </div>

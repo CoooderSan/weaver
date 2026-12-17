@@ -64,7 +64,10 @@ describe('call key console', () => {
     Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } });
     renderConsole('/invokers');
 
-    await screen.findByText('No call keys yet');
+    const table = await screen.findByRole('table', { name: 'Call keys' });
+    expect(within(table).getByRole('columnheader', { name: 'Alias' })).toBeTruthy();
+    expect(within(table).getByRole('columnheader', { name: 'Bound Deployment count' })).toBeTruthy();
+    await within(table).findByText('No call keys yet');
     await userEvent.click(screen.getAllByRole('button', { name: 'Create call key' })[0]!);
     await userEvent.type(screen.getByLabelText('Alias'), 'billing-bot');
     await userEvent.click(screen.getByRole('checkbox', { name: 'Billing' }));
@@ -77,6 +80,9 @@ describe('call key console', () => {
     expect(create).toHaveBeenCalledTimes(1);
     expect(issue).toHaveBeenCalledTimes(1);
     expect(rotate).not.toHaveBeenCalled();
+    const row = await within(table).findByRole('row', { name: 'billing-bot 1' });
+    expect(within(row).getByRole('link', { name: 'billing-bot' }).getAttribute('href')).toBe(`/invokers/${keyId}`);
+    expect(within(row).getByRole('cell', { name: '1' })).toBeTruthy();
 
     await userEvent.click(screen.getByRole('link', { name: 'Open call key' }));
     expect(await screen.findByRole('heading', { name: 'billing-bot' })).toBeTruthy();
@@ -85,6 +91,7 @@ describe('call key console', () => {
     const example = screen.getByLabelText('Create Run request');
     expect(example).toHaveProperty('value', expect.stringContaining('X-Weaver-Invoker-Credential'));
     expect((example as HTMLTextAreaElement).value).not.toContain('WEAVER_USER_TOKEN');
+    expect(screen.queryByText('Copy the secret before leaving. It is not stored in the browser.')).toBeNull();
     expect(screen.getByRole('button', { name: 'Rename alias' })).toBeTruthy();
     expect(screen.queryByRole('textbox', { name: 'Alias' })).toBeNull();
   });
@@ -107,9 +114,13 @@ describe('call key console', () => {
     await screen.findByRole('heading', { name: 'billing-bot' });
     await userEvent.click(screen.getByRole('button', { name: 'Rename alias' }));
     const alias = within(screen.getByRole('dialog')).getByLabelText('Alias');
+    expect(document.activeElement).toBe(alias);
     await userEvent.clear(alias);
+    await userEvent.keyboard('{Enter}');
+    expect(screen.getByRole('alert').textContent).toBe('Alias is required.');
+    expect(rename).not.toHaveBeenCalled();
     await userEvent.type(alias, 'renamed-bot');
-    await userEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Save alias' }));
+    await userEvent.keyboard('{Enter}');
     await waitFor(() => expect(rename).toHaveBeenCalledWith(keyId, { subject: 'renamed-bot' }));
 
     await userEvent.click(screen.getByRole('button', { name: 'Regenerate' }));
