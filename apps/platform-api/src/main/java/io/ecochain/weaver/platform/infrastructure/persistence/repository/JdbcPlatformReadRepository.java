@@ -1,5 +1,7 @@
 package io.ecochain.weaver.platform.infrastructure.persistence.repository;
 
+import io.ecochain.weaver.platform.application.invocation.InvokerRunOutcome;
+import io.ecochain.weaver.platform.domain.model.InvokerRunHistory;
 import io.ecochain.weaver.platform.domain.model.RunQuery;
 import io.ecochain.weaver.platform.domain.model.RunSummary;
 import io.ecochain.weaver.platform.domain.repository.PlatformReadRepository;
@@ -22,13 +24,16 @@ public class JdbcPlatformReadRepository implements PlatformReadRepository {
     private static final String RUN_SELECT = """
             SELECT r.id,r.agent_version_id,r.deployment_revision_id,r.runtime_id,r.status,r.created_at,r.updated_at,
                    a.id agent_id,a.name agent_name,av.version,d.id deployment_id,d.name deployment_name,
-                   dr.revision,rr.name runtime_name
+                   dr.revision,rr.name runtime_name,
+                   NULLIF(e.evidence->>'invokerId', '') IS NOT NULL AS key_initiated,
+                   e.evidence #>> '{authorization,decision}' AS authorization_decision
             FROM platform_run r
             JOIN deployment_revision dr ON dr.id=r.deployment_revision_id
             JOIN deployment d ON d.id=dr.deployment_id
             JOIN agent_version av ON av.id=r.agent_version_id
             JOIN agent_definition a ON a.id=av.agent_id
             JOIN runtime_registration rr ON rr.id=r.runtime_id
+            LEFT JOIN run_caller_evidence e ON e.run_id=r.id
             """;
     private final JdbcTemplate jdbc;
 
@@ -53,6 +58,33 @@ public class JdbcPlatformReadRepository implements PlatformReadRepository {
         sql.append(" ORDER BY r.created_at DESC,r.id DESC LIMIT ?");
         args.add(query.limit() + 1);
         return jdbc.query(sql.toString(), this::summary, args.toArray());
+    }
+
+    /**
+     * 只投影时间、Deployment 和三态所需字段。不读取证据里的其他键。
+     *
+     * @param invokerId 调用方
+     * @return 该 Key 发起的 Run，新到旧
+     */
+    @Override
+    public List<InvokerRunHistory> listInvokerRuns(UUID invokerId) {
+        return jdbc.query("""
+                SELECT r.id, r.created_at, lower(r.status) AS run_status,
+                       d.id AS deployment_id, d.name AS deployment_name,
+                       e.evidence #>> '{authorization,decision}' AS authorization_decision
+                FROM run_caller_evidence e
+                JOIN platform_run r ON r.id = e.run_id
+                JOIN deployment_revision dr ON dr.id = r.deployment_revision_id
+                JOIN deployment d ON d.id = dr.deployment_id
+                WHERE e.evidence->>'invokerId' = ?
+                ORDER BY r.created_at DESC, r.id DESC
+                """, (rs, row) -> {
+                    String status = rs.getString("run_status");
+                    String decision = rs.getString("authorization_decision");
+                    return new InvokerRunHistory(uuid(rs, "id"), instant(rs, "created_at"),
+                            uuid(rs, "deployment_id"), rs.getString("deployment_name"), status,
+                            InvokerRunOutcome.of(decision, status));
+                }, invokerId.toString());
     }
 
     @Override
@@ -84,10 +116,13 @@ public class JdbcPlatformReadRepository implements PlatformReadRepository {
     }
 
     private RunSummary summary(ResultSet rs, int row) throws SQLException {
+        String status = rs.getString("status").toLowerCase(Locale.ROOT);
+        String outcome = InvokerRunOutcome.forRun(rs.getBoolean("key_initiated"),
+                rs.getString("authorization_decision"), status);
         return new RunSummary(uuid(rs,"id"),uuid(rs,"agent_id"),rs.getString("agent_name"),
                 uuid(rs,"agent_version_id"),rs.getString("version"),uuid(rs,"deployment_id"),
                 rs.getString("deployment_name"),uuid(rs,"deployment_revision_id"),rs.getInt("revision"),
-                uuid(rs,"runtime_id"),rs.getString("runtime_name"),rs.getString("status").toLowerCase(Locale.ROOT),
+                uuid(rs,"runtime_id"),rs.getString("runtime_name"),status,outcome,
                 instant(rs,"created_at"),instant(rs,"updated_at"));
     }
 

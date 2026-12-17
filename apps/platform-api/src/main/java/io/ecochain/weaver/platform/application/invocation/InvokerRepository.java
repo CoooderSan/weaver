@@ -89,12 +89,20 @@ public interface InvokerRepository {
     Optional<Invoker> find(UUID id);
 
     /**
-     * 用哈希查找调用方。
+     * 用仍有效的哈希查找调用方。已作废的哈希不认证。
      *
      * @param secretHash SHA-256 小写十六进制
-     * @return 调用方；未知 empty
+     * @return 调用方；未知或已作废时 empty
      */
     Optional<Invoker> findBySecretHash(String secretHash);
+
+    /**
+     * 用哈希查找调用方，包含已作废的凭证。只用于把 401 记到这把 Key 的历史上，不能用于认证。
+     *
+     * @param secretHash SHA-256 小写十六进制
+     * @return 调用方；从未签发过该哈希时 empty
+     */
+    Optional<Invoker> findBySecretHashAny(String secretHash);
 
     /**
      * @param invokerId    调用方

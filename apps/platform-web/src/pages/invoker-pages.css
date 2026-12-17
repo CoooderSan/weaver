@@ -104,6 +104,10 @@
 .invoker-table--keys { table-layout: fixed; }
 .invoker-table--keys th + :is(th, td) { font-variant-numeric: tabular-nums; text-align: end; width: 34%; }
 .invoker-table--keys tbody td { color: var(--text-muted); }
+.invoker-table--history { table-layout: fixed; }
+.invoker-table--history thead th:first-child { width: 30%; }
+.invoker-table--history thead th:last-child { width: 24%; }
+.invoker-table--history td time { color: var(--text-muted); font-variant-numeric: tabular-nums; }
 .invoker-table .invoker-table__state { padding: 0; }
 .invoker-table__state .state-card { border: 0; margin: 0; }
 .invoker-empty { color: var(--text-muted); padding: 24px var(--invoker-inset); }
@@ -145,4 +149,9 @@
 @media (max-width: 760px) {
   .invoker-page { --invoker-inset: 14px; gap: 16px; }
   .invoker-settings { grid-template-columns: minmax(0, 1fr); }
+}
+@media (max-width: 480px) {
+  .invoker-table--history :is(th, td) { padding-inline: 9px; }
+  .invoker-table--history tbody td { font-size: 12px; }
+  .invoker-table--history .status__dot { display: none; }
 }

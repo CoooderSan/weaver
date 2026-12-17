@@ -99,6 +99,8 @@ class InvokerCredentialIntegrationTest {
         assertOmitsSensitiveText(runBody, issued.secret());
         String runId = json.readTree(runBody).path("id").asText();
         String runtimeId = json.readTree(runBody).path("runtimeId").asText();
+        assertThat(listedRun(runId, "queued", USER, issued.secret()).path("keyCallOutcome").asText())
+                .isEqualTo("pending");
         JsonNode evidence = json.readTree(jdbc.queryForObject(
                 "SELECT evidence::text FROM run_caller_evidence WHERE run_id=?",
                 String.class, UUID.fromString(runId)));
@@ -388,7 +390,7 @@ class InvokerCredentialIntegrationTest {
 
         JsonNode oldDenied = json.readTree(invoke(deploymentId, "rotated-old", first.secret())
                 .andExpect(status().isUnauthorized()).andReturn().getResponse().getContentAsString());
-        assertDeniedCallChain(oldDenied, USER, "invalid-credential", null, first.secret());
+        assertDeniedCallChain(oldDenied, USER, "invalid-credential", first.invokerId(), first.secret());
         String allowed = invoke(deploymentId, "rotated-new", current)
                 .andExpect(status().isCreated()).andReturn().getResponse().getContentAsString();
         assertOmitsSensitiveText(allowed, current);
@@ -477,6 +479,87 @@ class InvokerCredentialIntegrationTest {
         return "wvk_****" + secret.substring(secret.length() - 4);
     }
 
+    @Test
+    void listsThisKeysRunsNewestFirstWithoutSecrets() throws Exception {
+        UUID bound = seedLegacyDeployment("history-bound");
+        UUID other = seedLegacyDeployment("history-other");
+        InvokerHttpSupport.Issued issued = InvokerHttpSupport.issueAndBind(mvc, json, USER, bound, "history-alias");
+        InvokerHttpSupport.Issued stranger = InvokerHttpSupport.issueAndBind(mvc, json, USER, other, "other-alias");
+
+        String succeededId = json.readTree(invoke(bound, "history-ok", issued.secret())
+                .andExpect(status().isCreated()).andReturn().getResponse().getContentAsString()).path("id").asText();
+        String failedId = json.readTree(invoke(bound, "history-fail", issued.secret())
+                .andExpect(status().isCreated()).andReturn().getResponse().getContentAsString()).path("id").asText();
+        String runningId = json.readTree(invoke(bound, "history-running", issued.secret())
+                .andExpect(status().isCreated()).andReturn().getResponse().getContentAsString()).path("id").asText();
+        jdbc.update("UPDATE platform_run SET status='SUCCEEDED', created_at=? WHERE id=?",
+                Timestamp.from(Instant.parse("2026-12-16T00:00:03Z")), UUID.fromString(succeededId));
+        jdbc.update("UPDATE platform_run SET status='FAILED', created_at=? WHERE id=?",
+                Timestamp.from(Instant.parse("2026-12-16T00:00:02Z")), UUID.fromString(failedId));
+        jdbc.update("UPDATE platform_run SET status='RUNNING', created_at=? WHERE id=?",
+                Timestamp.from(Instant.parse("2026-12-16T00:00:01Z")), UUID.fromString(runningId));
+
+        JsonNode unbound = json.readTree(invoke(other, "history-unbound", issued.secret())
+                .andExpect(status().isForbidden()).andReturn().getResponse().getContentAsString());
+        String deniedId = unbound.path("runId").asText();
+        jdbc.update("UPDATE platform_run SET created_at=? WHERE id=?",
+                Timestamp.from(Instant.parse("2026-12-16T00:00:04Z")), UUID.fromString(deniedId));
+
+        String strangerRun = json.readTree(invoke(other, "history-stranger", stranger.secret())
+                .andExpect(status().isCreated()).andReturn().getResponse().getContentAsString()).path("id").asText();
+
+        JsonNode rotated = json.readTree(mvc.perform(post("/api/v1/invokers/" + issued.invokerId() + "/credentials/rotate")
+                        .header("Authorization", "Bearer " + USER))
+                .andExpect(status().isCreated()).andReturn().getResponse().getContentAsString());
+        String current = rotated.path("secret").asText();
+        JsonNode revoked = json.readTree(invoke(bound, "history-revoked", issued.secret())
+                .andExpect(status().isUnauthorized()).andReturn().getResponse().getContentAsString());
+        String revokedId = revoked.path("runId").asText();
+        assertDeniedCallChain(revoked, USER, "invalid-credential", issued.invokerId(), issued.secret());
+        jdbc.update("UPDATE platform_run SET created_at=? WHERE id=?",
+                Timestamp.from(Instant.parse("2026-12-16T00:00:05Z")), UUID.fromString(revokedId));
+        jdbc.update("UPDATE platform_run SET status='RUNNING' WHERE id=?", UUID.fromString(runningId));
+
+        mvc.perform(put("/api/v1/invokers/" + issued.invokerId())
+                        .header("Authorization", "Bearer " + USER)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"subject\":\"updated-history-alias\"}"))
+                .andExpect(status().isOk());
+        mvc.perform(get("/api/v1/runs/" + succeededId + "/events").header("Authorization", "Bearer " + USER))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.events").isEmpty());
+        mvc.perform(get("/api/v1/runs/" + succeededId).header("Authorization", "Bearer " + USER))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.keyCaller.invokerId").value(issued.invokerId().toString()))
+                .andExpect(jsonPath("$.keyCaller.invokerSubject").value("updated-history-alias"))
+                .andExpect(jsonPath("$.keyCallOutcome").value("succeeded"));
+        assertThat(listedRun(succeededId, "succeeded", USER, current).path("keyCallOutcome").asText())
+                .isEqualTo("succeeded");
+
+        String body = mvc.perform(get("/api/v1/invokers/" + issued.invokerId() + "/runs")
+                        .header("Authorization", "Bearer " + USER))
+                .andExpect(status().isOk()).andReturn().getResponse().getContentAsString();
+        assertOmitsSensitiveText(body, issued.secret(), current, stranger.secret(), "wvk_", "secret_hash");
+        JsonNode items = json.readTree(body).path("items");
+        assertThat(items).hasSize(5);
+        assertThat(items.get(0).path("runId").asText()).isEqualTo(revokedId);
+        assertThat(items.get(0).path("outcome").asText()).isEqualTo("denied");
+        assertThat(items.get(0).path("runStatus").asText()).isEqualTo("failed");
+        assertThat(items.get(1).path("runId").asText()).isEqualTo(deniedId);
+        assertThat(items.get(1).path("outcome").asText()).isEqualTo("denied");
+        assertThat(items.get(1).path("deploymentId").asText()).isEqualTo(other.toString());
+        assertThat(items.get(2).path("runId").asText()).isEqualTo(succeededId);
+        assertThat(items.get(2).path("outcome").asText()).isEqualTo("succeeded");
+        assertThat(items.get(2).path("deploymentName").asText()).contains("history-bound");
+        assertThat(items.get(3).path("runId").asText()).isEqualTo(failedId);
+        assertThat(items.get(3).path("outcome").asText()).isEqualTo("failed");
+        assertThat(items.get(4).path("runId").asText()).isEqualTo(runningId);
+        assertThat(items.get(4).path("outcome").asText()).isEqualTo("pending");
+        assertThat(items.get(4).path("runStatus").asText()).isEqualTo("running");
+        assertThat(items.findValuesAsText("runId")).doesNotContain(strangerRun);
+        assertThat(jdbc.queryForObject("SELECT status FROM platform_run WHERE id=?", String.class,
+                UUID.fromString(runningId))).isEqualTo("RUNNING");
+    }
+
     private int indexOf(JsonNode items, UUID id) {
         for (int index = 0; index < items.size(); index += 1) {
             if (id.toString().equals(items.get(index).path("id").asText())) {
@@ -504,6 +587,15 @@ class InvokerCredentialIntegrationTest {
                 .andExpect(status().isOk()).andReturn().getResponse().getContentAsString());
         assertOmitsSensitiveText(run.toString(), secret);
         assertThat(run.path("status").asText()).isEqualTo("failed");
+        JsonNode listed = listedRun(runId, "failed", userToken, secret);
+        assertThat(listed.path("status").asText()).isEqualTo("failed");
+        assertThat(listed.path("keyCallOutcome").asText()).isEqualTo("denied");
+        assertThat(run.path("keyCallOutcome").asText()).isEqualTo("denied");
+        if (invokerId == null) {
+            assertThat(run.has("keyCaller")).isFalse();
+        } else {
+            assertThat(run.path("keyCaller").path("invokerId").asText()).isEqualTo(invokerId.toString());
+        }
         JsonNode chain = json.readTree(mvc.perform(get("/api/v1/runs/" + runId + "/events")
                         .header("Authorization", "Bearer " + userToken))
                 .andExpect(status().isOk()).andReturn().getResponse().getContentAsString());
@@ -525,6 +617,17 @@ class InvokerCredentialIntegrationTest {
             assertThat(started.path("payload").path("caller").path("invokerId").asText())
                     .isEqualTo(invokerId.toString());
         }
+    }
+
+    private JsonNode listedRun(String runId, String status, String userToken, String secret) throws Exception {
+        String body = mvc.perform(get("/api/v1/runs").param("runId", runId).param("status", status)
+                        .header("Authorization", "Bearer " + userToken))
+                .andExpect(status().isOk()).andReturn().getResponse().getContentAsString();
+        assertOmitsSensitiveText(body, secret);
+        JsonNode items = json.readTree(body).path("items");
+        assertThat(items).hasSize(1);
+        assertThat(items.get(0).path("id").asText()).isEqualTo(runId);
+        return items.get(0);
     }
 
     private static void assertSecretHint(JsonNode response, String secret) {

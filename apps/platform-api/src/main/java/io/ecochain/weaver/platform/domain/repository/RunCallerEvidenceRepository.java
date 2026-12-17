@@ -24,4 +24,9 @@ public interface RunCallerEvidenceRepository {
      * @return 证据 JSON；缺失时 empty
      */
     Optional<String> find(UUID runId);
+
+    /** Reads the invocation decision and current public caller identity, when available. */
+    Optional<Invocation> findInvocation(UUID runId);
+
+    record Invocation(UUID invokerId, String invokerSubject, String decision) {}
 }

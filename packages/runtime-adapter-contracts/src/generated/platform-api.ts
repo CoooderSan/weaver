@@ -4,7 +4,7 @@
 import { z } from 'zod';
 import * as Runtime from './runtime-adapter.js';
 
-export const PLATFORM_API_SCHEMA_SHA256 = 'd5efa8268bd4dcc4f74b5d7016dd73db7ea9e44eaf09fd415e1a2f430b1fd9c3' as const;
+export const PLATFORM_API_SCHEMA_SHA256 = 'da8d5bf3ce7e8e93671545c7acf4cdd764a0c5e80caef6169bd5514718f6deba' as const;
 
 export const AgentTemplateProblemSchema = z.object({
   "type": z.string().url(),
@@ -353,6 +353,21 @@ export const InvokerCollectionSchema = z.object({
 }).strict();
 export type InvokerCollection = z.infer<typeof InvokerCollectionSchema>;
 
+export const InvokerRunHistorySchema = z.object({
+  "runId": z.uuid(),
+  "createdAt": z.string().datetime({ offset: true }),
+  "deploymentId": z.uuid(),
+  "deploymentName": z.string().min(1).max(160),
+  "runStatus": z.lazy(() => Runtime.RunStatusSchema),
+  "outcome": z.union([z.literal("succeeded"), z.literal("failed"), z.literal("denied"), z.literal("pending")]),
+}).strict();
+export type InvokerRunHistory = z.infer<typeof InvokerRunHistorySchema>;
+
+export const InvokerRunHistoryCollectionSchema = z.object({
+  "items": z.array(z.lazy(() => InvokerRunHistorySchema)),
+}).strict();
+export type InvokerRunHistoryCollection = z.infer<typeof InvokerRunHistoryCollectionSchema>;
+
 export const IssuedInvokerCredentialSchema = z.object({
   "credentialId": z.uuid(),
   "invokerId": z.uuid(),
@@ -368,6 +383,11 @@ export const RunSchema = z.object({
   "runtimeId": z.uuid(),
   "sessionId": z.union([z.string().max(255), z.null()]).optional(),
   "status": z.lazy(() => Runtime.RunStatusSchema),
+  "keyCallOutcome": z.union([z.literal("succeeded"), z.literal("failed"), z.literal("denied"), z.literal("pending")]).optional(),
+  "keyCaller": z.object({
+  "invokerId": z.uuid(),
+  "invokerSubject": z.union([z.string(), z.null()]),
+}).strict().optional(),
   "input": z.unknown(),
   "result": z.union([z.lazy(() => Runtime.RunResultSchema), z.null()]).optional(),
   "createdAt": z.string().datetime({ offset: true }),
@@ -401,6 +421,7 @@ export const RunSummarySchema = z.object({
   "runtimeId": z.uuid(),
   "runtimeName": z.string(),
   "status": z.lazy(() => Runtime.RunStatusSchema),
+  "keyCallOutcome": z.union([z.literal("succeeded"), z.literal("failed"), z.literal("denied"), z.literal("pending"), z.literal(null)]).optional(),
   "createdAt": z.string().datetime({ offset: true }),
   "updatedAt": z.string().datetime({ offset: true }),
 }).strict();

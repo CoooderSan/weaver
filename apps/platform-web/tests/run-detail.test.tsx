@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { StudioLinkSchema } from '@ecochain/weaver-runtime-adapter-contracts';
 import { routePaths } from '../src/app/routes';
+import { keyCallOutcomeMessage } from '../src/components/KeyCallStatus';
 import { extractCallChainView, resolveStudioRoot } from '../src/pages/RunDetailPage';
 import type { RunEvent } from '../src/api/contracts';
 
@@ -241,5 +242,12 @@ describe('Run detail page contract', () => {
     expect(view.caller?.invokerSubject).toBe('local-dev');
     expect(view.authorizationScope?.reason).toBe('bound');
     expect(view.grantGaps).toEqual([]);
+  });
+
+  it('labels the persisted call outcome and uses lifecycle status while pending', () => {
+    expect(keyCallOutcomeMessage('denied', 'failed')).toBe('No access');
+    expect(keyCallOutcomeMessage('pending', 'running')).toBe('running');
+    expect(keyCallOutcomeMessage('succeeded', 'succeeded')).toBe('succeeded');
+    expect(keyCallOutcomeMessage('failed', 'cancelled')).toBe('failed');
   });
 });

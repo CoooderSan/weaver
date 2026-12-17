@@ -343,6 +343,13 @@ public class ControlPlaneService {
         return run;
     }
 
+    public RunDetail getRunDetail(UUID runId) {
+        Run run = getRun(runId);
+        return new RunDetail(run, getRunResult(runId), callerEvidence.findInvocation(runId).orElse(null));
+    }
+
+    public record RunDetail(Run run, JsonNode result, RunCallerEvidenceRepository.Invocation invocation) {}
+
     public JsonNode getRunResult(UUID runId) {
         return platform.findRunResult(runId).map(this::parse).orElse(null);
     }

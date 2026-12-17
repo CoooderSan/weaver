@@ -3,6 +3,7 @@ package io.ecochain.weaver.platform.interfaces.http;
 import com.fasterxml.jackson.annotation.JsonInclude;
 import io.ecochain.weaver.platform.application.invocation.Invoker;
 import io.ecochain.weaver.platform.application.invocation.InvokerService;
+import io.ecochain.weaver.platform.domain.model.InvokerRunHistory;
 import io.ecochain.weaver.platform.application.invocation.InvokerSummary;
 import io.ecochain.weaver.platform.application.invocation.IssuedInvokerCredential;
 import jakarta.validation.Valid;
@@ -51,6 +52,18 @@ public class InvokerController {
     @GetMapping("/{invokerId}")
     public InvokerResponse get(@PathVariable UUID invokerId) {
         return toResponse(invokers.get(invokerId));
+    }
+
+    /**
+     * 这把 Key 发起的调用历史。新到旧，无搜索、无分页。响应不含密钥。
+     *
+     * @param invokerId 调用方
+     * @return 时间、目标 Deployment 与三态
+     */
+    @GetMapping("/{invokerId}/runs")
+    public InvokerRunHistoryResponse runs(@PathVariable UUID invokerId) {
+        return new InvokerRunHistoryResponse(invokers.listRuns(invokerId).stream()
+                .map(InvokerController::toHistory).toList());
     }
 
     @PutMapping("/{invokerId}")
@@ -114,6 +127,11 @@ public class InvokerController {
         return last4 == null ? null : "wvk_****" + last4;
     }
 
+    private static InvokerRunHistoryItem toHistory(InvokerRunHistory row) {
+        return new InvokerRunHistoryItem(row.runId(), row.createdAt(), row.deploymentId(), row.deploymentName(),
+                row.runStatus(), row.outcome());
+    }
+
     private static IssuedCredentialResponse issued(IssuedInvokerCredential issued) {
         return new IssuedCredentialResponse(issued.credentialId(), issued.invoker().id(),
                 issued.invoker().subject(), issued.secret());
@@ -134,6 +152,13 @@ public class InvokerController {
     }
 
     public record InvokerCollectionResponse(List<InvokerSummaryResponse> items) {
+    }
+
+    public record InvokerRunHistoryItem(UUID runId, Instant createdAt, UUID deploymentId, String deploymentName,
+            String runStatus, String outcome) {
+    }
+
+    public record InvokerRunHistoryResponse(List<InvokerRunHistoryItem> items) {
     }
 
     public record IssuedCredentialResponse(UUID credentialId, UUID invokerId, String subject, String secret) {

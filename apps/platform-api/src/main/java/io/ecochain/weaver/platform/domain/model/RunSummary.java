@@ -7,4 +7,4 @@ import java.util.UUID;
 public record RunSummary(UUID id, UUID agentId, String agentName, UUID agentVersionId,
                          String version, UUID deploymentId, String deploymentName,
                          UUID deploymentRevisionId, int revision, UUID runtimeId,
-                         String runtimeName, String status, Instant createdAt, Instant updatedAt) {}
+                         String runtimeName, String status, String keyCallOutcome, Instant createdAt, Instant updatedAt) {}

@@ -6,6 +6,7 @@ import type { Invoker } from '../api/contracts';
 import { queryKeys } from '../api/query-keys';
 import { aliasError, invokerCallExample } from '../components/invoker-call-example';
 import { Dialog } from '../components/Dialog';
+import { KeyCallStatus } from '../components/KeyCallStatus';
 import { PageHeader } from '../components/PageHeader';
 import { ErrorState, LoadingState } from '../components/States';
 import { useNetworkOnline } from '../components/NetworkStatus';
@@ -61,7 +62,7 @@ export function InvokersPage(): JSX.Element {
 }
 
 export function InvokerDetailPage(): JSX.Element {
-  const { t } = useI18n();
+  const { t, formatDate } = useI18n();
   const online = useNetworkOnline();
   const cache = useQueryClient();
   const { invokerId = '' } = useParams();
@@ -71,6 +72,7 @@ export function InvokerDetailPage(): JSX.Element {
   const [unbindId, setUnbindId] = useState<string | null>(null);
   const [revealed, setRevealed] = useState<{ id: string; secret: string } | null>(null);
   const key = useQuery({ queryKey: queryKeys.invoker(invokerId), queryFn: () => platformClient.getInvoker(invokerId) });
+  const history = useQuery({ queryKey: queryKeys.invokerRuns(invokerId), queryFn: () => platformClient.listInvokerRuns(invokerId) });
   const deployments = useQuery({ queryKey: queryKeys.deployments, queryFn: () => platformClient.listDeployments() });
   useEffect(() => { setRevealed(null); }, [invokerId]);
   const refresh = async (): Promise<void> => {
@@ -134,6 +136,27 @@ export function InvokerDetailPage(): JSX.Element {
         </div>
       </section>
     </div>
+    <section className="surface invoker-table-panel" aria-label={t('Call history')}>
+      <div className="invoker-panel__header"><h2>{t('Call history')}</h2></div>
+      <table className="invoker-table invoker-table--history" aria-label={t('Call history')}>
+        <thead><tr><th scope="col">{t('Time')}</th><th scope="col">{t('Deployment')}</th><th scope="col">{t('Outcome')}</th></tr></thead>
+        <tbody>
+          {history.data?.items.map((item) => <tr className="invoker-table__linked-row" key={item.runId}>
+            <td id={`call-time-${item.runId}`}><time dateTime={item.createdAt}>{formatDate(item.createdAt)}</time></td>
+            <th scope="row"><span className="invoker-identity">
+              <Link className="invoker-table__link" to={`/runs/${item.runId}`} aria-describedby={`call-time-${item.runId} call-outcome-${item.runId}`}>{item.deploymentName}</Link>
+              <small className="mono">{item.deploymentId}</small>
+            </span></th>
+            <td id={`call-outcome-${item.runId}`}><KeyCallStatus outcome={item.outcome} runStatus={item.runStatus} /></td>
+          </tr>)}
+          {history.isPending || history.isError || history.data?.items.length === 0 ? <tr><td className="invoker-table__state" colSpan={3}>
+            {history.isPending ? <LoadingState label={t('Loading call history')} /> : history.isError
+              ? <ErrorState error={history.error} retry={() => void history.refetch()} />
+              : <div className="invoker-empty">{t('No calls from this key yet')}</div>}
+          </td></tr> : null}
+        </tbody>
+      </table>
+    </section>
     <section className="surface" aria-label={t('Integrator example')}>
       <div className="invoker-panel__header"><h2>{t('Integrator example')}</h2></div>
       <div className="invoker-panel__body">

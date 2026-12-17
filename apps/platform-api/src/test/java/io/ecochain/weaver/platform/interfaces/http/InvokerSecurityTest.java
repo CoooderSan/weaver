@@ -44,6 +44,7 @@ class InvokerSecurityTest {
                     put("/api/v1/invokers/" + id + "/deployments/" + id),
                     delete("/api/v1/invokers/" + id + "/deployments/" + id),
                     get("/api/v1/invokers/" + id),
+                    get("/api/v1/invokers/" + id + "/runs"),
                     post("/api/v1/invocations/by-id/" + id + "/runs").content("{\"input\":{}}"))) {
                 if (!token.isEmpty()) {
                     request.header("Authorization", "Bearer " + token);

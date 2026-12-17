@@ -17,6 +17,7 @@ export const queryKeys = {
   deployments: ['deployments'] as const,
   invokers: ['invokers'] as const,
   invoker: (id: string) => ['invoker', id] as const,
+  invokerRuns: (id: string) => ['invoker-runs', id] as const,
   deployment: (id: string) => ['deployment', id] as const,
   runtimes: ['runtimes'] as const,
   runtime: (id: string) => ['runtime', id] as const,

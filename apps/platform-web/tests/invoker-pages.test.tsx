@@ -61,6 +61,7 @@ describe('call key console', () => {
       id: keyId, subject: 'billing-bot', createdAt: '2026-12-16T00:00:00Z', deploymentIds: [deploymentId],
       currentSecretHint: 'wvk_****abab',
     });
+    vi.spyOn(platformClient, 'listInvokerRuns').mockResolvedValue({ items: [] });
     const writeText = vi.fn().mockResolvedValue(undefined);
     Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } });
     renderConsole('/invokers');
@@ -96,12 +97,14 @@ describe('call key console', () => {
     expect(screen.queryByText('Copy the secret before leaving. It is not stored in the browser.')).toBeNull();
     expect(screen.getByRole('button', { name: 'Rename alias' })).toBeTruthy();
     expect(screen.queryByRole('textbox', { name: 'Alias' })).toBeNull();
+    expect(await screen.findByText('No calls from this key yet')).toBeTruthy();
   });
 
   it('renames from an explicit dialog and regenerates through rotate, not append', async () => {
     const getInvoker = vi.spyOn(platformClient, 'getInvoker').mockResolvedValue({
       id: keyId, subject: 'billing-bot', createdAt: '2026-12-16T00:00:00Z', deploymentIds: [deploymentId, otherDeploymentId],
     });
+    vi.spyOn(platformClient, 'listInvokerRuns').mockResolvedValue({ items: [] });
     vi.spyOn(platformClient, 'listDeployments').mockResolvedValue({ items: [] });
     vi.spyOn(platformClient, 'listInvokers').mockResolvedValue({ items: [] });
     const rename = vi.spyOn(platformClient, 'renameInvoker').mockResolvedValue({
@@ -239,6 +242,49 @@ describe('call key console', () => {
     expect(within(section).queryByRole('button', { name: 'Regenerate' })).toBeNull();
     expect(within(section).queryByRole('button', { name: 'Unbind' })).toBeNull();
     expect(within(section).queryByRole('button', { name: 'Create call key' })).toBeNull();
+  });
+
+  it('lists this key’s calls newest first as succeeded, failed, or no access', async () => {
+    const newest = '10000000-0000-4000-8000-000000000001';
+    const denied = '10000000-0000-4000-8000-000000000002';
+    const failed = '10000000-0000-4000-8000-000000000003';
+    const oldest = '10000000-0000-4000-8000-000000000004';
+    vi.spyOn(platformClient, 'getInvoker').mockResolvedValue({
+      id: keyId, subject: 'billing-bot', createdAt: '2026-12-16T00:00:00Z', deploymentIds: [deploymentId],
+    });
+    vi.spyOn(platformClient, 'listDeployments').mockResolvedValue({ items: [] });
+    vi.spyOn(platformClient, 'listInvokers').mockResolvedValue({ items: [] });
+    vi.spyOn(platformClient, 'listInvokerRuns').mockResolvedValue({
+      items: [
+        { runId: newest, createdAt: '2026-12-16T04:00:00Z', deploymentId, deploymentName: 'Billing', runStatus: 'succeeded', outcome: 'succeeded' },
+        { runId: denied, createdAt: '2026-12-16T03:00:00Z', deploymentId: otherDeploymentId, deploymentName: 'Other', runStatus: 'failed', outcome: 'denied' },
+        { runId: failed, createdAt: '2026-12-16T02:00:00Z', deploymentId, deploymentName: 'Billing', runStatus: 'failed', outcome: 'failed' },
+        { runId: oldest, createdAt: '2026-12-16T01:00:00Z', deploymentId, deploymentName: 'Billing', runStatus: 'running', outcome: 'pending' },
+      ],
+    });
+    renderConsole(`/invokers/${keyId}`);
+    const history = await screen.findByRole('region', { name: 'Call history' });
+    const table = within(history).getByRole('table', { name: 'Call history' });
+    expect(within(table).getAllByRole('columnheader').map((header) => header.textContent)).toEqual(['Time', 'Deployment', 'Outcome']);
+    const links = within(table).getAllByRole('link');
+    expect(links.map((link) => link.getAttribute('href'))).toEqual([
+      `/runs/${newest}`,
+      `/runs/${denied}`,
+      `/runs/${failed}`,
+      `/runs/${oldest}`,
+    ]);
+    const rows = within(table).getAllByRole('row').slice(1);
+    expect(within(rows[0]!).getByRole('cell', { name: 'succeeded' })).toBeTruthy();
+    expect(within(rows[0]!).getByRole('link', { name: 'Billing', description: /succeeded/ })).toBeTruthy();
+    expect(within(rows[1]!).getByRole('cell', { name: 'No access' })).toBeTruthy();
+    expect(within(rows[1]!).getByRole('link', { name: 'Other', description: /No access/ })).toBeTruthy();
+    expect(within(rows[2]!).getByRole('cell', { name: 'failed' })).toBeTruthy();
+    expect(within(rows[2]!).queryByRole('cell', { name: 'No access' })).toBeNull();
+    expect(within(rows[3]!).getByRole('cell', { name: 'running' })).toBeTruthy();
+    expect(history.textContent).not.toContain('调用 Key');
+    expect(history.textContent).not.toContain('Call key');
+    expect(within(history).queryByRole('searchbox')).toBeNull();
+    expect(within(history).queryByRole('textbox')).toBeNull();
   });
 });
 

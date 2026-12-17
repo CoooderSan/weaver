@@ -2,10 +2,11 @@ import { localizeError, useI18n, type Translate } from '../i18n';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useState, type ReactNode } from 'react';
 import { Link, useParams, useSearchParams } from 'react-router-dom';
-import type { RunEvent, StudioLink } from '../api/contracts';
+import type { Run, RunEvent, RunStatus, StudioLink } from '../api/contracts';
 import { platformClient } from '../api/client';
 import { queryKeys } from '../api/query-keys';
 import { Icon } from '../components/Icons';
+import { KeyCallStatus, keyCallOutcomeMessage, type KeyCallOutcome } from '../components/KeyCallStatus';
 import { PageHeader } from '../components/PageHeader';
 import { EmptyState, ErrorState, LoadingState } from '../components/States';
 import { isTerminal, StatusBadge } from '../components/StatusBadge';
@@ -45,7 +46,7 @@ export function RunDetailBody({ runId, returnTo = '/runs' }: { readonly runId: s
   const studioQuery = useQuery({
     queryKey: queryKeys.studioLink(runId),
     queryFn: () => platformClient.getStudioLink(runId),
-    enabled: runQuery.isSuccess && runQuery.data.sessionId != null,
+    enabled: runQuery.isSuccess && runQuery.data.keyCallOutcome !== 'denied' && runQuery.data.sessionId != null,
     staleTime: 0,
   });
   const cancelMutation = useMutation({
@@ -64,9 +65,15 @@ export function RunDetailBody({ runId, returnTo = '/runs' }: { readonly runId: s
   if (runQuery.isError) return <ErrorState error={runQuery.error} retry={() => void runQuery.refetch()} />;
 
   const run = runQuery.data;
-  const canCancel = !isTerminal(run.status);
+  const events = eventsQuery.data?.events ?? [];
+  const outcome = run.keyCallOutcome;
+  const denied = outcome === 'denied';
+  const troubleshootingEvents = denied
+    ? events.filter((event) => event.type !== 'run.started' || asObject(event.payload)?.admission !== 'denied')
+    : [];
+  const canCancel = !denied && !isTerminal(run.status);
   const studioObservationCurrent = studioQuery.isSuccess && studioQuery.error == null && !studioQuery.isFetching && !studioQuery.isPaused && !studioQuery.isRefetchError;
-  const studioLinkAvailable = studioObservationCurrent && resolveStudioRoot(studioQuery.data, run.sessionId ?? undefined).url !== undefined;
+  const studioLinkAvailable = !denied && studioObservationCurrent && resolveStudioRoot(studioQuery.data, run.sessionId ?? undefined).url !== undefined;
   const studioButton = run.sessionId === null || run.sessionId === undefined
     ? <StudioButton link={studioQuery.data} />
     : <StudioButton link={studioQuery.data} sessionId={run.sessionId} />;
@@ -86,14 +93,14 @@ export function RunDetailBody({ runId, returnTo = '/runs' }: { readonly runId: s
             </button> : null}
           </>
         ) : undefined}
-        description={t("Platform lifecycle, normalized events, and the final Runtime result.")}
+        description={t(denied ? 'Weaver authorization and platform events.' : 'Platform lifecycle, normalized events, and the final Runtime result.')}
         meta={<><Link to={safeRunsReturn(returnTo)}>{t("Runs")}</Link><span>/</span><span className="mono">{shortId(run.id)}</span></>}
         title={t('Run {id}', { id: shortId(run.id) })}
       />
       {cancelMutation.isError ? <ErrorState error={cancelMutation.error} /> : null}
       {lineage.isError ? <ErrorState error={lineage.error} retry={() => void lineage.refetch()} /> : null}
       {lineage.data ? <div className="lineage"><Link to={`/agents/${lineage.data.agentId}`}>{lineage.data.agentName} / {lineage.data.version}</Link><span>→</span><Link to={`/deployments/${lineage.data.deploymentId}`}>{lineage.data.deploymentName} · {t('revision')} {lineage.data.revision}</Link><span>→</span><Link to={`/runtimes/${lineage.data.runtimeId}`}>{lineage.data.runtimeName}</Link></div> : null}
-      {run.status === 'succeeded' ? (
+      {!denied && run.status === 'succeeded' ? (
         <div className="run-outcome run-outcome--succeeded" role="status">
           <span aria-hidden="true" className="run-outcome__mark">✓</span>
           <div>
@@ -103,7 +110,13 @@ export function RunDetailBody({ runId, returnTo = '/runs' }: { readonly runId: s
         </div>
       ) : null}
       <div className="run-summary">
-        <SummaryCell label={t("Status")}><StatusBadge status={run.status} /></SummaryCell>
+        <SummaryCell label={t("Status")}>
+          <span data-testid="run-status">
+            {outcome != null
+              ? <KeyCallStatus outcome={outcome} runStatus={run.status} />
+              : <StatusBadge status={run.status} />}
+          </span>
+        </SummaryCell>
         <SummaryCell label={t("Runtime")}><span>{lineage.data?.runtimeName ?? shortId(run.runtimeId)}</span></SummaryCell>
         <SummaryCell label={t("Agent version")}><span>{lineage.data?.version ?? shortId(run.agentVersionId)}</span></SummaryCell>
         <SummaryCell label={t("Updated")}><span>{formatDate(run.updatedAt)}</span></SummaryCell>
@@ -111,44 +124,60 @@ export function RunDetailBody({ runId, returnTo = '/runs' }: { readonly runId: s
       <div className="detail-layout">
         <div className="detail-main">
           <section className="surface detail-panel">
-            <div className="surface__bar"><strong>{t("Event timeline")}</strong><span>{t("Normalized Runtime events")}</span></div>
-            {eventsQuery.isPending ? <LoadingState label={t("Loading events")} /> : null}
-            {eventsQuery.isError ? <>{isTerminal(run.status) ? <p className="info-panel" role="status">{t("Final event synchronization is pending. Retry to complete inspection.")}</p> : null}<ErrorState error={eventsQuery.error} retry={() => void eventsQuery.refetch()} /></> : null}
-            {eventsQuery.data?.events.length === 0 ? (
-              <EmptyState
-                description={isTerminal(run.status) ? t("This Run finished without normalized Runtime events, for example cancellation before dispatch.") : t("The Runtime has not published any normalized events for this Run yet.")}
-                eyebrow={isTerminal(run.status) ? t("No recorded events") : t("Waiting for Runtime")}
-                title={isTerminal(run.status) ? t("No events recorded") : t("No events yet")}
-              />
-            ) : null}
-            {eventsQuery.data?.events.length ? <EventTimeline events={eventsQuery.data.events} /> : null}
+            <div className="surface__bar"><strong>{t("Event timeline")}</strong>{outcome == null ? <span>{t("Normalized Runtime events")}</span> : null}</div>
+            {outcome != null ? <AuthorizationTimeline denied={denied} createdAt={run.createdAt} /> : null}
+            {denied ? (
+              <details className="event-inspector info-panel">
+                <summary>{t('Platform events for troubleshooting')}</summary>
+                {eventsQuery.isPending ? <LoadingState label={t("Loading events")} /> : null}
+                {eventsQuery.isError ? <ErrorState error={eventsQuery.error} retry={() => void eventsQuery.refetch()} /> : null}
+                {eventsQuery.isSuccess && troubleshootingEvents.length === 0 ? <p>{t("No events recorded")}</p> : null}
+                {troubleshootingEvents.length > 0 ? <pre className="json-block json-block--event">{formatJson(troubleshootingEvents)}</pre> : null}
+              </details>
+            ) : <>
+              {outcome != null ? <div className="surface__bar"><strong>{t('Runtime execution')}</strong><span>{t("Normalized Runtime events")}</span></div> : null}
+              {eventsQuery.isPending ? <LoadingState label={t("Loading events")} /> : null}
+              {eventsQuery.isError ? <>{isTerminal(run.status) ? <p className="info-panel" role="status">{t("Final event synchronization is pending. Retry to complete inspection.")}</p> : null}<ErrorState error={eventsQuery.error} retry={() => void eventsQuery.refetch()} /></> : null}
+              {eventsQuery.data?.events.length === 0 ? (
+                <EmptyState
+                  description={isTerminal(run.status) ? t("This Run finished without normalized Runtime events, for example cancellation before dispatch.") : t("The Runtime has not published any normalized events for this Run yet.")}
+                  eyebrow={isTerminal(run.status) ? t("No recorded events") : t("Waiting for Runtime")}
+                  title={isTerminal(run.status) ? t("No events recorded") : t("No events yet")}
+                />
+              ) : null}
+              {events.length > 0 ? <EventTimeline events={events} /> : null}
+            </>}
           </section>
-          <section className="surface detail-panel">
+          {!denied ? <section className="surface detail-panel">
             <div className="surface__bar"><strong>{t("Result")}</strong><span>{t("General outcome and Agent artifacts")}</span></div>
             <ExecutionEvidence events={eventsQuery.data?.events ?? []} result={run.result} />
             <OutlinePublication events={eventsQuery.data?.events ?? []} />
             {run.result ? <RunResultView result={run.result} /> : (
               <div className="pending-result"><div><strong>{isTerminal(run.status) ? t("No Runtime result") : t("Result pending")}</strong><p>{isTerminal(run.status) ? t("This Run finished without a Runtime result, for example cancellation before dispatch.") : t("The final outcome is published after the Runtime has flushed the durable Session.")}</p></div></div>
             )}
-          </section>
+          </section> : null}
         </div>
         <aside className="detail-side">
           <section className="surface info-panel">
             <h2>{t("Run identity")}</h2>
             <Definition label={t("Run ID")} value={run.id} />
             <Definition label={t("Deployment revision")} value={run.deploymentRevisionId} />
-            <Definition label={t("Session ID")} value={run.sessionId ?? t("Not assigned")} muted={run.sessionId == null} />
+            {!denied ? <Definition label={t("Session ID")} value={run.sessionId ?? t("Not assigned")} muted={run.sessionId == null} /> : null}
             <Definition label={t("Created")} value={formatDate(run.createdAt)} />
           </section>
-          <CallChainPanel
-            events={eventsQuery.data?.events ?? []}
-            targetDeploymentId={lineage.data?.deploymentId}
-            targetDeploymentName={lineage.data?.deploymentName}
-          />
-          <section className="surface info-panel studio-panel">
+          {outcome != null ? (
+            <KeyCallPanel caller={run.keyCaller} outcome={outcome} runStatus={run.status} />
+          ) : eventsQuery.isSuccess ? (
+            <CallChainPanel
+              events={events}
+              targetDeploymentId={lineage.data?.deploymentId}
+              targetDeploymentName={lineage.data?.deploymentName}
+            />
+          ) : null}
+          {!denied ? <section className="surface info-panel studio-panel">
             <div className="studio-panel__title"><span className="studio-mark">RT</span><div><h2>{t("Runtime Studio")}</h2><p>{t("Low-level Session diagnostics")}</p></div></div>
             {studioQuery.isError ? <ErrorState error={studioQuery.error} retry={() => void studioQuery.refetch()} /> : run.sessionId == null ? <p className="studio-unavailable">{t("No Session assigned yet.")}</p> : <StudioAvailability link={studioQuery.data} loading={!studioObservationCurrent} sessionId={run.sessionId} />}
-          </section>
+          </section> : null}
           <section className="surface info-panel">
             <h2>{t("Input snapshot")}</h2>
             <pre className="json-block">{formatJson(run.input)}</pre>
@@ -200,6 +229,17 @@ const CALL_ACTION_TYPES = new Set([
 
 const INVOCATION_SCOPE_VERSION = 'weaver.invocation-authorization-scope.v1';
 const TOOL_SCOPE_VERSION = 'weaver.tool-authorization-scope.v1';
+/**
+ * 调用方位置只拼别名和 ID，不写产品标题。
+ *
+ * @param alias 当前别名；可空时只显示 ID
+ * @param invokerId 调用方 ID
+ * @returns 别名和 ID
+ */
+export function formatKeyCaller(alias: string | null, invokerId: string): string {
+  const name = alias?.trim() ?? '';
+  return name === '' ? invokerId : `${name} ${invokerId}`;
+}
 
 /**
  * 从同一条 Run 事件链读出 caller、授权范围、授权缺漏与调用动作（含外部拒绝）。
@@ -334,12 +374,23 @@ function asObject(value: unknown): JsonObject | null {
   return value !== null && typeof value === 'object' && !Array.isArray(value) ? value as JsonObject : null;
 }
 
-/**
- * 控制台从同一条 Run 事件读调用方、授权范围、授权缺漏与调用动作。
- *
- * @param events 当前 Run 的事件列表
- * @returns 调用链侧栏
- */
+function KeyCallPanel({ caller, outcome, runStatus }: {
+  readonly caller: Run['keyCaller'];
+  readonly outcome: KeyCallOutcome;
+  readonly runStatus: RunStatus;
+}): JSX.Element {
+  const { t } = useI18n();
+  return (
+    <section className="surface info-panel" data-testid="key-call-state" aria-label={t('Call outcome')}>
+      <h2>{t('Call outcome')}</h2>
+      <dl>
+        <Definition label={t('Caller')} value={caller ? formatKeyCaller(caller.invokerSubject, caller.invokerId) : ''} wrap />
+        <Definition label={t('Outcome')} value={t(keyCallOutcomeMessage(outcome, runStatus))} />
+      </dl>
+    </section>
+  );
+}
+
 function CallChainPanel({ events, targetDeploymentId, targetDeploymentName }: {
   readonly events: readonly RunEvent[];
   readonly targetDeploymentId: string | undefined;
@@ -457,6 +508,22 @@ function StudioAvailability({ link, loading, sessionId }: { readonly link: Studi
   );
 }
 
+function AuthorizationTimeline({ denied, createdAt }: { readonly denied: boolean; readonly createdAt: string }): JSX.Element {
+  const { t, formatDate } = useI18n();
+  return <ol className="timeline">
+    <li>
+      <span className="timeline__rail"><span /></span>
+      <div className="timeline__body">
+        <div className="timeline__heading">
+          <strong>{t(denied ? 'Authorization denied' : 'Authorization passed')}</strong>
+          <time dateTime={createdAt}>{formatDate(createdAt)}</time>
+        </div>
+        <span className="timeline__meta">{denied ? t('Weaver · Not dispatched') : t('Weaver')}</span>
+      </div>
+    </li>
+  </ol>;
+}
+
 function EventTimeline({ events }: { readonly events: readonly RunEvent[] }): JSX.Element {
   const { t, formatDate } = useI18n();
   return (
@@ -572,11 +639,14 @@ function formatCallerText(caller: JsonObject | null, t: Translate): string {
     return t('Not on events yet');
   }
   const subject = typeof caller.invokerSubject === 'string' ? caller.invokerSubject : null;
-  const invokerId = typeof caller.invokerId === 'string' ? shortId(caller.invokerId) : null;
-  if (subject === null && invokerId === null) {
+  const invokerId = typeof caller.invokerId === 'string' ? caller.invokerId : null;
+  if (invokerId !== null) {
+    return formatKeyCaller(subject, invokerId);
+  }
+  if (subject === null) {
     return t('Not on events yet');
   }
-  return callChainLine([t('Call key'), subject, invokerId]);
+  return subject;
 }
 
 function formatScopeText(

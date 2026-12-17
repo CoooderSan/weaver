@@ -61,4 +61,17 @@ public class JdbcRunCallerEvidenceRepository implements RunCallerEvidenceReposit
                 """, (rs, row) -> rs.getString(1), runId);
         return rows.stream().findFirst();
     }
+
+    @Override
+    public Optional<Invocation> findInvocation(UUID runId) {
+        return jdbc.query("""
+                SELECT NULLIF(e.evidence->>'invokerId', '')::uuid AS invoker_id,
+                       COALESCE(i.subject, e.evidence->>'invokerSubject') AS invoker_subject,
+                       e.evidence #>> '{authorization,decision}' AS decision
+                FROM run_caller_evidence e
+                LEFT JOIN invoker i ON i.id = NULLIF(e.evidence->>'invokerId', '')::uuid
+                WHERE e.run_id = ?
+                """, (rs, row) -> new Invocation(rs.getObject("invoker_id", UUID.class),
+                        rs.getString("invoker_subject"), rs.getString("decision")), runId).stream().findFirst();
+    }
 }

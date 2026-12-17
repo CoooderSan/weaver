@@ -67,7 +67,10 @@ public final class ApiDtos {
                                   @NotNull @JsonDeserialize(using = RunInputDeserializer.class) JsonNode input) {}
     public record RunResponse(UUID id, UUID deploymentRevisionId, UUID agentVersionId, UUID runtimeId,
                               String sessionId, String status, JsonNode input, JsonNode result,
-                              Instant createdAt, Instant updatedAt) {}
+                              Instant createdAt, Instant updatedAt,
+                              @JsonInclude(JsonInclude.Include.NON_NULL) String keyCallOutcome,
+                              @JsonInclude(JsonInclude.Include.NON_NULL) RunKeyCaller keyCaller) {}
+    public record RunKeyCaller(UUID invokerId, String invokerSubject) {}
     public record RunCancel(@NotNull Instant requestedAt, @NotBlank @Size(max=500) String reason) {}
     public record RunEvent(@NotNull UUID runId, @NotBlank String sessionId, @Min(0) long cursor,
                            @NotBlank @Size(max=160) String type, @NotNull Instant occurredAt,
