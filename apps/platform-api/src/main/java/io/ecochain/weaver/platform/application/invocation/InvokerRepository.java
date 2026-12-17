@@ -39,11 +39,14 @@ public interface InvokerRepository {
     boolean insertBinding(UUID invokerId, UUID deploymentId, Instant createdAt);
 
     /**
-     * 锁住调用方行，使轮换与追加签发串行。
+     * 锁住调用方行，使轮换与首次签发串行。
      *
      * @param id 调用方 ID
      */
     void lock(UUID id);
+
+    /** @return 是否已有有效凭证，包括没有掩码提示的旧凭证 */
+    boolean hasActiveCredential(UUID invokerId);
 
     /**
      * 修改公开别名。不触碰凭证或绑定。

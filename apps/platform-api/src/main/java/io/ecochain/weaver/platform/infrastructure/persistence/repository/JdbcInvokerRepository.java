@@ -89,7 +89,7 @@ public class JdbcInvokerRepository implements InvokerRepository {
     }
 
     /**
-     * 锁住调用方行，使轮换与追加签发串行。
+     * 锁住调用方行，使轮换与首次签发串行。
      *
      * @param id 调用方 ID
      */
@@ -97,6 +97,13 @@ public class JdbcInvokerRepository implements InvokerRepository {
     public void lock(UUID id) {
         jdbc.query("SELECT id FROM invoker WHERE id=? FOR UPDATE", rs -> {
         }, id);
+    }
+
+    @Override
+    public boolean hasActiveCredential(UUID invokerId) {
+        return Boolean.TRUE.equals(jdbc.queryForObject("""
+                SELECT EXISTS (SELECT 1 FROM invoker_credential WHERE invoker_id=? AND revoked_at IS NULL)
+                """, Boolean.class, invokerId));
     }
 
     /**

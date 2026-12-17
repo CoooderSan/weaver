@@ -26,6 +26,7 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 /**
@@ -307,7 +308,7 @@ class InvokerCredentialIntegrationTest {
     }
 
     @Test
-    void legacyCredentialHasNoHintUntilRotated() throws Exception {
+    void rotateReplacesAllLegacyCredentialsWithoutHints() throws Exception {
         String created = mvc.perform(post("/api/v1/invokers")
                         .header("Authorization", "Bearer " + USER)
                         .contentType(MediaType.APPLICATION_JSON)
@@ -317,11 +318,16 @@ class InvokerCredentialIntegrationTest {
         jdbc.update("INSERT INTO invoker_credential(id, invoker_id, secret_hash, created_at) VALUES (?, ?, ?, ?)",
                 UUID.randomUUID(), invokerId, "7".repeat(64), Timestamp.from(Instant.now()));
 
+        jdbc.update("INSERT INTO invoker_credential(id, invoker_id, secret_hash, created_at) VALUES (?, ?, ?, ?)",
+                UUID.randomUUID(), invokerId, "8".repeat(64), Timestamp.from(Instant.now()));
+
         String detailPath = "/api/v1/invokers/" + invokerId;
         String before = mvc.perform(get(detailPath).header("Authorization", "Bearer " + USER))
                 .andExpect(status().isOk()).andReturn().getResponse().getContentAsString();
         assertThat(json.readTree(before).has("currentSecretHint")).isFalse();
 
+        mvc.perform(post(detailPath + "/credentials").header("Authorization", "Bearer " + USER))
+                .andExpect(status().isConflict());
         String rotated = mvc.perform(post(detailPath + "/credentials/rotate")
                         .header("Authorization", "Bearer " + USER))
                 .andExpect(status().isCreated()).andReturn().getResponse().getContentAsString();
@@ -330,31 +336,30 @@ class InvokerCredentialIntegrationTest {
                 .andExpect(status().isOk()).andReturn().getResponse().getContentAsString();
         assertOmitsSensitiveText(after, secret);
         assertSecretHint(json.readTree(after), secret);
+        assertThat(jdbc.queryForObject(
+                "SELECT count(*) FROM invoker_credential WHERE invoker_id=? AND revoked_at IS NOT NULL",
+                Integer.class, invokerId)).isEqualTo(2);
+        assertThat(jdbc.queryForObject(
+                "SELECT count(*) FROM invoker_credential WHERE invoker_id=? AND revoked_at IS NULL",
+                Integer.class, invokerId)).isEqualTo(1);
     }
 
     @Test
-    void rotateRevokesOldCredentialWhileAppendDoesNot() throws Exception {
+    void repeatIssueConflictsAndRotateReplacesCredential() throws Exception {
         UUID deploymentId = seedLegacyDeployment("rotate");
         InvokerHttpSupport.Issued first = InvokerHttpSupport.issueAndBind(mvc, json, USER, deploymentId, "rotate-alias");
-        JsonNode appended = json.readTree(mvc.perform(post("/api/v1/invokers/" + first.invokerId() + "/credentials")
+        mvc.perform(post("/api/v1/invokers/" + first.invokerId() + "/credentials")
                         .header("Authorization", "Bearer " + USER))
-                .andExpect(status().isCreated()).andReturn().getResponse().getContentAsString());
-        String second = appended.path("secret").asText();
-        assertThat(second.startsWith("wvk_") && !second.equals(first.secret()))
-                .as("appended credential has the expected prefix and differs from the first credential")
-                .isTrue();
-        invoke(deploymentId, "append-old-still-works", first.secret()).andExpect(status().isCreated());
-        invoke(deploymentId, "append-new-also-works", second).andExpect(status().isCreated());
-        assertThat(jdbc.queryForObject(
-                "SELECT count(*) FROM invoker_credential WHERE invoker_id=? AND revoked_at IS NULL",
-                Integer.class, first.invokerId())).isEqualTo(2);
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.detail").value("An active credential already exists. Rotate it to issue a replacement."));
+        invoke(deploymentId, "issue-conflict-keeps-first-valid", first.secret()).andExpect(status().isCreated());
 
         JsonNode rotated = json.readTree(mvc.perform(post("/api/v1/invokers/" + first.invokerId() + "/credentials/rotate")
                         .header("Authorization", "Bearer " + USER))
                 .andExpect(status().isCreated()).andReturn().getResponse().getContentAsString());
         String current = rotated.path("secret").asText();
-        assertThat(current.startsWith("wvk_") && !current.equals(first.secret()) && !current.equals(second))
-                .as("rotated credential has the expected prefix and differs from both previous credentials")
+        assertThat(current.startsWith("wvk_") && !current.equals(first.secret()))
+                .as("rotated credential has the expected prefix and differs from the previous credential")
                 .isTrue();
         assertThat(rotated.path("subject").asText()).isEqualTo("rotate-alias");
         assertThat(jdbc.queryForObject(
@@ -362,11 +367,11 @@ class InvokerCredentialIntegrationTest {
                 Integer.class, first.invokerId())).isEqualTo(1);
         assertThat(jdbc.queryForObject(
                 "SELECT count(*) FROM invoker_credential WHERE invoker_id=? AND revoked_at IS NOT NULL",
-                Integer.class, first.invokerId())).isEqualTo(2);
+                Integer.class, first.invokerId())).isEqualTo(1);
         String stored = mvc.perform(get("/api/v1/invokers/" + first.invokerId())
                         .header("Authorization", "Bearer " + USER))
                 .andExpect(status().isOk()).andReturn().getResponse().getContentAsString();
-        assertOmitsSensitiveText(stored, first.secret(), second, current);
+        assertOmitsSensitiveText(stored, first.secret(), current);
         assertSecretHint(json.readTree(stored), current);
         assertThat(jdbc.queryForObject(
                 "SELECT count(*) FROM audit_record WHERE resource_id=? AND action='invoker.credential-rotated'",
@@ -381,9 +386,6 @@ class InvokerCredentialIntegrationTest {
         JsonNode oldDenied = json.readTree(invoke(deploymentId, "rotated-old", first.secret())
                 .andExpect(status().isUnauthorized()).andReturn().getResponse().getContentAsString());
         assertDeniedCallChain(oldDenied, USER, "invalid-credential", null, first.secret());
-        JsonNode appendedDenied = json.readTree(invoke(deploymentId, "rotated-appended", second)
-                .andExpect(status().isUnauthorized()).andReturn().getResponse().getContentAsString());
-        assertDeniedCallChain(appendedDenied, USER, "invalid-credential", null, second);
         String allowed = invoke(deploymentId, "rotated-new", current)
                 .andExpect(status().isCreated()).andReturn().getResponse().getContentAsString();
         assertOmitsSensitiveText(allowed, current);

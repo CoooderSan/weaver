@@ -84,7 +84,7 @@ public class InvokerService {
     }
 
     /**
-     * 追加签发一把凭证。旧凭证仍然有效。这不是重新生成。
+     * 仅在没有有效凭证时签发。已有有效凭证时返回冲突，客户端须使用重新生成。
      * 响应含明文 secret，库中存 SHA-256 和显示用末四位。审计只记 credentialId。
      *
      * @param invokerId 调用方
@@ -95,6 +95,9 @@ public class InvokerService {
         authorizer.require("create", "invoker-credential", invokerId.toString());
         requireInvoker(invokerId);
         invokers.lock(invokerId);
+        if (invokers.hasActiveCredential(invokerId)) {
+            throw new InvokerAccessException(HttpStatus.CONFLICT, "An active credential already exists. Rotate it to issue a replacement.");
+        }
         return insertCredential(requireInvoker(invokerId), "invoker.credential-issued");
     }
 

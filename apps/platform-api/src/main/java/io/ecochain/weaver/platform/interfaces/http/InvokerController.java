@@ -59,7 +59,7 @@ public class InvokerController {
     }
 
     /**
-     * 追加签发。旧凭证仍然有效，不能当作重新生成。
+     * 首次签发。已有有效凭证时返回 409。
      *
      * @param invokerId 调用方
      * @return 一次性明文

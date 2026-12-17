@@ -142,6 +142,86 @@ describe('call key console', () => {
     expect(issue).not.toHaveBeenCalled();
   });
 
+  it('retries only issuance and keeps the secret through a failed binding refresh', async () => {
+    const invoker = { id: keyId, subject: 'billing-bot', createdAt: '2026-12-16T00:00:00Z', deploymentIds: [] };
+    vi.spyOn(platformClient, 'listInvokers').mockResolvedValue({ items: [] });
+    vi.spyOn(platformClient, 'listDeployments').mockResolvedValue({
+      items: [{ id: deploymentId, name: 'Billing', activeRevisionId: deploymentId, createdAt: invoker.createdAt }],
+    });
+    const create = vi.spyOn(platformClient, 'createInvoker').mockResolvedValue(invoker);
+    const issue = vi.spyOn(platformClient, 'issueInvokerCredential')
+      .mockRejectedValueOnce(new Error('Issuance unavailable'))
+      .mockResolvedValue({ credentialId: keyId, invokerId: keyId, subject: invoker.subject, secret });
+    vi.spyOn(platformClient, 'bindInvokerDeployment').mockResolvedValue({ ...invoker, deploymentIds: [deploymentId] });
+    vi.spyOn(platformClient, 'getInvoker').mockRejectedValue(new Error('Refresh unavailable'));
+    renderConsole('/invokers');
+
+    await userEvent.click(screen.getAllByRole('button', { name: 'Create call key' })[0]!);
+    const dialog = within(screen.getByRole('dialog'));
+    await userEvent.type(dialog.getByLabelText('Alias'), invoker.subject);
+    await userEvent.click(await dialog.findByRole('checkbox', { name: 'Billing' }));
+    await userEvent.click(dialog.getByRole('button', { name: 'Create call key' }));
+    await dialog.findByText('Call key created. Retry issuing its secret.');
+    await userEvent.click(dialog.getByRole('button', { name: 'Retry issuance' }));
+
+    await screen.findByText('Refresh unavailable');
+    expect(screen.getByLabelText('Call key')).toHaveProperty('value', secret);
+    expect(create).toHaveBeenCalledTimes(1);
+    expect(issue.mock.calls).toEqual([[keyId], [keyId]]);
+  });
+
+  it('refreshes Deployment grants and retries only the remaining binding', async () => {
+    const invoker = { id: keyId, subject: 'billing-bot', createdAt: '2026-12-16T00:00:00Z', deploymentIds: [] };
+    const partial = { ...invoker, deploymentIds: [deploymentId] };
+    const complete = { ...invoker, deploymentIds: [deploymentId, otherDeploymentId] };
+    const get = vi.spyOn(platformClient, 'getInvoker')
+      .mockResolvedValueOnce(invoker).mockResolvedValueOnce(partial).mockResolvedValue(complete);
+    vi.spyOn(platformClient, 'listDeployments').mockResolvedValue({
+      items: [
+        { id: deploymentId, name: 'Billing', activeRevisionId: deploymentId, createdAt: invoker.createdAt },
+        { id: otherDeploymentId, name: 'Shipping', activeRevisionId: otherDeploymentId, createdAt: invoker.createdAt },
+      ],
+    });
+    const bind = vi.spyOn(platformClient, 'bindInvokerDeployment')
+      .mockResolvedValueOnce(partial).mockRejectedValueOnce(new Error('Binding unavailable')).mockResolvedValue(complete);
+    renderConsole(`/invokers/${keyId}`);
+
+    await userEvent.click(await screen.findByRole('button', { name: 'Bind' }));
+    const dialog = within(screen.getByRole('dialog'));
+    await userEvent.click(dialog.getByRole('checkbox', { name: 'Billing' }));
+    await userEvent.click(dialog.getByRole('checkbox', { name: 'Shipping' }));
+    await userEvent.click(dialog.getByRole('button', { name: 'Bind' }));
+    await dialog.findByText('Some bindings failed. You can retry.');
+    expect(dialog.getByRole('listitem').textContent).toBe('Shipping');
+    expect(dialog.queryByRole('checkbox', { name: 'Billing' })).toBeNull();
+    const grants = within(screen.getByRole('region', { name: 'Authorized Deployments' }));
+    expect(grants.getByText('Billing')).toBeTruthy();
+    await userEvent.click(dialog.getByRole('button', { name: 'Retry' }));
+    await grants.findByText('Shipping');
+    expect(get).toHaveBeenCalledTimes(3);
+    expect(bind.mock.calls).toEqual([[keyId, deploymentId], [keyId, otherDeploymentId], [keyId, otherDeploymentId]]);
+  });
+
+  it('keeps the regenerated secret visible and copyable when detail refresh fails', async () => {
+    vi.spyOn(platformClient, 'getInvoker').mockResolvedValueOnce({
+      id: keyId, subject: 'billing-bot', createdAt: '2026-12-16T00:00:00Z', deploymentIds: [],
+    }).mockRejectedValue(new Error('Refresh unavailable'));
+    vi.spyOn(platformClient, 'listDeployments').mockResolvedValue({ items: [] });
+    vi.spyOn(platformClient, 'rotateInvokerCredential').mockResolvedValue({
+      credentialId: keyId, invokerId: keyId, subject: 'billing-bot', secret,
+    });
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } });
+    renderConsole(`/invokers/${keyId}`);
+
+    await userEvent.click(await screen.findByRole('button', { name: 'Regenerate' }));
+    await userEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Regenerate' }));
+    await screen.findByText('Refresh unavailable');
+    const banner = within(screen.getByRole('region', { name: 'Regenerated key' }));
+    await userEvent.click(banner.getByRole('button', { name: 'Copy Call key' }));
+    expect(writeText).toHaveBeenCalledWith(secret);
+  });
+
   it('lists bound keys on a Deployment without generate, rotate, or unbind', async () => {
     vi.spyOn(platformClient, 'listInvokers').mockResolvedValue({
       items: [{
