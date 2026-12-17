@@ -6,11 +6,11 @@ import type { Invoker } from '../api/contracts';
 import { queryKeys } from '../api/query-keys';
 import { aliasError, invokerCallExample } from '../components/invoker-call-example';
 import { Dialog } from '../components/Dialog';
+import { KeyCallStatus } from '../components/KeyCallStatus';
 import { PageHeader } from '../components/PageHeader';
 import { ErrorState, LoadingState } from '../components/States';
 import { useNetworkOnline } from '../components/NetworkStatus';
 import { useI18n } from '../i18n';
-import { keyCallOutcomeMessage } from './RunDetailPage';
 import './invoker-pages.css';
 
 export function InvokersPage(): JSX.Element {
@@ -136,19 +136,26 @@ export function InvokerDetailPage(): JSX.Element {
         </div>
       </section>
     </div>
-    <section className="surface surface--table" aria-label={t('Call history')}>
-      <div className="surface__bar"><strong>{t('Call history')}</strong><span>{history.data?.items.length ?? ''}</span></div>
-      {history.isPending ? <LoadingState label={t('Loading call history')} /> : null}
-      {history.isError ? <ErrorState error={history.error} retry={() => void history.refetch()} /> : null}
-      {history.data?.items.length === 0 ? <p>{t('No calls from this key yet')}</p> : null}
-      {history.data && history.data.items.length > 0 ? <>
-        <div className="resource-row resource-row--history" aria-hidden="true"><span>{t('Time')}</span><span>{t('Deployment')}</span><span>{t('Outcome')}</span></div>
-        {history.data.items.map((item) => <Link className="resource-row resource-row--history" key={item.runId} to={`/runs/${item.runId}`}>
-          <time dateTime={item.createdAt}>{formatDate(item.createdAt)}</time>
-          <span><strong>{item.deploymentName}</strong><small className="mono">{item.deploymentId}</small></span>
-          <span>{t(keyCallOutcomeMessage(item.outcome, item.runStatus))}</span>
-        </Link>)}
-      </> : null}
+    <section className="surface invoker-table-panel" aria-label={t('Call history')}>
+      <div className="invoker-panel__header"><h2>{t('Call history')}</h2></div>
+      <table className="invoker-table invoker-table--history" aria-label={t('Call history')}>
+        <thead><tr><th scope="col">{t('Time')}</th><th scope="col">{t('Deployment')}</th><th scope="col">{t('Outcome')}</th></tr></thead>
+        <tbody>
+          {history.data?.items.map((item) => <tr className="invoker-table__linked-row" key={item.runId}>
+            <td id={`call-time-${item.runId}`}><time dateTime={item.createdAt}>{formatDate(item.createdAt)}</time></td>
+            <th scope="row"><span className="invoker-identity">
+              <Link className="invoker-table__link" to={`/runs/${item.runId}`} aria-describedby={`call-time-${item.runId} call-outcome-${item.runId}`}>{item.deploymentName}</Link>
+              <small className="mono">{item.deploymentId}</small>
+            </span></th>
+            <td id={`call-outcome-${item.runId}`}><KeyCallStatus outcome={item.outcome} runStatus={item.runStatus} /></td>
+          </tr>)}
+          {history.isPending || history.isError || history.data?.items.length === 0 ? <tr><td className="invoker-table__state" colSpan={3}>
+            {history.isPending ? <LoadingState label={t('Loading call history')} /> : history.isError
+              ? <ErrorState error={history.error} retry={() => void history.refetch()} />
+              : <div className="invoker-empty">{t('No calls from this key yet')}</div>}
+          </td></tr> : null}
+        </tbody>
+      </table>
     </section>
     <section className="surface" aria-label={t('Integrator example')}>
       <div className="invoker-panel__header"><h2>{t('Integrator example')}</h2></div>

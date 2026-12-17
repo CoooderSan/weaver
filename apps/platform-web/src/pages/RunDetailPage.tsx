@@ -1,5 +1,4 @@
 import { localizeError, useI18n, type Translate } from '../i18n';
-import type { MessageKey } from '../i18n/catalog';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useState, type ReactNode } from 'react';
 import { Link, useParams, useSearchParams } from 'react-router-dom';
@@ -7,6 +6,7 @@ import type { RunEvent, RunStatus, StudioLink } from '../api/contracts';
 import { platformClient } from '../api/client';
 import { queryKeys } from '../api/query-keys';
 import { Icon } from '../components/Icons';
+import { KeyCallStatus, keyCallOutcomeMessage, type KeyCallOutcome } from '../components/KeyCallStatus';
 import { PageHeader } from '../components/PageHeader';
 import { EmptyState, ErrorState, LoadingState } from '../components/States';
 import { isTerminal, StatusBadge } from '../components/StatusBadge';
@@ -112,7 +112,7 @@ export function RunDetailBody({ runId, returnTo = '/runs' }: { readonly runId: s
         <SummaryCell label={t("Status")}>
           <span data-testid="run-status">
             {caller !== null && outcome !== null
-              ? <KeyRunStatus outcome={outcome} runStatus={run.status} />
+              ? <KeyCallStatus outcome={outcome} runStatus={run.status} />
               : <StatusBadge status={run.status} />}
           </span>
         </SummaryCell>
@@ -223,8 +223,6 @@ export type KeyCaller = {
   readonly invokerSubject: string | null;
 };
 
-export type KeyCallOutcome = 'succeeded' | 'failed' | 'denied' | 'pending';
-
 /**
  * 这把 Key 发起的 Run 才有调用方 ID。没有 ID 的 Run 仍走原来的调用链侧栏。
  *
@@ -267,20 +265,6 @@ export function keyCallOutcome(view: CallChainView, runStatus: string): KeyCallO
 export function formatKeyCaller(alias: string | null, invokerId: string): string {
   const name = alias?.trim() ?? '';
   return name === '' ? invokerId : `${name} ${invokerId}`;
-}
-
-/**
- * 历史行和 Run 详情共用同一组文案。pending 显示 Run 自己的状态，不说成失败。
- *
- * @param outcome 三态或 pending
- * @param runStatus 当前 Run 状态
- * @returns catalog 键
- */
-export function keyCallOutcomeMessage(outcome: KeyCallOutcome, runStatus: RunStatus): MessageKey {
-  if (outcome === 'denied') return 'No access';
-  if (outcome === 'succeeded') return 'succeeded';
-  if (outcome === 'failed') return 'failed';
-  return runStatus;
 }
 
 /**
@@ -414,28 +398,6 @@ function stringList(value: unknown): string[] {
 
 function asObject(value: unknown): JsonObject | null {
   return value !== null && typeof value === 'object' && !Array.isArray(value) ? value as JsonObject : null;
-}
-
-/**
- * Key 发起的 Run 顶栏用三态，不用平台 run.status。
- * 无权限覆盖鉴权拒绝；失败只在鉴权通过之后；进行中沿用 Run 自己的状态。
- *
- * @param outcome 已判定的三态或 pending
- * @param runStatus 当前 Run 状态，仅 pending 时显示
- * @returns 顶栏状态
- */
-function KeyRunStatus({ outcome, runStatus }: {
-  readonly outcome: KeyCallOutcome;
-  readonly runStatus: RunStatus;
-}): JSX.Element {
-  const { t } = useI18n();
-  const tone = outcome === 'pending' ? runStatus : outcome;
-  return (
-    <span className={`status status--${tone}`}>
-      <span aria-hidden="true" className="status__dot" />
-      {t(keyCallOutcomeMessage(outcome, runStatus))}
-    </span>
-  );
 }
 
 function KeyCallPanel({ caller, outcome, runStatus }: {

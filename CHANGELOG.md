@@ -5,6 +5,9 @@
 
 ## [Unreleased]
 
+### Changed
+
+- **Key call history**: aligned table columns and added outcome badges shared with the Key-initiated Run summary.
 
 ### Added
 

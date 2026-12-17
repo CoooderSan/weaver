@@ -264,20 +264,23 @@ describe('call key console', () => {
     });
     renderConsole(`/invokers/${keyId}`);
     const history = await screen.findByRole('region', { name: 'Call history' });
-    const links = within(history).getAllByRole('link');
+    const table = within(history).getByRole('table', { name: 'Call history' });
+    expect(within(table).getAllByRole('columnheader').map((header) => header.textContent)).toEqual(['Time', 'Deployment', 'Outcome']);
+    const links = within(table).getAllByRole('link');
     expect(links.map((link) => link.getAttribute('href'))).toEqual([
       `/runs/${newest}`,
       `/runs/${denied}`,
       `/runs/${failed}`,
       `/runs/${oldest}`,
     ]);
-    expect(links[0]?.textContent).toContain('succeeded');
-    expect(links[0]?.textContent).toContain('Billing');
-    expect(links[1]?.textContent).toContain('No access');
-    expect(links[1]?.textContent).toContain('Other');
-    expect(links[2]?.textContent).toContain('failed');
-    expect(links[2]?.textContent).not.toContain('No access');
-    expect(links[3]?.textContent).toContain('running');
+    const rows = within(table).getAllByRole('row').slice(1);
+    expect(within(rows[0]!).getByRole('cell', { name: 'succeeded' })).toBeTruthy();
+    expect(within(rows[0]!).getByRole('link', { name: 'Billing', description: /succeeded/ })).toBeTruthy();
+    expect(within(rows[1]!).getByRole('cell', { name: 'No access' })).toBeTruthy();
+    expect(within(rows[1]!).getByRole('link', { name: 'Other', description: /No access/ })).toBeTruthy();
+    expect(within(rows[2]!).getByRole('cell', { name: 'failed' })).toBeTruthy();
+    expect(within(rows[2]!).queryByRole('cell', { name: 'No access' })).toBeNull();
+    expect(within(rows[3]!).getByRole('cell', { name: 'running' })).toBeTruthy();
     expect(history.textContent).not.toContain('调用 Key');
     expect(history.textContent).not.toContain('Call key');
     expect(within(history).queryByRole('searchbox')).toBeNull();

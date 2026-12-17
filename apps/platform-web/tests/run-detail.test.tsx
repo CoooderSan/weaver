@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { StudioLinkSchema } from '@ecochain/weaver-runtime-adapter-contracts';
 import { routePaths } from '../src/app/routes';
-import { extractCallChainView, keyCallOutcome, keyCallOutcomeMessage, resolveStudioRoot } from '../src/pages/RunDetailPage';
+import { keyCallOutcomeMessage } from '../src/components/KeyCallStatus';
+import { extractCallChainView, keyCallOutcome, resolveStudioRoot } from '../src/pages/RunDetailPage';
 import type { RunEvent } from '../src/api/contracts';
 
 describe('Run detail page contract', () => {
