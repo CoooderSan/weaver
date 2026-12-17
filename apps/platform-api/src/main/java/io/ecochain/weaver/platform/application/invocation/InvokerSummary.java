@@ -14,9 +14,10 @@ import java.util.UUID;
  * @param boundDeploymentCount  已绑定 Deployment 数
  * @param deploymentIds         已绑定 Deployment；不可空
  * @param currentSecretLast4    当前有效凭证的末四位；可空
+ * @param disabled              已禁用；已删除的 Key 不会进入列表
  */
 public record InvokerSummary(UUID id, String subject, Instant createdAt, int boundDeploymentCount,
-        List<UUID> deploymentIds, String currentSecretLast4) {
+        List<UUID> deploymentIds, String currentSecretLast4, boolean disabled) {
     /**
      * @param id                   调用方 ID；不可空
      * @param subject              公开别名；1–128、无控制字符
@@ -24,6 +25,7 @@ public record InvokerSummary(UUID id, String subject, Instant createdAt, int bou
      * @param boundDeploymentCount 绑定数量；与 deploymentIds 等长
      * @param deploymentIds        绑定列表；不可空
      * @param currentSecretLast4   当前有效凭证的末四位；可空
+     * @param disabled             已禁用
      */
     public InvokerSummary {
         Objects.requireNonNull(id, "id");

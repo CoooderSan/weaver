@@ -52,7 +52,7 @@ public class ApiExceptionHandler {
      */
     @ExceptionHandler(InvokerAccessException.class)
     ProblemDetail invoker(InvokerAccessException failure) {
-        String type = switch (failure.status()) {
+        String type = failure.problemType() != null ? failure.problemType() : switch (failure.status()) {
             case UNAUTHORIZED -> "invoker-credential-required";
             case CONFLICT -> "invoker-credential-already-active";
             default -> "invoker-not-bound";

@@ -115,7 +115,38 @@ public class JdbcInvokerRepository implements InvokerRepository {
      */
     @Override
     public boolean updateSubject(UUID id, String subject) {
-        return jdbc.update("UPDATE invoker SET subject=? WHERE id=?", subject, id) == 1;
+        return jdbc.update("""
+                UPDATE invoker SET subject=? WHERE id=? AND deleted_at IS NULL
+                """, subject, id) == 1;
+    }
+
+    @Override
+    public boolean disable(UUID id, Instant disabledAt) {
+        return jdbc.update("""
+                UPDATE invoker SET disabled_at=?
+                WHERE id=? AND deleted_at IS NULL AND disabled_at IS NULL
+                """, timestamp(disabledAt), id) == 1;
+    }
+
+    @Override
+    public boolean enable(UUID id) {
+        return jdbc.update("""
+                UPDATE invoker SET disabled_at=NULL
+                WHERE id=? AND deleted_at IS NULL AND disabled_at IS NOT NULL
+                """, id) == 1;
+    }
+
+    @Override
+    public boolean markDeleted(UUID id, Instant deletedAt) {
+        return jdbc.update("""
+                UPDATE invoker SET deleted_at=?
+                WHERE id=? AND deleted_at IS NULL
+                """, timestamp(deletedAt), id) == 1;
+    }
+
+    @Override
+    public int deleteBindings(UUID invokerId) {
+        return jdbc.update("DELETE FROM invoker_deployment_binding WHERE invoker_id=?", invokerId);
     }
 
     /**
@@ -156,19 +187,20 @@ public class JdbcInvokerRepository implements InvokerRepository {
     @Override
     public List<InvokerSummary> list() {
         return jdbc.query("""
-                SELECT i.id, i.subject, i.created_at,
+                SELECT i.id, i.subject, i.created_at, (i.disabled_at IS NOT NULL) AS disabled,
                        %s,
                        COALESCE(array_agg(b.deployment_id ORDER BY b.created_at, b.deployment_id)
                            FILTER (WHERE b.deployment_id IS NOT NULL), ARRAY[]::uuid[]) AS deployment_ids
                 FROM invoker i
                 LEFT JOIN invoker_deployment_binding b ON b.invoker_id = i.id
-                GROUP BY i.id, i.subject, i.created_at
+                WHERE i.deleted_at IS NULL
+                GROUP BY i.id, i.subject, i.created_at, i.disabled_at
                 ORDER BY i.created_at DESC, i.id DESC
                 """.formatted(CURRENT_SECRET_LAST4), (rs, row) -> {
                     List<UUID> deploymentIds = uuids(rs.getArray("deployment_ids"));
                     return new InvokerSummary(rs.getObject("id", UUID.class), rs.getString("subject"),
                             rs.getTimestamp("created_at").toInstant(), deploymentIds.size(), deploymentIds,
-                            rs.getString("current_secret_last4"));
+                            rs.getString("current_secret_last4"), rs.getBoolean("disabled"));
                 });
     }
 
@@ -176,16 +208,32 @@ public class JdbcInvokerRepository implements InvokerRepository {
      * @param id 调用方 ID
      * @return 调用方；缺失 empty
      */
+    @Override
     public Optional<Invoker> find(UUID id) {
+        return load(id, false);
+    }
+
+    @Override
+    public Optional<Invoker> findIncludingDeleted(UUID id) {
+        return load(id, true);
+    }
+
+    private Optional<Invoker> load(UUID id, boolean includeDeleted) {
+        String visibility = includeDeleted ? "" : " AND i.deleted_at IS NULL";
         List<Invoker> rows = jdbc.query("""
-                SELECT i.id, i.subject, i.created_at, %s
-                FROM invoker i WHERE i.id=?
-                """.formatted(CURRENT_SECRET_LAST4), (rs, row) -> new Invoker(
+                SELECT i.id, i.subject, i.created_at,
+                       (i.disabled_at IS NOT NULL) AS disabled,
+                       (i.deleted_at IS NOT NULL) AS deleted,
+                       %s
+                FROM invoker i WHERE i.id=?%s
+                """.formatted(CURRENT_SECRET_LAST4, visibility), (rs, row) -> new Invoker(
                 rs.getObject("id", UUID.class),
                 rs.getString("subject"),
                 rs.getTimestamp("created_at").toInstant(),
                 List.of(),
-                rs.getString("current_secret_last4")), id);
+                rs.getString("current_secret_last4"),
+                rs.getBoolean("disabled"),
+                rs.getBoolean("deleted")), id);
         if (rows.isEmpty()) {
             return Optional.empty();
         }
@@ -194,7 +242,8 @@ public class JdbcInvokerRepository implements InvokerRepository {
                 SELECT deployment_id FROM invoker_deployment_binding
                 WHERE invoker_id=? ORDER BY created_at, deployment_id
                 """, (rs, row) -> rs.getObject(1, UUID.class), id);
-        return Optional.of(new Invoker(base.id(), base.subject(), base.createdAt(), deployments, base.currentSecretLast4()));
+        return Optional.of(new Invoker(base.id(), base.subject(), base.createdAt(), deployments,
+                base.currentSecretLast4(), base.disabled(), base.deleted()));
     }
 
     /**
@@ -227,7 +276,7 @@ public class JdbcInvokerRepository implements InvokerRepository {
         if (ids.isEmpty()) {
             return Optional.empty();
         }
-        return find(ids.getFirst());
+        return activeOnly ? find(ids.getFirst()) : findIncludingDeleted(ids.getFirst());
     }
 
     /**

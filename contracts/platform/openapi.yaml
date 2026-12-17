@@ -651,6 +651,68 @@ paths:
                 $ref: ./schemas/platform-api.schema.json#/$defs/Invoker
         default:
           $ref: '#/components/responses/Problem'
+    delete:
+      operationId: deleteInvoker
+      description: >-
+        Delete the call key. The current credential is revoked immediately and
+        every deployment grant is removed. The key disappears from the list.
+        In-flight Runs are not cancelled. A later new call with the old secret
+        is 401. Stored Run caller evidence keeps the alias and id from that
+        call. There is no archive. Local profile only.
+      parameters:
+        - name: invokerId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '204':
+          description: Key deleted
+        default:
+          $ref: '#/components/responses/Problem'
+  /api/v1/invokers/{invokerId}/disable:
+    post:
+      operationId: disableInvoker
+      description: >-
+        Disable the call key. The key stays in the list and the current
+        credential hash is not revoked, so enable accepts the same secret.
+        New invocations are 401 until enable. Bindings, history, rename,
+        bind, unbind, and delete stay available. Regenerate is refused until
+        the key is enabled. In-flight Runs are not cancelled. Local profile only.
+      parameters:
+        - name: invokerId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '200':
+          description: Key disabled
+          content:
+            application/json:
+              schema:
+                $ref: ./schemas/platform-api.schema.json#/$defs/Invoker
+        default:
+          $ref: '#/components/responses/Problem'
+  /api/v1/invokers/{invokerId}/enable:
+    post:
+      operationId: enableInvoker
+      description: >-
+        Enable a disabled call key. Does not issue a new secret. The secret
+        that was current when the key was disabled authenticates again.
+        Local profile only.
+      parameters:
+        - name: invokerId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '200':
+          description: Key enabled
+          content:
+            application/json:
+              schema:
+                $ref: ./schemas/platform-api.schema.json#/$defs/Invoker
+        default:
+          $ref: '#/components/responses/Problem'
   /api/v1/invokers/{invokerId}/runs:
     get:
       operationId: listInvokerRuns
@@ -710,6 +772,7 @@ paths:
       description: >-
         Issue one new secret and revoke every previous credential for this key,
         so only the new secret authenticates. Bindings and the alias stay.
+        Refused with 409 while the key is disabled; enable it first.
         The plaintext appears only in this response. Local profile only.
       parameters:
         - name: invokerId
@@ -723,6 +786,12 @@ paths:
             application/json:
               schema:
                 $ref: ./schemas/platform-api.schema.json#/$defs/IssuedInvokerCredential
+        '409':
+          description: The key is disabled. Enable it before regenerating.
+          content:
+            application/problem+json:
+              schema:
+                $ref: ./schemas/platform-api.schema.json#/$defs/Problem
         default:
           $ref: '#/components/responses/Problem'
   /api/v1/invokers/{invokerId}/deployments/{deploymentId}:
@@ -785,8 +854,8 @@ paths:
       operationId: createRunByDeploymentId
       description: >-
         External invocation of a configured Deployment. Requires
-        X-Weaver-Invoker-Credential bound to this deployment. Missing/invalid is
-        401; unbound is 403. Rejected calls persist a FAILED Run chain and return
+        X-Weaver-Invoker-Credential bound to this deployment. Missing, invalid,
+        disabled, or deleted credentials are 401; unbound is 403. Rejected calls persist a FAILED Run chain and return
         runId on the problem. Management POST /api/v1/runs remains PLATFORM_USER
         and does not require this header. waitSeconds matches the by-key contract.
       parameters:

@@ -72,6 +72,39 @@ public class InvokerController {
     }
 
     /**
+     * 禁用。保留当前凭证哈希、绑定和历史，不取消进行中的 Run。
+     *
+     * @param invokerId 调用方
+     * @return 禁用后的调用方
+     */
+    @PostMapping("/{invokerId}/disable")
+    public InvokerResponse disable(@PathVariable UUID invokerId) {
+        return toResponse(invokers.disable(invokerId));
+    }
+
+    /**
+     * 启用。同一把凭证恢复可用，不重新签发。
+     *
+     * @param invokerId 调用方
+     * @return 启用后的调用方
+     */
+    @PostMapping("/{invokerId}/enable")
+    public InvokerResponse enable(@PathVariable UUID invokerId) {
+        return toResponse(invokers.enable(invokerId));
+    }
+
+    /**
+     * 删除。作废当前凭证、移除绑定，并从列表消失。不取消进行中的 Run。
+     *
+     * @param invokerId 调用方
+     */
+    @DeleteMapping("/{invokerId}")
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    public void delete(@PathVariable UUID invokerId) {
+        invokers.delete(invokerId);
+    }
+
+    /**
      * 首次签发。已有有效凭证时返回 409。
      *
      * @param invokerId 调用方
@@ -115,12 +148,17 @@ public class InvokerController {
      */
     private static InvokerResponse toResponse(Invoker invoker) {
         return new InvokerResponse(invoker.id(), invoker.subject(), invoker.createdAt(), invoker.deploymentIds(),
-                secretHint(invoker.currentSecretLast4()));
+                secretHint(invoker.currentSecretLast4()), status(invoker.disabled()));
     }
 
     private static InvokerSummaryResponse toSummary(InvokerSummary summary) {
         return new InvokerSummaryResponse(summary.id(), summary.subject(), summary.createdAt(),
-                summary.boundDeploymentCount(), summary.deploymentIds(), secretHint(summary.currentSecretLast4()));
+                summary.boundDeploymentCount(), summary.deploymentIds(), secretHint(summary.currentSecretLast4()),
+                status(summary.disabled()));
+    }
+
+    private static String status(boolean disabled) {
+        return disabled ? "disabled" : "enabled";
     }
 
     private static String secretHint(String last4) {
@@ -143,12 +181,12 @@ public class InvokerController {
 
     @JsonInclude(JsonInclude.Include.NON_NULL)
     public record InvokerResponse(UUID id, String subject, Instant createdAt, List<UUID> deploymentIds,
-            String currentSecretHint) {
+            String currentSecretHint, String status) {
     }
 
     @JsonInclude(JsonInclude.Include.NON_NULL)
     public record InvokerSummaryResponse(UUID id, String subject, Instant createdAt, int boundDeploymentCount,
-            List<UUID> deploymentIds, String currentSecretHint) {
+            List<UUID> deploymentIds, String currentSecretHint, String status) {
     }
 
     public record InvokerCollectionResponse(List<InvokerSummaryResponse> items) {

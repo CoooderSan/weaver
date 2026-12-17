@@ -158,6 +158,9 @@ export interface PlatformClient {
   issueInvokerCredential(invokerId: string): Promise<IssuedInvokerCredential>;
   rotateInvokerCredential(invokerId: string): Promise<IssuedInvokerCredential>;
   renameInvoker(invokerId: string, input: CreateInvokerRequest): Promise<Invoker>;
+  disableInvoker(invokerId: string): Promise<Invoker>;
+  enableInvoker(invokerId: string): Promise<Invoker>;
+  deleteInvoker(invokerId: string): Promise<void>;
   bindInvokerDeployment(invokerId: string, deploymentId: string): Promise<Invoker>;
   unbindInvokerDeployment(invokerId: string, deploymentId: string): Promise<Invoker>;
   listInvokerRuns(invokerId: string): Promise<InvokerRunHistoryCollection>;
@@ -270,6 +273,12 @@ export function createPlatformClient(fetcher: Fetcher = fetch): PlatformClient {
     issueInvokerCredential: (id) => requestJson(`/api/v1/invokers/${encodeURIComponent(id)}/credentials`, { method: 'POST' }, fetcher, IssuedInvokerCredentialSchema),
     rotateInvokerCredential: (id) => requestJson(`/api/v1/invokers/${encodeURIComponent(id)}/credentials/rotate`, { method: 'POST' }, fetcher, IssuedInvokerCredentialSchema),
     renameInvoker: (id, input) => requestJson(`/api/v1/invokers/${encodeURIComponent(id)}`, { ...jsonPost(input), method: 'PUT' }, fetcher, InvokerSchema),
+    disableInvoker: (id) => requestJson(`/api/v1/invokers/${encodeURIComponent(id)}/disable`, { method: 'POST' }, fetcher, InvokerSchema),
+    enableInvoker: (id) => requestJson(`/api/v1/invokers/${encodeURIComponent(id)}/enable`, { method: 'POST' }, fetcher, InvokerSchema),
+    deleteInvoker: async (id) => {
+      const response = await fetcher(`/api/v1/invokers/${encodeURIComponent(id)}`, { method: 'DELETE' });
+      if (!response.ok) throw await readError(response);
+    },
     bindInvokerDeployment: (id, deploymentId) => requestJson(`/api/v1/invokers/${encodeURIComponent(id)}/deployments/${encodeURIComponent(deploymentId)}`, { method: 'PUT' }, fetcher, InvokerSchema),
     unbindInvokerDeployment: (id, deploymentId) => requestJson(`/api/v1/invokers/${encodeURIComponent(id)}/deployments/${encodeURIComponent(deploymentId)}`, { method: 'DELETE' }, fetcher, InvokerSchema),
     listInvokerRuns: (id) => requestJson(`/api/v1/invokers/${encodeURIComponent(id)}/runs`, { method: 'GET' }, fetcher, InvokerRunHistoryCollectionSchema),

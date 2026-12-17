@@ -69,7 +69,9 @@ public class JdbcRunCallerEvidenceRepository implements RunCallerEvidenceReposit
                        COALESCE(i.subject, e.evidence->>'invokerSubject') AS invoker_subject,
                        e.evidence #>> '{authorization,decision}' AS decision
                 FROM run_caller_evidence e
-                LEFT JOIN invoker i ON i.id = NULLIF(e.evidence->>'invokerId', '')::uuid
+                LEFT JOIN invoker i
+                  ON i.id = NULLIF(e.evidence->>'invokerId', '')::uuid
+                 AND i.deleted_at IS NULL
                 WHERE e.run_id = ?
                 """, (rs, row) -> new Invocation(rs.getObject("invoker_id", UUID.class),
                         rs.getString("invoker_subject"), rs.getString("decision")), runId).stream().findFirst();

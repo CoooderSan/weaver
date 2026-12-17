@@ -14,13 +14,14 @@ import java.util.UUID;
 public class InvokerAccessException extends RuntimeException {
     private final HttpStatus status;
     private final UUID runId;
+    private final String problemType;
 
     /**
      * @param status  401 或 403；不可空
      * @param message 对外说明；不可空且不得含密钥
      */
     public InvokerAccessException(HttpStatus status, String message) {
-        this(status, message, null);
+        this(status, message, null, null);
     }
 
     /**
@@ -29,9 +30,23 @@ public class InvokerAccessException extends RuntimeException {
      * @param runId   拒绝调用对应的 Run；可空
      */
     public InvokerAccessException(HttpStatus status, String message, UUID runId) {
+        this(status, message, runId, null);
+    }
+
+    /**
+     * @param status      409 等；不可空
+     * @param message     对外说明；不可空且不得含密钥
+     * @param problemType 问题类型短名；不可空
+     */
+    public InvokerAccessException(HttpStatus status, String message, String problemType) {
+        this(status, message, null, problemType);
+    }
+
+    private InvokerAccessException(HttpStatus status, String message, UUID runId, String problemType) {
         super(message);
         this.status = status;
         this.runId = runId;
+        this.problemType = problemType;
     }
 
     /**
@@ -46,5 +61,12 @@ public class InvokerAccessException extends RuntimeException {
      */
     public UUID runId() {
         return runId;
+    }
+
+    /**
+     * @return 问题类型短名；沿用状态默认值时为 null
+     */
+    public String problemType() {
+        return problemType;
     }
 }

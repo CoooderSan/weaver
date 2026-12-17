@@ -1236,7 +1236,8 @@
         "id",
         "subject",
         "createdAt",
-        "deploymentIds"
+        "deploymentIds",
+        "status"
       ],
       "properties": {
         "id": {
@@ -1263,6 +1264,11 @@
           "description": "Masked hint for the latest active credential. Omitted when its suffix is unavailable.",
           "type": "string",
           "pattern": "^wvk_\\*{4}[a-f0-9]{4}$"
+        },
+        "status": {
+          "description": "enabled accepts the current secret. disabled keeps that secret but rejects new invocations.",
+          "type": "string",
+          "enum": ["enabled", "disabled"]
         }
       },
       "additionalProperties": false
@@ -1275,7 +1281,8 @@
         "subject",
         "createdAt",
         "boundDeploymentCount",
-        "deploymentIds"
+        "deploymentIds",
+        "status"
       ],
       "properties": {
         "id": {
@@ -1306,6 +1313,11 @@
           "description": "Masked hint for the latest active credential. Omitted when its suffix is unavailable.",
           "type": "string",
           "pattern": "^wvk_\\*{4}[a-f0-9]{4}$"
+        },
+        "status": {
+          "description": "enabled accepts the current secret. disabled keeps that secret but rejects new invocations. Deleted keys are omitted.",
+          "type": "string",
+          "enum": ["enabled", "disabled"]
         }
       },
       "additionalProperties": false

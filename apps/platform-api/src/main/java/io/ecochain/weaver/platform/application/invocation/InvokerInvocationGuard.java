@@ -56,9 +56,23 @@ public class InvokerInvocationGuard {
         try {
             invoker = invokers.authenticate(trimmed);
         } catch (InvokerAccessException failure) {
-            // 作废密钥仍能归到这把 Key，历史记无权限；对外仍是同一句 401，不说明哈希是否存在。
+            // 作废或已删除的密钥仍能归到这把 Key，历史记无权限；对外仍是同一句 401。
+            Invoker known = invokers.identify(trimmed).orElse(null);
+            if (known != null && known.deleted()) {
+                return InvocationAuthDecision.deny(HttpStatus.UNAUTHORIZED, InvocationAuthDecision.REASON_DELETED,
+                        "invoker credential required", known);
+            }
             return InvocationAuthDecision.deny(HttpStatus.UNAUTHORIZED, InvocationAuthDecision.REASON_INVALID,
-                    "invoker credential required", invokers.identify(trimmed).orElse(null));
+                    "invoker credential required", known);
+        }
+        if (invoker.deleted()) {
+            return InvocationAuthDecision.deny(HttpStatus.UNAUTHORIZED, InvocationAuthDecision.REASON_DELETED,
+                    "invoker credential required", invoker);
+        }
+        // 整条已禁用是 401，先于绑定检查，避免未绑定的禁用 Key 变成 403。
+        if (invoker.disabled()) {
+            return InvocationAuthDecision.deny(HttpStatus.UNAUTHORIZED, InvocationAuthDecision.REASON_DISABLED,
+                    "invoker credential required", invoker);
         }
         if (!invokers.isBound(invoker.id(), deploymentId)) {
             return InvocationAuthDecision.deny(HttpStatus.FORBIDDEN, InvocationAuthDecision.REASON_NOT_BOUND,
