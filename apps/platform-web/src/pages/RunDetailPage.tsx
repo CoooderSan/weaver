@@ -68,6 +68,9 @@ export function RunDetailBody({ runId, returnTo = '/runs' }: { readonly runId: s
   const events = eventsQuery.data?.events ?? [];
   const outcome = run.keyCallOutcome;
   const denied = outcome === 'denied';
+  const troubleshootingEvents = denied
+    ? events.filter((event) => event.type !== 'run.started' || asObject(event.payload)?.admission !== 'denied')
+    : [];
   const canCancel = !denied && !isTerminal(run.status);
   const studioObservationCurrent = studioQuery.isSuccess && studioQuery.error == null && !studioQuery.isFetching && !studioQuery.isPaused && !studioQuery.isRefetchError;
   const studioLinkAvailable = !denied && studioObservationCurrent && resolveStudioRoot(studioQuery.data, run.sessionId ?? undefined).url !== undefined;
@@ -128,8 +131,8 @@ export function RunDetailBody({ runId, returnTo = '/runs' }: { readonly runId: s
                 <summary>{t('Platform events for troubleshooting')}</summary>
                 {eventsQuery.isPending ? <LoadingState label={t("Loading events")} /> : null}
                 {eventsQuery.isError ? <ErrorState error={eventsQuery.error} retry={() => void eventsQuery.refetch()} /> : null}
-                {eventsQuery.isSuccess && events.length === 0 ? <p>{t("No events recorded")}</p> : null}
-                {events.length > 0 ? <pre className="json-block json-block--event">{formatJson(events)}</pre> : null}
+                {eventsQuery.isSuccess && troubleshootingEvents.length === 0 ? <p>{t("No events recorded")}</p> : null}
+                {troubleshootingEvents.length > 0 ? <pre className="json-block json-block--event">{formatJson(troubleshootingEvents)}</pre> : null}
               </details>
             ) : <>
               {outcome != null ? <div className="surface__bar"><strong>{t('Runtime execution')}</strong><span>{t("Normalized Runtime events")}</span></div> : null}

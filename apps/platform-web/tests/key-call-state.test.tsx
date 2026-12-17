@@ -73,7 +73,14 @@ describe('key-initiated run three-state', () => {
     expect(topStatus()).toBe('无权限');
     expect(screen.getByText('鉴权拒绝')).toBeTruthy();
     expect(screen.getByText('Weaver · 未派发')).toBeTruthy();
-    expect(screen.getByText('平台原始事件（排障）').parentElement?.hasAttribute('open')).toBe(false);
+    const troubleshooting = screen.getByText('平台原始事件（排障）');
+    const inspector = troubleshooting.closest('details');
+    expect(inspector?.open).toBe(false);
+    await userEvent.click(troubleshooting);
+    expect(inspector?.open).toBe(true);
+    const rawEvents = inspector?.querySelector('pre')?.textContent ?? '';
+    expect(rawEvents).toContain('invocation.authorization.denied');
+    expect(rawEvents).not.toContain('run.started');
     expect(screen.queryByText('run started')).toBeNull();
     expect(screen.queryByText('Runtime Studio')).toBeNull();
     expect(screen.queryByText('等待中')).toBeNull();
@@ -233,6 +240,7 @@ function keyEvents(scope: {
     type: 'run.started',
     occurredAt: timestamp,
     payload: {
+      ...(scope.decision === 'deny' ? { admission: 'denied' } : {}),
       caller: {
         schemaVersion: 'weaver.run-caller.v1',
         invokerId,
