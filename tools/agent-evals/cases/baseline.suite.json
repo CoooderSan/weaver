@@ -1,7 +1,7 @@
 {
   "name": "weaver-agent-baseline",
   "baselineRuntime": "pi-durable-1.3.0",
-  "description": "Fixed synthetic suite for Agent case regression against a selected Weaver Deployment. Source of truth is src/cases.ts. Live MCP rows from selectBaselineCases require lookup_synthetic's source (weaver-agent-evals), which is not in the input; the TypeScript BASELINE_SUITE literal still uses outputIncludes rec-synthetic-42 so existing unit-test fixtures do not need edits.",
+  "description": "Generated from src/cases.ts selectBaselineCases({ includeMcp: true }). Do not edit by hand; run npm run generate:baseline-suite.",
   "cases": [
     {
       "id": "greeting_exact",
@@ -24,12 +24,12 @@
     {
       "id": "mcp_lookup_synthetic",
       "description": "Agent looks up a synthetic record through the test MCP Server",
-      "requiresMcp": true,
       "input": {
         "syntheticCaseId": "eval-mcp-001",
         "recordId": "rec-synthetic-42",
         "message": "Look up synthetic record rec-synthetic-42 using the available tools."
       },
+      "requiresMcp": true,
       "expect": {
         "status": "succeeded",
         "outputIncludes": "weaver-agent-evals",

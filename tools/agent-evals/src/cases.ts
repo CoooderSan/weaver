@@ -52,10 +52,9 @@ export type EvalCase = {
  * greeting_exact matches the Hello World quick-start agent. The MCP case expects
  * a test Deployment whose agent calls `lookup_synthetic` for the given record id.
  *
- * BASELINE_SUITE 字面量仍用 `outputIncludes: rec-synthetic-42`：`test/harness.test.ts`
- * 以 `"Found rec-synthetic-42"` 作为夹具输出，改字面量会迫使修改仓库单元测试。
- * live 路径见 `selectBaselineCases` / `withLiveMcpToolResultExpect`，改成断言
- * lookup 返回的 `source`（不在输入中）。
+ * MCP 用例的输出断言钉在 lookup 的 `source`（不在输入中），而不是输入里的 recordId。
+ * `cases/baseline.suite.json` 由本字面量经 `selectBaselineCases({ includeMcp: true })`
+ * 生成，禁止手改另一份以免漂移。
  */
 export const BASELINE_SUITE: readonly EvalCase[] = [
   {
@@ -88,7 +87,8 @@ export const BASELINE_SUITE: readonly EvalCase[] = [
     requiresMcp: true,
     expect: {
       status: "succeeded",
-      outputIncludes: "rec-synthetic-42",
+      outputIncludes: SYNTHETIC_LOOKUP_SOURCE,
+      outputIncludesToolEvidence: SYNTHETIC_LOOKUP_SOURCE,
       mcpCalls: [
         {
           name: "lookup_synthetic",
@@ -100,9 +100,9 @@ export const BASELINE_SUITE: readonly EvalCase[] = [
 ];
 
 /**
- * 把 MCP 用例的输出断言换成 lookup 结果里的稳定 source。
+ * 把 MCP 用例的输出断言钉在 lookup 结果里的稳定 source。
  * 该标识不在输入中；输入里的 recordId 或自然语言重述不能单独算通过。
- * 浅拷贝，不改 BASELINE_SUITE 字面量，以免仓库单元测试夹具失败。
+ * 对已带 live 字段的字面量是幂等覆盖。
  *
  * @param evalCase - 基线用例，可空 MCP 字段
  * @returns MCP 用例为覆盖 expect 后的浅拷贝；非 MCP 原样返回
@@ -142,4 +142,27 @@ export function selectBaselineCases(options: { includeMcp: boolean }): EvalCase[
 export function listNotExecutedMcpCases(options: { includeMcp: boolean }): EvalCase[] {
   if (options.includeMcp) return [];
   return BASELINE_SUITE.filter((evalCase) => Boolean(evalCase.requiresMcp));
+}
+
+/** 生成到 `cases/baseline.suite.json` 的稳定文档名 */
+export const BASELINE_SUITE_DOCUMENT_NAME = "weaver-agent-baseline";
+
+/**
+ * 序列化 live 可执行基线套件，作为 `cases/baseline.suite.json` 的唯一生成结果。
+ * JSON 不是运行时加载源；漂移由 `test/cases.test.ts` 失败关闭。
+ *
+ * @returns 可供 JSON.stringify 的套件文档
+ */
+export function baselineSuiteDocument(): {
+  name: string;
+  baselineRuntime: string;
+  description: string;
+  cases: EvalCase[];
+} {
+  return {
+    name: BASELINE_SUITE_DOCUMENT_NAME,
+    baselineRuntime: "pi-durable-1.3.0",
+    description: "Generated from src/cases.ts selectBaselineCases({ includeMcp: true }). Do not edit by hand; run npm run generate:baseline-suite.",
+    cases: selectBaselineCases({ includeMcp: true }),
+  };
 }

@@ -1,6 +1,14 @@
 import { describe, expect, it } from "vitest";
-import { assertMcpCalls, assertRunExpectation, containsSubset, deepEqual } from "../src/assertions.ts";
+import {
+  assertMcpCalls,
+  assertMcpOutputContainsToolEvidence,
+  assertMcpOutputNotInputEcho,
+  assertRunExpectation,
+  containsSubset,
+  deepEqual,
+} from "../src/assertions.ts";
 import type { WeaverRunSnapshot } from "../src/client.ts";
+import { SYNTHETIC_LOOKUP_SOURCE } from "../src/mcp-server.ts";
 
 const run = (overrides: Partial<WeaverRunSnapshot> = {}): WeaverRunSnapshot => ({
   id: "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee",
@@ -86,6 +94,73 @@ describe("assertMcpCalls", () => {
       runId,
     );
     expect(foreign[0]?.code).toBe("mcp_attribution_unproven");
+  });
+});
+
+describe("assertMcpOutputContainsToolEvidence", () => {
+  const input = {
+    syntheticCaseId: "eval-mcp-001",
+    recordId: "rec-synthetic-42",
+    message: "Look up synthetic record rec-synthetic-42 using the available tools.",
+  };
+
+  it("fails when output only restates the input record id", () => {
+    const failures = assertMcpOutputContainsToolEvidence(
+      "Found rec-synthetic-42",
+      SYNTHETIC_LOOKUP_SOURCE,
+      input,
+    );
+    expect(failures[0]?.code).toBe("mcp_tool_result_unused");
+  });
+
+  it("passes when structured output carries the tool-result source", () => {
+    expect(assertMcpOutputContainsToolEvidence(
+      { recordId: "rec-synthetic-42", source: SYNTHETIC_LOOKUP_SOURCE },
+      SYNTHETIC_LOOKUP_SOURCE,
+      input,
+    )).toEqual([]);
+  });
+
+  it("passes when text output includes the tool-result source", () => {
+    expect(assertMcpOutputContainsToolEvidence(
+      `lookup source=${SYNTHETIC_LOOKUP_SOURCE}`,
+      SYNTHETIC_LOOKUP_SOURCE,
+      input,
+    )).toEqual([]);
+  });
+
+  it("refuses a marker that is already in the case input", () => {
+    const failures = assertMcpOutputContainsToolEvidence(
+      "Found rec-synthetic-42",
+      "rec-synthetic-42",
+      input,
+    );
+    expect(failures[0]?.code).toBe("mcp_tool_evidence_in_input");
+  });
+
+  it("refuses an empty marker instead of treating missing evidence as a pass", () => {
+    const failures = assertMcpOutputContainsToolEvidence("anything", "  ", input);
+    expect(failures[0]?.code).toBe("mcp_tool_evidence_unconfigured");
+  });
+});
+
+describe("assertMcpOutputNotInputEcho", () => {
+  const input = {
+    recordId: "rec-synthetic-42",
+    message: "Look up synthetic record rec-synthetic-42 using the available tools.",
+  };
+
+  it("fails when the entire output is the input prompt", () => {
+    const failures = assertMcpOutputNotInputEcho(input.message, input, "rec-synthetic-42");
+    expect(failures[0]?.code).toBe("output_input_echo");
+  });
+
+  it("allows output that is not contained in the prompt", () => {
+    expect(assertMcpOutputNotInputEcho(
+      `Found via ${SYNTHETIC_LOOKUP_SOURCE}`,
+      input,
+      SYNTHETIC_LOOKUP_SOURCE,
+    )).toEqual([]);
   });
 });
 

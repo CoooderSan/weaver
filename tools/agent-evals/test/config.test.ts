@@ -36,6 +36,22 @@ describe("loadEvalConfig", () => {
     expect(config.consoleBaseUrl).toBe("http://127.0.0.1:5173");
     expect(config.mcpBaseUrl).toBe("http://127.0.0.1:19090");
     expect(config.waitSeconds).toBe(0);
+    expect(config.invokerCredential).toBeUndefined();
+  });
+
+  it("loads WEAVER_INVOKER_CREDENTIAL into the runtime config", () => {
+    const config = loadEvalConfig({
+      WEAVER_API_BASE_URL: "http://127.0.0.1:18080",
+      WEAVER_TOKEN: "test-token",
+      WEAVER_DEPLOYMENT_ID: "11111111-1111-4111-8111-111111111111",
+      WEAVER_INVOKER_CREDENTIAL: "wvk_test",
+    });
+    expect(config.invokerCredential).toBe("wvk_test");
+    expect(config.target).toEqual({
+      kind: "deployment-id",
+      deploymentId: "11111111-1111-4111-8111-111111111111",
+    });
+    expect(config.waitSeconds).toBe(30);
   });
 
   it("rejects missing target selection", () => {

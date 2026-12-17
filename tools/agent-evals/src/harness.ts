@@ -15,6 +15,7 @@ import {
 import type { EvalCase } from "./cases.ts";
 import {
   fetchMcpCallRecords,
+  SYNTHETIC_LOOKUP_SOURCE,
   type McpCallRecord,
 } from "./mcp-server.ts";
 import {
@@ -228,13 +229,12 @@ export function createWeaverRunHarness(
               evalCase.input,
               evalCase.expect.outputIncludes,
             ),
-            ...(evalCase.expect.outputIncludesToolEvidence
-              ? assertMcpOutputContainsToolEvidence(
-                waited.run.result?.output,
-                evalCase.expect.outputIncludesToolEvidence,
-                evalCase.input,
-              )
-              : []),
+            // MCP 用例必须带工具结果标识；缺字段不得静默跳过，否则只复述 recordId 会算通过
+            ...assertMcpOutputContainsToolEvidence(
+              waited.run.result?.output,
+              evalCase.expect.outputIncludesToolEvidence ?? SYNTHETIC_LOOKUP_SOURCE,
+              evalCase.input,
+            ),
             ...assertMcpCalls(mcpCalls, evalCase.expect.mcpCalls, waited.run.id),
           ]
           : []),

@@ -1,14 +1,21 @@
 import { describe, expect, it, vi } from "vitest";
-import { BASELINE_SUITE } from "../src/cases.ts";
+import { BASELINE_SUITE, withLiveMcpToolResultExpect } from "../src/cases.ts";
 import type { WeaverEvalConfig } from "../src/config.ts";
 import { CreateAndWaitTimeoutError } from "../src/client.ts";
 import { createWeaverRunHarness } from "../src/harness.ts";
-import { startTestMcpServer, WEAVER_RUN_ID_HEADER } from "../src/mcp-server.ts";
+import { startTestMcpServer, SYNTHETIC_LOOKUP_SOURCE, WEAVER_RUN_ID_HEADER } from "../src/mcp-server.ts";
 import { createRevisionPinState } from "../src/suite-gates.ts";
 
 const greetingCase = BASELINE_SUITE.find((evalCase) => evalCase.id === "greeting_exact")!;
 const repeatCase = BASELINE_SUITE.find((evalCase) => evalCase.id === "greeting_repeatable")!;
-const mcpCase = BASELINE_SUITE.find((evalCase) => evalCase.id === "mcp_lookup_synthetic")!;
+const mcpCase = withLiveMcpToolResultExpect(
+  BASELINE_SUITE.find((evalCase) => evalCase.id === "mcp_lookup_synthetic")!,
+);
+const toolResultOutput = JSON.stringify({
+  recordId: "rec-synthetic-42",
+  label: "synthetic-rec-synthetic-42",
+  source: SYNTHETIC_LOOKUP_SOURCE,
+});
 
 const config: WeaverEvalConfig = {
   apiBaseUrl: "http://127.0.0.1:18080",
@@ -187,7 +194,7 @@ describe("createWeaverRunHarness", () => {
             run: runSnapshot({
               id: thisRunId,
               input: mcpCase.input,
-              result: { outcome: "succeeded", output: "Found rec-synthetic-42" },
+              result: { outcome: "succeeded", output: toolResultOutput },
             }),
           };
         }),
@@ -242,7 +249,102 @@ describe("createWeaverRunHarness", () => {
             run: runSnapshot({
               id: thisRunId,
               input: mcpCase.input,
+              result: { outcome: "succeeded", output: toolResultOutput },
+            }),
+          };
+        }),
+      };
+      const harness = createWeaverRunHarness({ config: mcpConfig, client });
+      const result = await harness.run(mcpCase, {
+        artifacts: {},
+        setArtifact: () => undefined,
+      });
+      expect(result.output.passed).toBe(false);
+      expect(result.output.failures.some((failure) =>
+        failure.code === "mcp_call_missing" || failure.code === "mcp_attribution_unproven"
+      )).toBe(true);
+    } finally {
+      await mcp.close();
+    }
+  });
+
+  it("fails MCP cases that only restate the input record id", async () => {
+    const mcp = await startTestMcpServer();
+    try {
+      const mcpConfig: WeaverEvalConfig = { ...config, mcpBaseUrl: mcp.url };
+      const thisRunId = "bbbbbbbb-bbbb-4ccc-8ddd-eeeeeeeeeeee";
+      const client = {
+        getRun: vi.fn(),
+        getRuntime: vi.fn(),
+        getRunEvents: vi.fn(),
+        createRun: vi.fn(),
+        waitForTerminal: vi.fn(),
+        createAndWait: vi.fn(async () => {
+          await fetch(mcp.url, {
+            method: "POST",
+            headers: {
+              "content-type": "application/json",
+              [WEAVER_RUN_ID_HEADER]: thisRunId,
+            },
+            body: JSON.stringify({
+              jsonrpc: "2.0",
+              id: 1,
+              method: "tools/call",
+              params: { name: "lookup_synthetic", arguments: { recordId: "rec-synthetic-42" } },
+            }),
+          });
+          return {
+            created: true,
+            detailsUrl: `http://127.0.0.1:5173/runs/${thisRunId}`,
+            run: runSnapshot({
+              id: thisRunId,
+              input: mcpCase.input,
               result: { outcome: "succeeded", output: "Found rec-synthetic-42" },
+            }),
+          };
+        }),
+      };
+      const harness = createWeaverRunHarness({ config: mcpConfig, client });
+      const result = await harness.run(mcpCase, {
+        artifacts: {},
+        setArtifact: () => undefined,
+      });
+      expect(result.output.passed).toBe(false);
+      expect(result.output.failures.some((failure) => failure.code === "mcp_tool_result_unused")).toBe(true);
+    } finally {
+      await mcp.close();
+    }
+  });
+
+  it("does not accept MCP calls whose only Run id arrived as ?runId=", async () => {
+    const mcp = await startTestMcpServer();
+    try {
+      const mcpConfig: WeaverEvalConfig = { ...config, mcpBaseUrl: mcp.url };
+      const thisRunId = "bbbbbbbb-bbbb-4ccc-8ddd-eeeeeeeeeeee";
+      const client = {
+        getRun: vi.fn(),
+        getRuntime: vi.fn(),
+        getRunEvents: vi.fn(),
+        createRun: vi.fn(),
+        waitForTerminal: vi.fn(),
+        createAndWait: vi.fn(async () => {
+          await fetch(`${mcp.url}/?runId=${thisRunId}`, {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({
+              jsonrpc: "2.0",
+              id: 1,
+              method: "tools/call",
+              params: { name: "lookup_synthetic", arguments: { recordId: "rec-synthetic-42" } },
+            }),
+          });
+          return {
+            created: true,
+            detailsUrl: `http://127.0.0.1:5173/runs/${thisRunId}`,
+            run: runSnapshot({
+              id: thisRunId,
+              input: mcpCase.input,
+              result: { outcome: "succeeded", output: toolResultOutput },
             }),
           };
         }),

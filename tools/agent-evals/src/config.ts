@@ -52,7 +52,10 @@ export type WeaverEvalConfig = {
    * Null when WEAVER_CONSOLE_BASE_URL is unset — never falls back to the API origin.
    */
   consoleBaseUrl: string | null;
-  /** Optional waitSeconds for by-key create (0–30); 0 means poll via GET */
+  /**
+   * 创建 Run 的 waitSeconds（0–30）。
+   * 管理 by-key、invoker by-key 与 invoker by-id 都会写入查询串；0 表示创建后改走 GET 轮询
+   */
   waitSeconds: number;
   /** Poll interval while waiting for a terminal Run status */
   pollIntervalMs: number;
