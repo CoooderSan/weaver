@@ -24,13 +24,16 @@ public class JdbcPlatformReadRepository implements PlatformReadRepository {
     private static final String RUN_SELECT = """
             SELECT r.id,r.agent_version_id,r.deployment_revision_id,r.runtime_id,r.status,r.created_at,r.updated_at,
                    a.id agent_id,a.name agent_name,av.version,d.id deployment_id,d.name deployment_name,
-                   dr.revision,rr.name runtime_name
+                   dr.revision,rr.name runtime_name,
+                   NULLIF(e.evidence->>'invokerId', '') IS NOT NULL AS key_initiated,
+                   e.evidence #>> '{authorization,decision}' AS authorization_decision
             FROM platform_run r
             JOIN deployment_revision dr ON dr.id=r.deployment_revision_id
             JOIN deployment d ON d.id=dr.deployment_id
             JOIN agent_version av ON av.id=r.agent_version_id
             JOIN agent_definition a ON a.id=av.agent_id
             JOIN runtime_registration rr ON rr.id=r.runtime_id
+            LEFT JOIN run_caller_evidence e ON e.run_id=r.id
             """;
     private final JdbcTemplate jdbc;
 
@@ -113,10 +116,14 @@ public class JdbcPlatformReadRepository implements PlatformReadRepository {
     }
 
     private RunSummary summary(ResultSet rs, int row) throws SQLException {
+        String status = rs.getString("status").toLowerCase(Locale.ROOT);
+        String outcome = rs.getBoolean("key_initiated")
+                ? InvokerRunOutcome.of(rs.getString("authorization_decision"), status)
+                : null;
         return new RunSummary(uuid(rs,"id"),uuid(rs,"agent_id"),rs.getString("agent_name"),
                 uuid(rs,"agent_version_id"),rs.getString("version"),uuid(rs,"deployment_id"),
                 rs.getString("deployment_name"),uuid(rs,"deployment_revision_id"),rs.getInt("revision"),
-                uuid(rs,"runtime_id"),rs.getString("runtime_name"),rs.getString("status").toLowerCase(Locale.ROOT),
+                uuid(rs,"runtime_id"),rs.getString("runtime_name"),status,outcome,
                 instant(rs,"created_at"),instant(rs,"updated_at"));
     }
 

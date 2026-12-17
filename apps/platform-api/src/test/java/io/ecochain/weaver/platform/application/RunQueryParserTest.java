@@ -15,7 +15,7 @@ class RunQueryParserTest {
         Map<String,String> filters = Map.of("agentId",id.toString().toUpperCase(),
                 "createdAfter","2026-01-01T08:00:00+08:00","status","queued");
         var query = RunQueryParser.parse(filters);
-        var last = new RunSummary(id,id,"agent",id,"v1",id,"deployment",id,1,id,"runtime","queued",
+        var last = new RunSummary(id,id,"agent",id,"v1",id,"deployment",id,1,id,"runtime","queued",null,
                 Instant.parse("2026-01-02T00:00:00.123456Z"),Instant.parse("2026-01-02T00:00:00Z"));
         String cursor = RunQueryParser.nextCursor(query,last);
         var normalized = new HashMap<>(filters);

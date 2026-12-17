@@ -4,7 +4,7 @@
 import { z } from 'zod';
 import * as Runtime from './runtime-adapter.js';
 
-export const PLATFORM_API_SCHEMA_SHA256 = 'adf5b2a6104e6e2f465ee4662a926adf3286f42b85220efe37044fdc30db07b8' as const;
+export const PLATFORM_API_SCHEMA_SHA256 = 'b918955b5d6179a297da61178eda021f9a60b9faa5c0650960578dad407b5a2a' as const;
 
 export const AgentTemplateProblemSchema = z.object({
   "type": z.string().url(),
@@ -416,6 +416,7 @@ export const RunSummarySchema = z.object({
   "runtimeId": z.uuid(),
   "runtimeName": z.string(),
   "status": z.lazy(() => Runtime.RunStatusSchema),
+  "keyCallOutcome": z.union([z.literal("succeeded"), z.literal("failed"), z.literal("denied"), z.literal("pending"), z.literal(null)]).optional(),
   "createdAt": z.string().datetime({ offset: true }),
   "updatedAt": z.string().datetime({ offset: true }),
 }).strict();

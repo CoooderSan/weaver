@@ -1585,6 +1585,10 @@
         "status": {
           "$ref": "runtime-adapter.schema.json#/$defs/RunStatus"
         },
+        "keyCallOutcome": {
+          "description": "Display outcome for a Run attributed to a call key. Null for other Runs. The status filter uses lifecycle status.",
+          "enum": ["succeeded", "failed", "denied", "pending", null]
+        },
         "createdAt": {
           "type": "string",
           "format": "date-time"

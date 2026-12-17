@@ -8,6 +8,7 @@
 ### Changed
 
 - **Key call history**: aligned table columns and added outcome badges shared with the Key-initiated Run summary.
+- **Runs list**: shows the same Key call outcome as Run detail, including 无权限 for an authorization denial. The status filter continues to use platform lifecycle status.
 
 ### Added
 

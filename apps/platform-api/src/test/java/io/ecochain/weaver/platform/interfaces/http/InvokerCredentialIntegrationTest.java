@@ -99,6 +99,8 @@ class InvokerCredentialIntegrationTest {
         assertOmitsSensitiveText(runBody, issued.secret());
         String runId = json.readTree(runBody).path("id").asText();
         String runtimeId = json.readTree(runBody).path("runtimeId").asText();
+        assertThat(listedRun(runId, "queued", USER, issued.secret()).path("keyCallOutcome").asText())
+                .isEqualTo("pending");
         JsonNode evidence = json.readTree(jdbc.queryForObject(
                 "SELECT evidence::text FROM run_caller_evidence WHERE run_id=?",
                 String.class, UUID.fromString(runId)));
@@ -570,6 +572,13 @@ class InvokerCredentialIntegrationTest {
                 .andExpect(status().isOk()).andReturn().getResponse().getContentAsString());
         assertOmitsSensitiveText(run.toString(), secret);
         assertThat(run.path("status").asText()).isEqualTo("failed");
+        JsonNode listed = listedRun(runId, "failed", userToken, secret);
+        assertThat(listed.path("status").asText()).isEqualTo("failed");
+        if (invokerId == null) {
+            assertThat(listed.path("keyCallOutcome").isNull()).isTrue();
+        } else {
+            assertThat(listed.path("keyCallOutcome").asText()).isEqualTo("denied");
+        }
         JsonNode chain = json.readTree(mvc.perform(get("/api/v1/runs/" + runId + "/events")
                         .header("Authorization", "Bearer " + userToken))
                 .andExpect(status().isOk()).andReturn().getResponse().getContentAsString());
@@ -591,6 +600,17 @@ class InvokerCredentialIntegrationTest {
             assertThat(started.path("payload").path("caller").path("invokerId").asText())
                     .isEqualTo(invokerId.toString());
         }
+    }
+
+    private JsonNode listedRun(String runId, String status, String userToken, String secret) throws Exception {
+        String body = mvc.perform(get("/api/v1/runs").param("runId", runId).param("status", status)
+                        .header("Authorization", "Bearer " + userToken))
+                .andExpect(status().isOk()).andReturn().getResponse().getContentAsString();
+        assertOmitsSensitiveText(body, secret);
+        JsonNode items = json.readTree(body).path("items");
+        assertThat(items).hasSize(1);
+        assertThat(items.get(0).path("id").asText()).isEqualTo(runId);
+        return items.get(0);
     }
 
     private static void assertSecretHint(JsonNode response, String secret) {

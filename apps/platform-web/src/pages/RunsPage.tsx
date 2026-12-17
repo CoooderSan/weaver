@@ -7,6 +7,7 @@ import { platformClient } from '../api/client';
 import { queryKeys } from '../api/query-keys';
 import type { CreateRunRequest } from '../api/contracts';
 import { Dialog } from '../components/Dialog';
+import { KeyCallStatus } from '../components/KeyCallStatus';
 import { useNetworkOnline } from '../components/NetworkStatus';
 import { PageHeader } from '../components/PageHeader';
 import { EmptyState, ErrorState, LoadingState } from '../components/States';
@@ -58,7 +59,17 @@ export function RunsPage(): JSX.Element {
         {parsed.success && query.isPending ? <LoadingState label={t("Loading runs")} /> : null}
         {query.isError ? <ErrorState error={query.error} retry={() => void query.refetch()} /> : null}
         {query.data?.items.length === 0 ? <EmptyState eyebrow={t("No matching runs")} title={t("No runs in this view")} description={t("Adjust the filters or start a Run from a Deployment.")} action={<Link className="button button--secondary" to="/deployments">{t("View deployments")}</Link>} /> : null}
-        {query.data?.items.map((run) => { const next = new URLSearchParams(params); next.set('selected', run.id); return <Link className={`run-list-row${run.id === selected ? ' run-list-row--selected' : ''}`} key={run.id} to={`/runs?${next}`} aria-current={run.id === selected ? 'true' : undefined}><span><strong>{run.agentName} <span className="muted-copy">/ {run.version}</span></strong><small>{run.deploymentName} · {run.runtimeName}</small><small className="mono">{run.id}</small></span><span><StatusBadge status={run.status} /><time dateTime={run.createdAt}>{formatDate(run.createdAt)}</time></span></Link>; })}
+        {query.data?.items.map((run) => {
+          const next = new URLSearchParams(params);
+          next.set('selected', run.id);
+          return <Link className={`run-list-row${run.id === selected ? ' run-list-row--selected' : ''}`} key={run.id} to={`/runs?${next}`} aria-current={run.id === selected ? 'true' : undefined}>
+            <span><strong>{run.agentName} <span className="muted-copy">/ {run.version}</span></strong><small>{run.deploymentName} · {run.runtimeName}</small><small className="mono">{run.id}</small></span>
+            <span>
+              {run.keyCallOutcome == null ? <StatusBadge status={run.status} /> : <KeyCallStatus outcome={run.keyCallOutcome} runStatus={run.status} />}
+              <time dateTime={run.createdAt}>{formatDate(run.createdAt)}</time>
+            </span>
+          </Link>;
+        })}
         <div className="pagination"><button className="button button--secondary" disabled={!params.has('cursor')} onClick={() => change('cursor', '')}>{t("First page")}</button><span>{query.data?.items.length ?? 0} {t("shown")}</span><button className="button button--secondary" disabled={!query.data?.nextCursor} onClick={() => { const next = new URLSearchParams(params); next.delete('selected'); next.set('cursor', query.data?.nextCursor ?? ''); setParams(next); }}>{t("Next page")}</button></div>
       </div>
       {selected ? <aside className="run-side-panel" aria-label={t("Run details")}><div className="panel-toolbar"><button className="button button--secondary" onClick={closePanel}>{t("← Back to list")}</button><Link className="button button--ghost" to={`/runs/${encodeURIComponent(selected)}?returnTo=${encodeURIComponent(returnTo)}`}>{t("Full detail ↗")}</Link></div><RunDetailBody key={selected} runId={selected} returnTo={returnTo} /></aside> : null}
