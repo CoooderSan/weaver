@@ -49,6 +49,8 @@
 
 ### Fixed
 
+- **Call key upgrades** keep the newest active credential per Key, breaking timestamp ties by credential ID, and revoke older credentials without rewriting their hashes. Flyway `V37__revoke_superseded_invoker_credentials`.
+
 - **Call key setup** keeps the created Key when issuance needs retrying, shows saved Deployment grants after partial binding, and keeps the one-time secret available during refresh errors.
 
 - **Mobile navigation**: keeps labels on one line and leaves room to scroll the full Key detail integration example above the bottom navigation.

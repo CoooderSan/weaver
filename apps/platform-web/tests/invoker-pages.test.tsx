@@ -74,11 +74,11 @@ describe('call key console', () => {
     await userEvent.click(screen.getByRole('checkbox', { name: 'Billing' }));
     await userEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Create call key' }));
 
-    expect(await screen.findByLabelText('Call key')).toHaveProperty('value', secret);
+    await expectVisibleSecret();
     expect(document.activeElement).toBe(screen.getByRole('region', { name: 'New call key' }));
     expect(screen.getByText('The secret is shown only once. It cannot be shown again after you leave this page.')).toBeTruthy();
     await userEvent.click(screen.getByRole('button', { name: 'Copy Call key' }));
-    expect(writeText).toHaveBeenCalledWith(secret);
+    expect(writeText.mock.calls.some(([value]) => value === secret), 'clipboard receives the issued credential').toBe(true);
     expect(create).toHaveBeenCalledTimes(1);
     expect(issue).toHaveBeenCalledTimes(1);
     expect(rotate).not.toHaveBeenCalled();
@@ -88,7 +88,7 @@ describe('call key console', () => {
 
     await userEvent.click(screen.getByRole('link', { name: 'Open call key' }));
     expect(await screen.findByRole('heading', { name: 'billing-bot' })).toBeTruthy();
-    expect(screen.queryByDisplayValue(secret)).toBeNull();
+    expect(screen.queryAllByDisplayValue(secret).length, 'issued credential is hidden on detail').toBe(0);
     expect(within(screen.getByRole('region', { name: 'Credential' })).getByText('wvk_****abab')).toBeTruthy();
     const example = screen.getByLabelText('Create Run request');
     expect(example).toHaveProperty('value', expect.stringContaining('X-Weaver-Invoker-Credential'));
@@ -133,11 +133,11 @@ describe('call key console', () => {
     });
     await userEvent.click(screen.getByRole('button', { name: 'Regenerate' }));
     await userEvent.click(within(screen.getByRole('dialog', { name: 'Confirm regenerate' })).getByRole('button', { name: 'Regenerate' }));
-    expect(await screen.findByDisplayValue(secret)).toBeTruthy();
+    await expectVisibleSecret();
     expect(await credential.findByText('wvk_****abab')).toBeTruthy();
     expect(credential.queryByRole('button', { name: /Copy/ })).toBeNull();
     await userEvent.click(screen.getByRole('link', { name: '← Call keys' }));
-    expect(screen.queryByDisplayValue(secret)).toBeNull();
+    expect(screen.queryAllByDisplayValue(secret).length, 'regenerated credential is hidden after navigation').toBe(0);
     expect(rotate).toHaveBeenCalledWith(keyId);
     expect(issue).not.toHaveBeenCalled();
   });
@@ -165,7 +165,7 @@ describe('call key console', () => {
     await userEvent.click(dialog.getByRole('button', { name: 'Retry issuance' }));
 
     await screen.findByText('Refresh unavailable');
-    expect(screen.getByLabelText('Call key')).toHaveProperty('value', secret);
+    await expectVisibleSecret();
     expect(create).toHaveBeenCalledTimes(1);
     expect(issue.mock.calls).toEqual([[keyId], [keyId]]);
   });
@@ -219,7 +219,7 @@ describe('call key console', () => {
     await screen.findByText('Refresh unavailable');
     const banner = within(screen.getByRole('region', { name: 'Regenerated key' }));
     await userEvent.click(banner.getByRole('button', { name: 'Copy Call key' }));
-    expect(writeText).toHaveBeenCalledWith(secret);
+    expect(writeText.mock.calls.some(([value]) => value === secret), 'clipboard receives the regenerated credential').toBe(true);
   });
 
   it('lists bound keys on a Deployment without generate, rotate, or unbind', async () => {
@@ -241,6 +241,11 @@ describe('call key console', () => {
     expect(within(section).queryByRole('button', { name: 'Create call key' })).toBeNull();
   });
 });
+
+async function expectVisibleSecret(): Promise<void> {
+  const field = await screen.findByLabelText<HTMLTextAreaElement>('Call key');
+  expect(field.value === secret, 'shown credential matches the issued value').toBe(true);
+}
 
 function renderConsole(path: string): void {
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } });

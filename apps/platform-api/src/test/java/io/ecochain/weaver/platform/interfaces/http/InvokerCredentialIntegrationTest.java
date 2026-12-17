@@ -2,6 +2,8 @@ package io.ecochain.weaver.platform.interfaces.http;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import io.ecochain.weaver.platform.infrastructure.persistence.repository.JdbcInvokerRepository;
+import org.flywaydb.core.Flyway;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
@@ -9,6 +11,7 @@ import org.springframework.boot.test.autoconfigure.web.servlet.MockMvcPrint;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.datasource.DriverManagerDataSource;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
@@ -428,6 +431,46 @@ class InvokerCredentialIntegrationTest {
                         .header("Authorization", "Bearer " + USER))
                 .andExpect(status().isOk());
         invoke(dropped, "rebound", issued.secret()).andExpect(status().isCreated());
+    }
+
+    @Test
+    void upgradeRevokesSupersededCredentialsAndKeepsTheirHashes() {
+        String schema = "invoker_upgrade";
+        var migration = Flyway.configure()
+                .dataSource(POSTGRES.getJdbcUrl(), POSTGRES.getUsername(), POSTGRES.getPassword())
+                .schemas(schema);
+        migration.target("34").load().migrate();
+        var dataSource = new DriverManagerDataSource(POSTGRES.getJdbcUrl(), POSTGRES.getUsername(),
+                POSTGRES.getPassword());
+        dataSource.setSchema(schema);
+        var legacy = new JdbcTemplate(dataSource);
+        UUID invokerId = UUID.randomUUID();
+        Timestamp older = Timestamp.from(Instant.parse("2026-12-15T00:00:00Z"));
+        Timestamp newer = Timestamp.from(Instant.parse("2026-12-16T00:00:00Z"));
+        legacy.update("INSERT INTO invoker (id, subject, created_at) VALUES (?, ?, ?)",
+                invokerId, "legacy-invoker", older);
+        String olderHash = "a".repeat(64);
+        String tiedHash = "b".repeat(64);
+        String retainedHash = "c".repeat(64);
+        String insert = "INSERT INTO invoker_credential (id, invoker_id, secret_hash, created_at) VALUES (?, ?, ?, ?)";
+        legacy.update(insert, UUID.fromString("00000000-0000-0000-0000-000000000003"), invokerId, olderHash, older);
+        legacy.update(insert, UUID.fromString("00000000-0000-0000-0000-000000000001"), invokerId, tiedHash, newer);
+        legacy.update(insert, UUID.fromString("00000000-0000-0000-0000-000000000002"), invokerId, retainedHash, newer);
+        migration.target("36").load().migrate();
+        assertThat(legacy.queryForObject("SELECT count(*) FROM invoker_credential WHERE revoked_at IS NULL",
+                Long.class)).isEqualTo(3L);
+
+        migration.target("37").load().migrate();
+
+        assertThat(legacy.queryForObject("SELECT count(*) FROM invoker_credential WHERE revoked_at IS NULL",
+                Long.class)).isEqualTo(1L);
+        assertThat(legacy.queryForList("SELECT secret_hash FROM invoker_credential", String.class))
+                .containsExactlyInAnyOrder(olderHash, tiedHash, retainedHash);
+        var repository = new JdbcInvokerRepository(legacy);
+        assertThat(repository.findBySecretHash(olderHash)).isEmpty();
+        assertThat(repository.findBySecretHash(tiedHash)).isEmpty();
+        assertThat(repository.findBySecretHash(retainedHash)).hasValueSatisfying(invoker ->
+                assertThat(invoker.id()).isEqualTo(invokerId));
     }
 
     private static String secretHint(String secret) {
