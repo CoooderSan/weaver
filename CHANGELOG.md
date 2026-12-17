@@ -49,6 +49,8 @@
 
 ### Fixed
 
+- **Mobile navigation**: keeps labels on one line and leaves room to scroll the full Key detail integration example above the bottom navigation.
+
 - **MCP 桥接** `tools/pi-durable-host-admission`：streamable 会话默认每次 RPC 后用
   `HTTP DELETE` 加 `mcp-session-id` 释放。服务端返回 405 表示不支持主动关闭，已经成功的 `tools/list`
   仍保留。进行中的 POST 使用 Run 的取消信号，释放会话时改用新的信号。

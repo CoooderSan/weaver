@@ -28,6 +28,7 @@ export function AppShell(): JSX.Element {
           <span className="sidebar__label">{t("BUILD & OPERATE")}</span>
           {nav.map((item) => (
             <NavLink
+              aria-label={t(item.label)}
               className={({ isActive }) => `nav-item${isActive ? ' nav-item--active' : ''}`}
               key={item.to}
               to={item.to}

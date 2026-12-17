@@ -5,6 +5,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
+import org.springframework.boot.test.autoconfigure.web.servlet.MockMvcPrint;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -31,7 +32,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
  * Issue #22：外部调用入口的凭证绑定、幂等隔离与完整调用链，含 401/403 拒绝记录。
  */
 @SpringBootTest
-@AutoConfigureMockMvc
+@AutoConfigureMockMvc(print = MockMvcPrint.NONE)
 @ActiveProfiles("local")
 @Testcontainers(disabledWithoutDocker = true)
 class InvokerCredentialIntegrationTest {
@@ -66,8 +67,8 @@ class InvokerCredentialIntegrationTest {
         JsonNode stored = json.readTree(mvc.perform(get("/api/v1/invokers/" + issued.invokerId())
                         .header("Authorization", "Bearer " + USER))
                 .andExpect(status().isOk()).andReturn().getResponse().getContentAsString());
-        assertThat(stored.toString()).doesNotContain(issued.secret(), "Bearer");
-        assertThat(stored.path("currentSecretHint").asText()).isEqualTo(secretHint(issued.secret()));
+        assertOmitsSensitiveText(stored.toString(), issued.secret(), "Bearer");
+        assertSecretHint(stored, issued.secret());
         assertThat(stored.path("deploymentIds").get(0).asText()).isEqualTo(deploymentId.toString());
 
         Long dispatchBefore = jdbc.queryForObject("SELECT count(*) FROM outbox_event WHERE event_type='run.dispatch'",
@@ -91,15 +92,15 @@ class InvokerCredentialIntegrationTest {
 
         String runBody = invoke(deploymentId, "allowed", issued.secret(), "{\"prompt\":\"ok\"}")
                 .andExpect(status().isCreated()).andReturn().getResponse().getContentAsString();
+        assertOmitsSensitiveText(runBody, issued.secret());
         String runId = json.readTree(runBody).path("id").asText();
         String runtimeId = json.readTree(runBody).path("runtimeId").asText();
-        assertThat(runBody).doesNotContain(issued.secret());
         JsonNode evidence = json.readTree(jdbc.queryForObject(
                 "SELECT evidence::text FROM run_caller_evidence WHERE run_id=?",
                 String.class, UUID.fromString(runId)));
+        assertOmitsSensitiveText(evidence.toString(), issued.secret());
         assertThat(evidence.path("authorization").path("decision").asText()).isEqualTo("allow");
         assertThat(evidence.path("invokerId").asText()).isEqualTo(issued.invokerId().toString());
-        assertThat(evidence.toString()).doesNotContain(issued.secret());
 
         mvc.perform(put("/api/v1/deployments/" + deploymentId + "/invocation-key")
                         .header("Authorization", "Bearer " + USER)
@@ -112,7 +113,7 @@ class InvokerCredentialIntegrationTest {
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"input\":{}}"))
                 .andExpect(status().isCreated()).andReturn().getResponse().getContentAsString();
-        assertThat(byKeyBody).doesNotContain(issued.secret());
+        assertOmitsSensitiveText(byKeyBody, issued.secret());
         JsonNode byKeyMissing = json.readTree(mvc.perform(post("/api/v1/invocations/by-key/billing-bot-key/runs")
                         .header("Idempotency-Key", "by-key-missing")
                         .contentType(MediaType.APPLICATION_JSON)
@@ -148,6 +149,7 @@ class InvokerCredentialIntegrationTest {
         JsonNode chain = json.readTree(mvc.perform(get("/api/v1/runs/" + runId + "/events")
                         .header("X-Weaver-Invoker-Credential", issued.secret()))
                 .andExpect(status().isOk()).andReturn().getResponse().getContentAsString());
+        assertOmitsSensitiveText(chain.toString(), issued.secret(), "wvk_", "Bearer", "password");
         assertThat(chain.path("events")).hasSize(3);
         JsonNode started = chain.path("events").get(0);
         JsonNode completed = chain.path("events").get(1);
@@ -168,7 +170,6 @@ class InvokerCredentialIntegrationTest {
         assertThat(completed.path("payload").path("decision").asText()).isEqualTo("allow");
         assertThat(denied.path("type").asText()).isEqualTo("tool.authorization.denied");
         assertThat(denied.path("payload").path("matched").path("reason").asText()).isEqualTo("not-in-allowlist");
-        assertThat(chain.toString()).doesNotContain(issued.secret(), "wvk_", "Bearer", "password");
     }
 
     @Test
@@ -246,6 +247,7 @@ class InvokerCredentialIntegrationTest {
 
         String body = mvc.perform(get("/api/v1/invokers").header("Authorization", "Bearer " + USER))
                 .andExpect(status().isOk()).andReturn().getResponse().getContentAsString();
+        assertOmitsSensitiveText(body, older.secret(), newer.secret());
         JsonNode items = json.readTree(body).path("items");
         int newerAt = indexOf(items, newer.invokerId());
         int olderAt = indexOf(items, older.invokerId());
@@ -255,14 +257,13 @@ class InvokerCredentialIntegrationTest {
         assertThat(newerRow.path("subject").asText()).isEqualTo("list-newer-alias");
         assertThat(newerRow.path("boundDeploymentCount").asInt()).isEqualTo(2);
         assertThat(newerRow.path("deploymentIds")).hasSize(2);
-        assertThat(newerRow.path("currentSecretHint").asText()).isEqualTo(secretHint(newer.secret()));
-        assertThat(items.get(olderAt).path("currentSecretHint").asText()).isEqualTo(secretHint(older.secret()));
-        assertThat(body).doesNotContain(older.secret(), newer.secret());
+        assertSecretHint(newerRow, newer.secret());
+        assertSecretHint(items.get(olderAt), older.secret());
         String detail = mvc.perform(get("/api/v1/invokers/" + newer.invokerId())
                         .header("Authorization", "Bearer " + USER))
                 .andExpect(status().isOk()).andReturn().getResponse().getContentAsString();
-        assertThat(detail).doesNotContain(newer.secret());
-        assertThat(json.readTree(detail).path("currentSecretHint").asText()).isEqualTo(secretHint(newer.secret()));
+        assertOmitsSensitiveText(detail, newer.secret());
+        assertSecretHint(json.readTree(detail), newer.secret());
     }
 
     @Test
@@ -281,10 +282,10 @@ class InvokerCredentialIntegrationTest {
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"subject\":\"after-rename\"}"))
                 .andExpect(status().isOk()).andReturn().getResponse().getContentAsString());
+        assertOmitsSensitiveText(renamed.toString(), issued.secret());
         assertThat(renamed.path("subject").asText()).isEqualTo("after-rename");
         assertThat(renamed.path("deploymentIds").get(0).asText()).isEqualTo(deploymentId.toString());
-        assertThat(renamed.toString()).doesNotContain(issued.secret());
-        assertThat(renamed.path("currentSecretHint").asText()).isEqualTo(secretHint(issued.secret()));
+        assertSecretHint(renamed, issued.secret());
         assertThat(jdbc.queryForObject(
                 "SELECT secret_hash FROM invoker_credential WHERE invoker_id=? AND revoked_at IS NULL",
                 String.class, issued.invokerId())).isEqualTo(hashBefore);
@@ -301,8 +302,8 @@ class InvokerCredentialIntegrationTest {
         JsonNode evidence = json.readTree(jdbc.queryForObject(
                 "SELECT evidence::text FROM run_caller_evidence WHERE run_id=?",
                 String.class, UUID.fromString(runId)));
+        assertOmitsSensitiveText(evidence.toString(), issued.secret());
         assertThat(evidence.path("invokerSubject").asText()).isEqualTo("after-rename");
-        assertThat(evidence.toString()).doesNotContain(issued.secret());
     }
 
     @Test
@@ -327,8 +328,8 @@ class InvokerCredentialIntegrationTest {
         String secret = json.readTree(rotated).path("secret").asText();
         String after = mvc.perform(get(detailPath).header("Authorization", "Bearer " + USER))
                 .andExpect(status().isOk()).andReturn().getResponse().getContentAsString();
-        assertThat(after).doesNotContain(secret);
-        assertThat(json.readTree(after).path("currentSecretHint").asText()).isEqualTo(secretHint(secret));
+        assertOmitsSensitiveText(after, secret);
+        assertSecretHint(json.readTree(after), secret);
     }
 
     @Test
@@ -339,7 +340,9 @@ class InvokerCredentialIntegrationTest {
                         .header("Authorization", "Bearer " + USER))
                 .andExpect(status().isCreated()).andReturn().getResponse().getContentAsString());
         String second = appended.path("secret").asText();
-        assertThat(second).startsWith("wvk_").isNotEqualTo(first.secret());
+        assertThat(second.startsWith("wvk_") && !second.equals(first.secret()))
+                .as("appended credential has the expected prefix and differs from the first credential")
+                .isTrue();
         invoke(deploymentId, "append-old-still-works", first.secret()).andExpect(status().isCreated());
         invoke(deploymentId, "append-new-also-works", second).andExpect(status().isCreated());
         assertThat(jdbc.queryForObject(
@@ -350,7 +353,9 @@ class InvokerCredentialIntegrationTest {
                         .header("Authorization", "Bearer " + USER))
                 .andExpect(status().isCreated()).andReturn().getResponse().getContentAsString());
         String current = rotated.path("secret").asText();
-        assertThat(current).startsWith("wvk_").isNotEqualTo(first.secret()).isNotEqualTo(second);
+        assertThat(current.startsWith("wvk_") && !current.equals(first.secret()) && !current.equals(second))
+                .as("rotated credential has the expected prefix and differs from both previous credentials")
+                .isTrue();
         assertThat(rotated.path("subject").asText()).isEqualTo("rotate-alias");
         assertThat(jdbc.queryForObject(
                 "SELECT count(*) FROM invoker_credential WHERE invoker_id=? AND revoked_at IS NULL",
@@ -361,16 +366,17 @@ class InvokerCredentialIntegrationTest {
         String stored = mvc.perform(get("/api/v1/invokers/" + first.invokerId())
                         .header("Authorization", "Bearer " + USER))
                 .andExpect(status().isOk()).andReturn().getResponse().getContentAsString();
-        assertThat(stored).doesNotContain(first.secret(), second, current);
-        assertThat(json.readTree(stored).path("currentSecretHint").asText()).isEqualTo(secretHint(current));
+        assertOmitsSensitiveText(stored, first.secret(), second, current);
+        assertSecretHint(json.readTree(stored), current);
         assertThat(jdbc.queryForObject(
                 "SELECT count(*) FROM audit_record WHERE resource_id=? AND action='invoker.credential-rotated'",
                 Integer.class, first.invokerId().toString())).isEqualTo(1);
         String rotationAudit = jdbc.queryForObject(
                 "SELECT details::text FROM audit_record WHERE resource_id=? AND action='invoker.credential-rotated'",
                 String.class, first.invokerId().toString());
-        assertThat(json.readTree(rotationAudit)).isEqualTo(
-                json.createObjectNode().put("credentialId", rotated.path("credentialId").asText()));
+        assertThat(json.readTree(rotationAudit).equals(
+                json.createObjectNode().put("credentialId", rotated.path("credentialId").asText())))
+                .as("rotation audit contains only the credential ID").isTrue();
 
         JsonNode oldDenied = json.readTree(invoke(deploymentId, "rotated-old", first.secret())
                 .andExpect(status().isUnauthorized()).andReturn().getResponse().getContentAsString());
@@ -380,7 +386,7 @@ class InvokerCredentialIntegrationTest {
         assertDeniedCallChain(appendedDenied, USER, "invalid-credential", null, second);
         String allowed = invoke(deploymentId, "rotated-new", current)
                 .andExpect(status().isCreated()).andReturn().getResponse().getContentAsString();
-        assertThat(allowed).doesNotContain(current);
+        assertOmitsSensitiveText(allowed, current);
         assertThat(json.readTree(allowed).path("id").asText()).isNotBlank();
     }
 
@@ -400,9 +406,9 @@ class InvokerCredentialIntegrationTest {
         JsonNode after = json.readTree(mvc.perform(delete("/api/v1/invokers/" + issued.invokerId()
                         + "/deployments/" + dropped).header("Authorization", "Bearer " + USER))
                 .andExpect(status().isOk()).andReturn().getResponse().getContentAsString());
+        assertOmitsSensitiveText(after.toString(), issued.secret());
         assertThat(after.path("deploymentIds").toString()).doesNotContain(dropped.toString());
         assertThat(after.path("deploymentIds").toString()).contains(kept.toString());
-        assertThat(after.toString()).doesNotContain(issued.secret());
         assertThat(jdbc.queryForObject("SELECT status FROM platform_run WHERE id=?", String.class, beforeId))
                 .isEqualTo("RUNNING");
 
@@ -451,10 +457,12 @@ class InvokerCredentialIntegrationTest {
         JsonNode run = json.readTree(mvc.perform(get("/api/v1/runs/" + runId)
                         .header("Authorization", "Bearer " + userToken))
                 .andExpect(status().isOk()).andReturn().getResponse().getContentAsString());
+        assertOmitsSensitiveText(run.toString(), secret);
         assertThat(run.path("status").asText()).isEqualTo("failed");
         JsonNode chain = json.readTree(mvc.perform(get("/api/v1/runs/" + runId + "/events")
                         .header("Authorization", "Bearer " + userToken))
                 .andExpect(status().isOk()).andReturn().getResponse().getContentAsString());
+        assertOmitsSensitiveText(chain.toString(), secret, "wvk_", "Bearer");
         assertThat(chain.path("events")).hasSize(2);
         JsonNode started = chain.path("events").get(0);
         JsonNode denied = chain.path("events").get(1);
@@ -472,8 +480,17 @@ class InvokerCredentialIntegrationTest {
             assertThat(started.path("payload").path("caller").path("invokerId").asText())
                     .isEqualTo(invokerId.toString());
         }
-        assertThat(chain.toString()).doesNotContain(secret, "wvk_", "Bearer");
-        assertThat(run.toString()).doesNotContain(secret);
+    }
+
+    private static void assertSecretHint(JsonNode response, String secret) {
+        assertThat(response.path("currentSecretHint").asText().equals(secretHint(secret)))
+                .as("current credential hint matches the masked suffix").isTrue();
+    }
+
+    private static void assertOmitsSensitiveText(String actual, String... forbidden) {
+        for (String fragment : forbidden) {
+            assertThat(actual.contains(fragment)).as("response or evidence contains sensitive text").isFalse();
+        }
     }
 
     /**
