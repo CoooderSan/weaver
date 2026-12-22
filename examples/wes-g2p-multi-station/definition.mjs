@@ -91,7 +91,7 @@ export const TOOL_CATALOG_MAP = Object.freeze([
     catalogAction: 'action.ec.wes.picking.confirmComplete',
     method: 'POST',
     path: '/gateway/admin/outbound/picking/confirmComplete',
-    notes: '本货架拣货完成',
+    notes: '满箱：completed/station 只取分播格 ID，再 query/order/cell 与拣货单查询取 pickingOrderId、frameCellCode；禁止把格子 ID 当 pickingOrderId，禁止手填',
   },
   {
     tool: 'wes.station.releasePod',
@@ -215,8 +215,8 @@ export function buildPrompt() {
     '2) wes.station.switchPicking（usage=PICKING）',
     '3) wes.station.controlUpdate',
     '4) 循环：会话存活期间约每 30 秒调用 wes.station.heartbeat（心跳不能代替到站）。调用 wes.picking.waitArrive 等待本会话 ARRIVE_EVENT。禁止用 sleep / 固定延时冒充到站。',
-    '5) 若已到站：wes.picking.scanRack，货架编码只能使用 waitArrive 返回的到站事件，禁止手填或猜测。然后 wes.picking.confirmQuantity；仅在此处等待 paceMs.confirmQuantityToPick 毫秒；再 wes.picking.confirmPick、wes.picking.confirmComplete、wes.station.releasePod。pickedCount 加一后回到步骤 4。',
-    '6) 若 idleExitMs 内无到站且无在途货架/车子：停止循环，必须调用 wes.station.logout。idle 只表示本站暂时没车，不得假设 stationPickLoop idle 会自行整场 logout。',
+    '5) 若已到站：wes.picking.scanRack，货架编码只能使用 waitArrive 返回的到站事件，禁止手填或猜测。然后 wes.picking.confirmQuantity；仅在此处等待 paceMs.confirmQuantityToPick 毫秒；再 wes.picking.confirmPick。wes.picking.confirmComplete 的 pickingOrderId 与 frameCellCode 只能来自 scanRack、query/order/cell 或拣货单查询；completed/station 的格子 ID 不得当作 pickingOrderId。然后 wes.station.releasePod。pickedCount 加一后回到步骤 4。',
+    '6) 若 idleExitMs 内无到站且无在途货架/车子：先收口本站已满箱的 confirmComplete，再调用 wes.station.logout。waitArrive 尚未返回时不得 logout。idle 只表示本站暂时没车，不得假设 stationPickLoop idle 会自行整场 logout。',
     '一站工具失败或整场结束：必须由本 Agent 调用 wes.station.logout 关掉该站会话；status=failed 时 failureReason 写失败原因，其它站继续。成功或空闲退出：status=completed，failureReason 为空字符串，pickedCount 为实际完成次数（可以为 0）。',
     '输出必须是 { results: [{ station, status, pickedCount, failureReason }] }，每站一条，station 与输入编码一致。',
   ].join('\n');

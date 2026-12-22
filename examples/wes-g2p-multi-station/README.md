@@ -110,7 +110,7 @@ MCP `toolAllowlist` 必须使用左列名字。相对路径不含 host。`waitAr
 | `wes.picking.scanRack` | `action.ec.wes.picking.scanRack` | POST `/gateway/admin/outbound/picking/rack/scanRack`（货架编码只来自到站事件） |
 | `wes.picking.confirmQuantity` | `action.ec.wes.picking.confirmQuantity` | POST `/gateway/admin/outbound/picking/rack/confirmQuantity` |
 | `wes.picking.confirmPick` | `action.ec.wes.picking.confirmPick` | POST `.../picking/confirmPick` |
-| `wes.picking.confirmComplete` | `action.ec.wes.picking.confirmComplete` | POST `.../picking/confirmComplete` |
+| `wes.picking.confirmComplete` | `action.ec.wes.picking.confirmComplete` | POST `.../picking/confirmComplete`（pickingOrderId/frameCellCode 来自 cell 与拣货单查询；completed/station 格子 ID 不得当 pickingOrderId） |
 | `wes.station.releasePod` | `action.ec.wes.station.releasePod` | POST `/gateway/wes/exec/manage/release-pod` |
 | `wes.station.logout` | `action.ec.wes.station.logout` | POST `/gateway/wes/manage/station/logout` |
 | `wes.station.heartbeat` | （无） | host MCP 转发会话心跳，约 30s；不能代替 `waitArrive` |
