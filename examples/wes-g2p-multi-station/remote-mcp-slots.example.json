@@ -1,0 +1,10 @@
+{
+  "remoteMcpSlots": [
+    {
+      "id": "wes-g2p",
+      "transport": "streamable-http",
+      "required": true,
+      "description": "Host-bound WES REST to MCP forwarder for G2P multi-station picking"
+    }
+  ]
+}
