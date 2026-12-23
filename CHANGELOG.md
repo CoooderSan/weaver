@@ -55,6 +55,7 @@
 
 ### Fixed
 
+- **会话重试**（#44）创建会话或发送消息后，如果未收到响应，控制台会用原请求和幂等键重试，避免重复创建会话或执行同一轮。修改内容或主动再次发送相同消息仍会发起新一轮。
 - **Call key upgrades** keep the newest active credential per Key, breaking timestamp ties by credential ID, and revoke older credentials without rewriting their hashes. Flyway `V37__revoke_superseded_invoker_credentials`.
 
 - **Call key setup** keeps the created Key when issuance needs retrying, shows saved Deployment grants after partial binding, and keeps the one-time secret available during refresh errors.
