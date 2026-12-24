@@ -3,7 +3,7 @@ import { useEffect, useState, type FormEvent } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { platformClient } from '../api/client';
 import type { ConversationTurn, CreateConversationRequest } from '../api/contracts';
-import { useFrozenCommand } from '../api/frozen-command';
+import { isAccessDenied, useFrozenCommand } from '../api/frozen-command';
 import { queryKeys } from '../api/query-keys';
 import { PageHeader } from '../components/PageHeader';
 import { EmptyState, ErrorState, LoadingState } from '../components/States';
@@ -19,6 +19,25 @@ import { useI18n } from '../i18n';
 function submissionIntent(event: FormEvent<HTMLFormElement>, canRetry: boolean): 'resume' | 'new' {
   const { submitter } = event.nativeEvent as SubmitEvent;
   return canRetry && submitter?.getAttribute('value') !== 'new' ? 'resume' : 'new';
+}
+
+/**
+ * 提示用户恢复原身份或权限，避免未确认请求的重试提示掩盖鉴权失败
+ * @param props 当前提交错误和是否仍有未确认的请求，尚无错误时 error 为空
+ * @returns 鉴权提示或明确拒绝的错误，普通超时只展示表单已有的重试提示
+ */
+function SubmissionError({ error, unconfirmed }: { error: Error | null; unconfirmed: boolean }): JSX.Element | null {
+  const { t } = useI18n();
+  if (!error) return null;
+  let message = error.message;
+  if (isAccessDenied(error)) {
+    message = error.status === 401
+      ? t('Sign in again with the same account before retrying.')
+      : t('You do not have permission to submit this request.');
+  } else if (unconfirmed) {
+    return null;
+  }
+  return <div role="alert" className="state-card state-card--error">{message}</div>;
 }
 
 /**
@@ -78,7 +97,7 @@ export function ConversationsPage(): JSX.Element {
     </form>
     {deployments.isPending ? <LoadingState label={t('Loading deployments')} /> : null}
     {deployments.isError ? <ErrorState error={deployments.error} retry={() => void deployments.refetch()} /> : null}
-    {create.isError && !command.snapshot && <div role="alert" className="state-card state-card--error">{create.error.message}</div>}
+    <SubmissionError error={create.error} unconfirmed={command.snapshot !== undefined} />
     {deployments.data?.items.length === 0
       ? <EmptyState eyebrow={t('No deployments')} title={t('Create a deployment first')} description={t('A conversation is bound to one deployment revision.')} action={<Link className="button button--secondary" to="/deployments">{t('View deployments')}</Link>} />
       : null}
@@ -169,16 +188,15 @@ function TurnForm({ conversationId, turns, closed }: {
       (request, key) => platformClient.submitConversationTurn(conversationId, request, key),
       intent,
     ),
-    onSuccess: () => {
-      setMessage('');
-      void queryClient.invalidateQueries({ queryKey: queryKeys.conversationTurns(conversationId) });
-    },
+    /** 提交成功后刷新对应会话的轮次，不读取响应内容，无返回值 */
+    onSuccess: () => { void queryClient.invalidateQueries({ queryKey: queryKeys.conversationTurns(conversationId) }); },
   });
 
-  // 响应丢失时，轮次中的 requestId 能证明原请求已受理；保留用户后来编辑的新草稿
+  // 相同 requestId 足以确认受理，即使原 POST 还在等待响应
   const received = command.requestId !== undefined && turns.some(turn => turn.requestId === command.requestId);
+  /** 轮询先确认时解除表单对旧请求的订阅，仅清空已发送的内容，无入参和清理函数 */
   useEffect(() => {
-    if (!received || submit.isPending) return;
+    if (!received) return;
     command.confirm();
     submit.reset();
     if (canRetry) setMessage('');
@@ -192,7 +210,11 @@ function TurnForm({ conversationId, turns, closed }: {
   const send = (event: FormEvent<HTMLFormElement>): void => {
     event.preventDefault();
     if (!text || closed || submit.isPending || received) return;
-    submit.mutate(submissionIntent(event, canRetry));
+    // reset 会解除本次 mutate 的回调，但不会取消请求或 useMutation 的全局回调
+    submit.mutate(submissionIntent(event, canRetry), {
+      /** 仅当前表单仍在等待本次提交时清空草稿，无需读取响应，无返回值 */
+      onSuccess: () => setMessage(''),
+    });
   };
 
   return <form onSubmit={send}>
@@ -211,6 +233,6 @@ function TurnForm({ conversationId, turns, closed }: {
         {t('Send as new message')}
       </button>}
     </div>
-    {submit.isError && !command.snapshot && <div role="alert" className="state-card state-card--error">{submit.error.message}</div>}
+    <SubmissionError error={submit.error} unconfirmed={command.snapshot !== undefined} />
   </form>;
 }

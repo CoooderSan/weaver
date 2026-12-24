@@ -7,6 +7,15 @@ type FrozenCommand = { payload: string; key: string };
 const unresolved = new Map<string, FrozenCommand>();
 
 /**
+ * 识别尚未进入业务处理就被拒绝的鉴权请求，供重试和错误提示共用
+ * @param error 接口抛出的异常，可能没有 HTTP 响应
+ * @returns 仅在身份认证失败或没有权限时返回 true
+ */
+export function isAccessDenied(error: unknown): error is PlatformApiError & { status: 401 | 403 } {
+  return error instanceof PlatformApiError && (error.status === 401 || error.status === 403);
+}
+
+/**
  * 保留待确认的请求，重试时同时复用原始内容和幂等键
  * @param scope 非空的表单标识，不同资源必须分开保存
  * @returns 待确认的输入、请求标识、确认方法以及支持主动新建的提交方法
@@ -38,7 +47,7 @@ export function useFrozenCommand<T>(scope: string): {
      * 发送请求并在结果未知时保留重试所需的信息
      * @param input 可序列化的提交内容
      * @param send 使用原始请求和幂等键调用接口
-     * @param intent 默认续用未确认的请求，显式新提交才替换它
+     * @param intent 显式 resume 在鉴权失败时保留上次未确认的请求，new 主动替换，省略时沿用原表单规则
      * @returns 服务端响应，请求异常原样抛出
      */
     execute: async (input, send, intent) => {
@@ -54,8 +63,12 @@ export function useFrozenCommand<T>(scope: string): {
         release(command);
         return result;
       } catch (error) {
-        // 网络中断、超时、限流和服务端异常时结果仍可能未知，重试须沿用原幂等键
-        if (error instanceof PlatformApiError && error.status >= 400 && error.status < 500 && ![408, 429].includes(error.status)) {
+        // 网络中断、超时、限流和服务端异常时，仍无法确定本次提交结果
+        const rejected = error instanceof PlatformApiError && error.status >= 400 && error.status < 500
+          && error.status !== 408 && error.status !== 429;
+        // 鉴权失败只能否定这次重试，不能否定上次提交。首次被拒和主动另发仍可释放本次快照
+        const deniedRetry = intent === 'resume' && command === previous && isAccessDenied(error);
+        if (rejected && !deniedRetry) {
           release(command);
         }
         throw error;

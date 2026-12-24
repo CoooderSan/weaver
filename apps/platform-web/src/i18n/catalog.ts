@@ -7,6 +7,8 @@ export const zhCN = {
   'Creation unconfirmed. Retry to recover the same conversation.': '暂时无法确认会话是否已创建。重试会找回同一个会话。',
   'Changing the deployment starts a new conversation.': '已切换部署，提交后将创建新会话。',
   'Retry creation': '重试创建',
+  'Sign in again with the same account before retrying.': '请使用原账号重新登录后再重试。',
+  'You do not have permission to submit this request.': '当前账号无权提交此请求。',
   'Start another conversation': '另建会话',
   'Choose a deployment first.': '请先选择一个部署。',
   'Create a deployment first': '请先创建部署',
