@@ -14,6 +14,7 @@ import {
   DeploymentDetailSchema,
   RunSummarySchema,
   ConversationSchema,
+  ConversationTurnSchema,
   ConversationTurnCollectionSchema,
   RunCollectionSchema,
   ProblemSchema,
@@ -29,6 +30,7 @@ import {
 } from '@ecochain/weaver-runtime-adapter-contracts';
 import type {
   Conversation,
+  ConversationTurn,
   ConversationTurnCollection,
   CreateConversationRequest,
   SubmitConversationTurnRequest,
@@ -136,7 +138,15 @@ export interface PlatformClient {
   createConversation(input: CreateConversationRequest, key: string): Promise<Conversation>;
   getConversation(id: string): Promise<Conversation>;
   listConversationTurns(id: string): Promise<ConversationTurnCollection>;
-  submitConversationTurn(id: string, input: SubmitConversationTurnRequest, key: string): Promise<Run>;
+  /**
+   * 提交一轮消息，重试时通过原幂等键找回已受理的轮次
+   * @param id 非空会话 UUID
+   * @param input 轮次请求体，重试时须保持原内容
+   * @param idempotencyKey 会话内的幂等键，长度为 1 至 255 个字符
+   * @returns 已受理的轮次，包含请求标识和关联运行 ID
+   * @throws 请求失败或响应不符合轮次契约时拒绝 Promise
+   */
+  submitConversationTurn(id: string, input: SubmitConversationTurnRequest, idempotencyKey: string): Promise<ConversationTurn>;
   closeConversation(id: string): Promise<Conversation>;
   listRuns(filters: RunListQuery): Promise<RunCollection>;
   listAgents(): Promise<AgentCollection>;
@@ -166,6 +176,11 @@ export interface PlatformClient {
   listInvokerRuns(invokerId: string): Promise<InvokerRunHistoryCollection>;
 }
 
+/**
+ * 创建按平台接口契约校验响应的客户端
+ * @param fetcher 可选的请求实现，默认使用全局 fetch
+ * @returns 供控制台调用的平台 API 客户端
+ */
 export function createPlatformClient(fetcher: Fetcher = fetch): PlatformClient {
   return {
     listAgentTemplates: (cursor, limit) => requestJson(`/api/v1/agent-templates${templatePageQuery(cursor, limit)}`, { method: 'GET' }, fetcher, AgentTemplatePageSchema),
@@ -195,10 +210,12 @@ export function createPlatformClient(fetcher: Fetcher = fetch): PlatformClient {
     listConversationTurns: (id) => requestJson(
       `/api/v1/conversations/${encodeURIComponent(id)}/turns`, { method: 'GET' }, fetcher,
       ConversationTurnCollectionSchema),
+    /** {@inheritDoc PlatformClient.submitConversationTurn} */
     submitConversationTurn: (id, input, idempotencyKey) => requestJson(
       `/api/v1/conversations/${encodeURIComponent(id)}/turns`,
       { ...jsonPost(input), headers: { 'content-type': 'application/json', 'Idempotency-Key': idempotencyKey } },
-      fetcher, RunSchema),
+      // 202 返回轮次，若按完整 Run 校验会将已受理的消息误判为提交失败
+      fetcher, ConversationTurnSchema),
     closeConversation: (id) => requestJson(
       `/api/v1/conversations/${encodeURIComponent(id)}/close`, { method: 'POST' }, fetcher, ConversationSchema),
     listRuns: (filters) => {
