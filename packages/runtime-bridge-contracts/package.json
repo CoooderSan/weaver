@@ -21,7 +21,7 @@
   },
   "dependencies": {
     "@ecochain/weaver-runtime-adapter-contracts": "workspace:*",
-    "zod": "4.4.3"
+    "zod": "4.6.7"
   },
   "devDependencies": {
     "vitest": "3.2.4"
