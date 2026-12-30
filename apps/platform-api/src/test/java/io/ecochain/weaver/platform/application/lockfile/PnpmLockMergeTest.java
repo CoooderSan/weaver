@@ -5,6 +5,9 @@ import io.ecochain.weaver.platform.domain.model.LockContribution;
 import io.ecochain.weaver.platform.domain.model.LockSourceKind;
 import org.junit.jupiter.api.Test;
 
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -14,6 +17,22 @@ import static org.assertj.core.api.Assertions.assertThatExceptionOfType;
  * T9 合成夹具：去重、多版本共存、同 key integrity 冲突
  */
 class PnpmLockMergeTest {
+    /** The optional Go offline integration test consumes this exact emitted file. */
+    @Test
+    void emitsFrozenBuilderInputFromTwoIndependentProjects() throws IOException {
+        Path examples = Path.of("../../packages/agent-release/examples");
+        var a = PnpmLockDocuments.parse(Files.readString(examples.resolve("agent-a/pnpm-lock.yaml")));
+        var b = PnpmLockDocuments.parse(Files.readString(examples.resolve("agent-b/pnpm-lock.yaml")));
+        var merged = PnpmLockMerge.merge(List.of(
+                new PnpmLockMerge.Source(LockSourceKind.PLATFORM, a),
+                new PnpmLockMerge.Source(LockSourceKind.AGENT_VERSION, b)));
+        var actual = PnpmLockDocuments.parse(merged.yaml());
+        assertThat(actual).isEqualTo(merged.document());
+        assertThat(actual.at("/importers/./dependencies/ansi-regex__6.4.0/version").textValue())
+                .isEqualTo("ansi-regex@6.4.0");
+        Files.writeString(Path.of("target/merged-pnpm-lock.yaml"), merged.yaml());
+    }
+
     @Test
     void unionsIdenticalPackageKeysOnce() {
         var left = PnpmLockDocuments.parse(LockfileFixtures.singlePackage("foo", "1.0.0", "sha512-same"));
@@ -40,7 +59,24 @@ class PnpmLockMergeTest {
         assertThat(merged.document().path("packages").size()).isEqualTo(2);
         assertThat(deps.path("foo").path("specifier").asText()).isEqualTo("1.0.0");
         assertThat(deps.path("foo__2.0.0").path("specifier").asText()).isEqualTo("npm:foo@2.0.0");
-        assertThat(deps.path("foo__2.0.0").path("version").asText()).isEqualTo("2.0.0");
+        assertThat(deps.path("foo__2.0.0").path("version").asText()).isEqualTo("foo@2.0.0");
+        assertThat(PnpmLockDocuments.parse(merged.yaml())).isEqualTo(merged.document());
+        assertThat(PnpmLockDocuments.parse(merged.yaml()).get("lockfileVersion").isTextual()).isTrue();
+    }
+
+    @Test
+    void generatedAliasKeepsPeerContextAndCannotOverrideExplicitDependency() {
+        var platform = new PnpmLockMerge.Source(LockSourceKind.PLATFORM,
+                PnpmLockDocuments.parse(LockfileFixtures.singlePackage("foo", "1.0.0", "sha512-pin")));
+        var agent = new PnpmLockMerge.Source(LockSourceKind.AGENT_VERSION, PnpmLockDocuments.parse(
+                LockfileFixtures.singlePackageWithPeer("foo", "2.0.0", "2.0.0(peer@2.0.0)", "sha512-other")));
+        var deps = PnpmLockMerge.merge(List.of(platform, agent)).document().at("/importers/./dependencies");
+        assertThat(deps.path("foo__2.0.0").get("version").textValue()).isEqualTo("foo@2.0.0(peer@2.0.0)");
+        var explicit = new PnpmLockMerge.Source(LockSourceKind.AGENT_VERSION,
+                PnpmLockDocuments.parse(LockfileFixtures.singlePackage("foo__2.0.0", "1.0.0", "sha512-explicit")));
+        assertThatExceptionOfType(LockfileException.class)
+                .isThrownBy(() -> PnpmLockMerge.merge(List.of(platform, agent, explicit)))
+                .extracting(LockfileException::kind).isEqualTo(LockfileException.Kind.PACKAGE_CONFLICT);
     }
 
     /**

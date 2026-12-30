@@ -89,12 +89,13 @@ class LockfileIntegrationTest {
         JsonNode second = read(userContribute("agent-" + unique, "v1",
                 LockfileFixtures.singlePackage("gamma-" + unique, "2.0.0", "sha512-b"), 201));
         String s2 = second.path("stateDigest").asText();
+        JsonNode beforeDrift = read(runtimeGet("/internal/v1/lockfiles/latest"));
         JsonNode drift = read(runtimePost("/internal/v1/lockfiles/builds", readyBody(s1, 'a'), 200));
         long v1 = drift.path("lockVersion").asLong();
         JsonNode latestDrift = read(runtimeGet("/internal/v1/lockfiles/latest"));
         assertThat(latestDrift.path("stateDigest").asText()).isEqualTo(s2);
         assertThat(latestDrift.get("lockVersion").isNull()).isTrue();
-        assertThat(latestDrift.path("lastReadyLockVersion").asLong()).isEqualTo(v1);
+        assertThat(latestDrift.path("lastReadyLockVersion")).isEqualTo(beforeDrift.path("lastReadyLockVersion"));
         JsonNode s2Ready = read(runtimePost("/internal/v1/lockfiles/builds", readyBody(s2, 'b'), 200));
         long v2 = s2Ready.path("lockVersion").asLong();
         JsonNode replay = read(runtimePost("/internal/v1/lockfiles/builds", readyBody(s2, 'b'), 200));
@@ -109,6 +110,30 @@ class LockfileIntegrationTest {
         JsonNode historic = read(runtimeGet("/internal/v1/lockfiles/" + v1));
         assertThat(historic.path("stateDigest").asText()).isEqualTo(s1);
         assertThat(runtimePost("/internal/v1/lockfiles/rollback", "{}", 404).getResponse().getStatus()).isEqualTo(404);
+    }
+
+    @Test
+    void lateSuccessIsQueryableButCannotSupersedeANewerReadyTarget() throws Exception {
+        String unique = UUID.randomUUID().toString().substring(0, 8);
+        String old = read(userContribute("old-" + unique, "v1",
+                LockfileFixtures.singlePackage("old-" + unique, "1.0.0", "sha512-a"), 201)).path("stateDigest").asText();
+        String current = read(userContribute("current-" + unique, "v1",
+                LockfileFixtures.singlePackage("current-" + unique, "1.0.0", "sha512-b"), 201)).path("stateDigest").asText();
+        String builds = "/internal/v1/lockfiles/builds";
+        String latest = "/internal/v1/lockfiles/latest";
+        long ready = read(runtimePost(builds, readyBody(current, 'b'), 200)).path("lockVersion").asLong();
+        JsonNode before = read(runtimeGet(latest));
+        long events = count("lock_event");
+        long historical = read(runtimePost(builds, readyBody(old, 'a'), 200)).path("lockVersion").asLong();
+        assertThat(historical).isGreaterThan(ready);
+        assertThat(read(runtimeGet("/internal/v1/lockfiles/" + historical)).path("stateDigest").asText()).isEqualTo(old);
+        read(runtimePost(builds, failBody(old), 200));
+        read(runtimePost(builds, readyBody(old, 'a'), 200));
+        read(runtimePost(builds, readyBody(current, 'b'), 200));
+        assertThat(count("lock_event")).isEqualTo(events);
+        assertThat(read(runtimeGet(latest))).isEqualTo(before);
+        assertThat(before.path("status").asText()).isEqualTo("ready");
+        assertThat(before.path("lastReadyLockVersion").asLong()).isEqualTo(ready);
     }
 
     @Test

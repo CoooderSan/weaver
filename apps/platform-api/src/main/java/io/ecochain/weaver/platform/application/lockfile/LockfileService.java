@@ -194,7 +194,7 @@ public class LockfileService {
     }
 
     /**
-     * B1：序列发号并写入 ready；当前 digest 已漂移时只推进 lastReady 并补 lock.changed
+     * B1：序列发号并写入 ready；摘要漂移时只保留历史制品，仍待构建的目标补发 lock.changed
      *
      * @param callback 成功回传
      * @param snapshot 该 digest 的 YAML
@@ -208,20 +208,22 @@ public class LockfileService {
         long version = lockfiles.nextVersion();
         lockfiles.insertVersion(new LockReadyVersion(version, callback.stateDigest(), snapshot,
                 callback.imageRef(), now));
-        lockfiles.insertEvent(LockEventType.UPDATED, callback.stateDigest(),
-                payload(LockEventType.UPDATED, callback.stateDigest(), version, callback.imageRef(), now), now);
         if (matchesCurrent) {
+            lockfiles.insertEvent(LockEventType.UPDATED, callback.stateDigest(),
+                    payload(LockEventType.UPDATED, callback.stateDigest(), version, callback.imageRef(), now), now);
             LockState ready = current.ready(version, now);
             lockfiles.upsertState(ready);
             LOG.info("lockfile ready digest={} lockVersion={} imageRefPresent={}",
                     callback.stateDigest(), version, callback.imageRef() != null);
             return new LockfileApi.BuildResponse(version, callback.stateDigest(), LockQueueStatus.READY.wire());
         }
-        // T5：落 S1 ready，当前仍是 S2 pending，并再发 lock.changed(S2)
-        lockfiles.upsertState(current.driftReady(version, now));
-        lockfiles.insertEvent(LockEventType.CHANGED, current.stateDigest(),
-                payload(LockEventType.CHANGED, current.stateDigest(), null, null, now), now);
-        LOG.info("lockfile drift ready digest={} lockVersion={} currentDigest={}",
+        // An obsolete build is history only. Never reopen READY, reset a newer retry
+        // budget, or move the deployment pointer based on the order of callbacks.
+        if (current.status() == LockQueueStatus.PENDING) {
+            lockfiles.insertEvent(LockEventType.CHANGED, current.stateDigest(),
+                    payload(LockEventType.CHANGED, current.stateDigest(), null, null, now), now);
+        }
+        LOG.info("historical lockfile build digest={} lockVersion={} currentDigest={}",
                 callback.stateDigest(), version, current.stateDigest());
         return new LockfileApi.BuildResponse(version, callback.stateDigest(), LockQueueStatus.READY.wire());
     }

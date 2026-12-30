@@ -43,7 +43,7 @@ public final class LockfileApi {
      * @param content 当前 YAML
      * @param status pending/building/ready/failed
      * @param lockVersion 当前 digest 的 ready 版本；否则 null
-     * @param lastReadyLockVersion 最近一次成功构建
+     * @param lastReadyLockVersion 最近一次作为当前目标构建成功的版本
      * @param buildAttempts 当前 digest 失败次数
      * @param lastFailureCode 最近失败码
      */

@@ -16,7 +16,7 @@ import (
 const (
 	testDigest = "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 	testPushed = "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
-	testLock   = "lockfileVersion: '9.0'\n"
+	testLock   = "lockfileVersion: '9.0'\nimporters:\n  .:\n    dependencies:\n      foo: {specifier: 1.0.0, version: 1.0.0}\n"
 	testRT     = "rt-1"
 )
 
@@ -90,12 +90,26 @@ func TestRunBuildsAndReports(t *testing.T) {
 	if weaverRep.BuildStatus != contract.StatusReady || !strings.HasSuffix(weaverRep.ImageRef, "@"+testPushed) {
 		t.Fatalf("weaver report %+v", weaverRep)
 	}
-	var rep contract.BuildReport
-	if err := json.Unmarshal([]byte(gotReport), &rep); err != nil {
-		t.Fatal(err)
+	if gotReport != "" {
+		t.Fatalf("builder bypassed the release decision: %s", gotReport)
 	}
-	if rep.BuildStatus != contract.StatusOK || !strings.HasSuffix(rep.ImageRef, "@"+testPushed) {
-		t.Fatalf("operator report %+v", rep)
+}
+
+func TestRunSkipsReadyDigest(t *testing.T) {
+	version := int64(2)
+	weaver := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet {
+			t.Error("unexpected build report")
+		}
+		_ = json.NewEncoder(w).Encode(contract.LockfileLatest{
+			StateDigest: testDigest, Content: testLock, Status: contract.StatusReady, LockVersion: &version,
+		})
+	}))
+	defer weaver.Close()
+	ws := t.TempDir()
+	cfg := testCfg(t, weaver.URL, "", ws, fakeBuildctl(t, ws, false, false, ""))
+	if err := Run(t.Context(), cfg, nil); err != nil {
+		t.Fatal(err)
 	}
 }
 

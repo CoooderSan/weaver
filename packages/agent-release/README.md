@@ -219,3 +219,23 @@ pnpm --dir packages/agent-release lint
 ```
 
 The test script builds **only this new package**, then uses temporary filesystem and child-process fixtures; no Live Sample/Ops service, credentials, network, model, real business data or database is involved. Native binary test bytes are inert fixture data, not evidence of native execution compatibility. Existing root tools supply TypeScript/ESLint at development time; package-local Node type declarations support checking the bootstrap hooks. This package adds no runtime dependencies.
+
+## 独立扩展制品（weaver-node-v1）
+
+构建者用原工程锁文件执行冻结安装和编译。SDK 只读取指定的产物和已安装生产依赖，生成可供外部仓库保存的对象。仅适用于受信项目。工具实现通过默认导出的工厂接收宿主提供的 `defineTool` 和 `defineExtension`，参考 [示例 A](examples/agent-a/index.mjs)。不需要在扩展中再安装 Pi。
+
+从仓库根目录运行以下命令。使用与目标 Host 一致的 Node 24.20.0、平台和原生 ABI，并预置 pnpm 9.15.4。两份示例使用同名依赖的不同版本。
+
+```sh
+pnpm --dir packages/agent-release build
+for agent in agent-a agent-b; do
+  project="packages/agent-release/examples/$agent"
+  (cd "$project" && pnpm --ignore-workspace install --frozen-lockfile --ignore-scripts)
+  node packages/agent-release/bin/pack.mjs "$project" index.mjs demo-composition ./target/objects
+done
+```
+
+- 通过构建环境的 npm 配置指定公共代理和私有 scope，仅在安装时挂载凭据。隔离网络中可先在同平台预热 pnpm store，再执行上述 install 并加 `--offline`。缓存缺失时安装应失败，不发布候选。示例无需安装脚本；原生模块还需单独准备已审核的工具链与平台二进制。不要将凭据、带签名的 URL 或私有配置写入包、锁文件或清单。
+- 发布包的 CLI 为 `weaver-pack <工程目录> <相对入口> <compositionId> <输出目录> [附加文件或目录...]`。默认包含 package.json 和入口。多文件项目要显式包含编译目录等运行资源。CLI 处理独立 pnpm 工程，工作区工程用 `packCodeArtifact` 指定所有 workspacePackages。打包依赖图包括生产依赖、可选依赖和 peer 实例，排除仅开发依赖。SDK 不替 CI 验证锁文件与安装目录一致性。
+- 标准输出是一份可传给 `publishProviderNeutralAgent({ ...definition, codeArtifact })` 的描述。文件名为去掉 `sha256:` 的对象摘要加 `.json`。CI 将该文件按原名上传到既有只读分发源，上传后逐字节核验。不得改写 JSON。相同产物重试只复用内容对应的文件，不覆盖冲突。构建失败重试、授权和制品保留由外部 CI 与仓库管理。
+- `codeArtifact.digest` 绑定整个传输对象，`manifestDigest` 绑定内部清单。对象只含 manifest 与按路径索引的 Base64 文件，传输上限 128 MiB。SDK 为根包写入统一的 host.mjs 导出入口。Host 从独立审批记录取得批准的对象摘要，使用 `unpackCodeArtifact(bytes, newPath, codeArtifact, policy)` 校验并在专属新目录物化只读快照，网络地址与签名不进入 Agent 文档。实际加载前仍需核实 Harness 版本和运行策略，启用 `createClosureRouting`，按声明的工具范围注册扩展。本流程不提供任意代码沙箱。

@@ -2,6 +2,9 @@ package contract
 
 import "regexp"
 
+// MaxBuildAttempts matches the control plane's retry budget.
+const MaxBuildAttempts = 3
+
 const HeaderRuntimeID = "X-Weaver-Runtime-Id"
 
 // LockChanged is the operator debug ingest. Weaver SSOT is GET /internal/v1/lockfiles/events.
@@ -14,6 +17,7 @@ type LockChanged struct {
 // LockfileLatest is GET /internal/v1/lockfiles/latest.
 // lockVersion is null until Weaver has assigned a version for the current digest.
 type LockfileLatest struct {
+	BuildAttempts        int     `json:"buildAttempts"`
 	StateDigest          string  `json:"stateDigest"`
 	Content              string  `json:"content"`
 	Status               string  `json:"status,omitempty"`
@@ -43,7 +47,7 @@ type LockfileBuildRequest struct {
 	FailureCode string `json:"failureCode,omitempty"`
 }
 
-// BuildReport is builder → operator (pin). Weaver builds do not use this shape.
+// BuildReport is accepted from legacy builders for compatibility only. It never pins images.
 type BuildReport struct {
 	StateDigest string `json:"stateDigest"`
 	LockVersion int64  `json:"lockVersion,omitempty"`

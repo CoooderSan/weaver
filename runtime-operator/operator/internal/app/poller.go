@@ -13,7 +13,7 @@ type LockPoller struct {
 	*Server
 	Client   *weaver.Client
 	Interval time.Duration
-	// shortcut: in-memory cursor; TRUNCATE 后 id 重计时靠 empty+max<after 归零。持久化以后做。
+	// Disposable cursor. On restart, only current digest/version pairs can act.
 	after int64
 }
 
@@ -63,40 +63,65 @@ func (p *LockPoller) poll(ctx context.Context) error {
 		return err
 	}
 	if len(events) == 0 && p.after > 0 {
-		head, err := p.Client.Events(ctx, 0)
+		// Request the previous cursor, not page one: a full first page
+		// cannot tell us whether a cursor above 1000 is stale.
+		tail, err := p.Client.Events(ctx, p.after-1)
 		if err != nil {
-			p.log.Error("poll lockfile events", "err", err, "after", 0)
 			return err
 		}
-		if max := maxEventID(head); max < p.after {
-			p.log.Info("lockfile event cursor reset", "after", p.after, "max", max)
+		if len(tail) == 0 {
+			p.log.Info("lockfile event cursor reset", "after", p.after)
 			p.after = 0
-			events = head
+			return p.poll(ctx)
 		}
 	}
-	lastUpd := lastUpdatedIndex(events)
-	for i, ev := range events {
-		if ev.Event == contract.EventLockUpdated && i != lastUpd {
-			p.after = ev.ID
+	for _, ev := range events {
+		if ev.Event != contract.EventLockChanged && ev.Event != contract.EventLockUpdated {
 			continue
 		}
-		if err := p.handleEvent(ctx, ev); err != nil {
-			p.log.Error("handle lockfile event", "err", err, "id", ev.ID, "event", ev.Event)
+		latest, err := p.Client.Latest(ctx)
+		if err != nil {
 			return err
 		}
-		p.after = ev.ID
+		if err := p.applyLatest(ctx, events, latest); err != nil {
+			return err
+		}
+		break
+	}
+	if len(events) != 0 {
+		p.after = maxEventID(events)
 	}
 	return nil
 }
 
-func lastUpdatedIndex(events []contract.LockfileEvent) int {
-	last := -1
-	for i, ev := range events {
-		if ev.Event == contract.EventLockUpdated && ev.ImageRef != nil && *ev.ImageRef != "" {
-			last = i
+// Events are wakeups. One authoritative lookup per page fences stale results
+// and collapses bursts of changes before expensive work is scheduled.
+func (p *LockPoller) applyLatest(ctx context.Context, events []contract.LockfileEvent, latest contract.LockfileLatest) error {
+	for _, ev := range events {
+		if ev.StateDigest != latest.StateDigest {
+			continue
+		}
+		switch ev.Event {
+		case contract.EventLockChanged:
+			if latest.LockVersion != nil || latest.BuildAttempts < 0 || latest.BuildAttempts >= contract.MaxBuildAttempts ||
+				(latest.Status != "pending" && latest.Status != contract.StatusFailed) {
+				continue
+			}
+			name, created, err := p.ensureAttempt(ctx, latest.StateDigest, latest.BuildAttempts)
+			if err != nil {
+				return err
+			}
+			p.log.Info("lock.changed", "id", ev.ID, "digest", ev.StateDigest, "job", name, "created", created)
+			return nil
+		case contract.EventLockUpdated:
+			if latest.Status != contract.StatusReady || latest.LockVersion == nil || ev.LockVersion == nil ||
+				*latest.LockVersion != *ev.LockVersion || ev.ImageRef == nil || *ev.ImageRef == "" {
+				continue
+			}
+			return p.pinRuntime(ctx, *ev.ImageRef)
 		}
 	}
-	return last
+	return nil
 }
 
 func maxEventID(events []contract.LockfileEvent) int64 {
@@ -107,33 +132,4 @@ func maxEventID(events []contract.LockfileEvent) int64 {
 		}
 	}
 	return max
-}
-
-func (p *LockPoller) handleEvent(ctx context.Context, ev contract.LockfileEvent) error {
-	switch ev.Event {
-	case contract.EventLockChanged:
-		if !contract.ValidDigest(ev.StateDigest) {
-			p.log.Error("lock.changed digest invalid", "id", ev.ID, "digest", ev.StateDigest)
-			return nil
-		}
-		name, created, err := p.ensureJob(ctx, ev.StateDigest)
-		if err != nil {
-			return err
-		}
-		p.log.Info("lock.changed", "id", ev.ID, "digest", ev.StateDigest, "job", name, "created", created)
-		return nil
-	case contract.EventLockUpdated:
-		if ev.ImageRef == nil || *ev.ImageRef == "" {
-			p.log.Info("lock.updated without imageRef", "id", ev.ID)
-			return nil
-		}
-		if err := p.pinRuntime(ctx, *ev.ImageRef); err != nil {
-			return err
-		}
-		p.log.Info("lock.updated pin", "id", ev.ID, "image", *ev.ImageRef)
-		return nil
-	default:
-		p.log.Info("ignore lockfile event", "id", ev.ID, "event", ev.Event)
-		return nil
-	}
 }

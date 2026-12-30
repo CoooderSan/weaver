@@ -4,7 +4,7 @@
 import { z } from 'zod';
 import * as Runtime from './runtime-adapter.js';
 
-export const PLATFORM_API_SCHEMA_SHA256 = '504bf761da94c888bbf33df613fbdf09a7dcd188b799231d601e71d70722ad34' as const;
+export const PLATFORM_API_SCHEMA_SHA256 = '0392e614f73dd18d9f9d330d9a3e6a7eafea833538e50fa3b4a5376e6fe01c53' as const;
 
 export const AgentTemplateProblemSchema = z.object({
   "type": z.string().url(),
@@ -202,7 +202,20 @@ export const DeploymentAdmissionProblemSchema = z.object({
 }).strict();
 export type DeploymentAdmissionProblem = z.infer<typeof DeploymentAdmissionProblemSchema>;
 
+export const CodeArtifactSchema = z.object({
+  "format": z.literal("weaver-node-v1"),
+  "harness": z.literal("pi-durable"),
+  "harnessVersion": z.string().max(128).regex(new RegExp("^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)$", 'u')),
+  "platform": z.string().regex(new RegExp("^(linux|darwin|win32)-(x64|arm64)$", 'u')),
+  "nodeVersion": z.string().max(128).regex(new RegExp("^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)$", 'u')),
+  "nodeModuleAbi": z.string().regex(new RegExp("^[1-9][0-9]{0,5}$", 'u')),
+  "digest": z.string().regex(new RegExp("^sha256:[a-f0-9]{64}$", 'u')),
+  "manifestDigest": z.string().regex(new RegExp("^sha256:[a-f0-9]{64}$", 'u')),
+}).strict();
+export type CodeArtifact = z.infer<typeof CodeArtifactSchema>;
+
 export const AgentPublicationDefinitionSchema = z.object({
+  "codeArtifact": z.lazy(() => CodeArtifactSchema).optional(),
   "prompt": z.string().min(1).max(64000),
   "tools": z.array(z.string().regex(new RegExp("^[a-zA-Z0-9][a-zA-Z0-9._:@/-]{0,127}$", 'u'))).max(128).refine((items) => new Set(items.map((item) => JSON.stringify(item))).size === items.length, 'array items must be unique'),
   "inputSchema": z.object({

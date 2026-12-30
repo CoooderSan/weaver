@@ -66,6 +66,8 @@ public final class RoutingRuntimeExecutionStrategy implements RuntimeExecutionSt
         try {
             RuntimeRunGateway.Accepted accepted = gateway.submit(request, timeout);
             return new DispatchOutcome(DispatchStatus.ACCEPTED, accepted.executionId());
+        } catch (RuntimeRunGateway.SubmitNotAcceptedException unavailable) {
+            return new DispatchOutcome(DispatchStatus.RETRY_BEFORE_SIDE_EFFECT, null);
         } catch (RuntimeRunGateway.SubmitRejectedException rejected) {
             return new DispatchOutcome(DispatchStatus.REJECTED_BEFORE_ACCEPTANCE, null);
         }

@@ -89,7 +89,7 @@ class LockfileServiceTest {
     }
 
     @Test
-    void driftPersistsS1ReadyAndReopensCurrentAsPendingS2() {
+    void driftStoresHistoryWithoutPublishingAndNudgesPendingTarget() {
         service.register(platform("v1", "foo", "1.0.0", "sha512-a"));
         String s1 = service.latest().stateDigest();
         service.register(agent("v1", "bar", "2.0.0", "sha512-b"));
@@ -102,12 +102,27 @@ class LockfileServiceTest {
         LockfileApi.LatestResponse latest = service.latest();
         assertThat(latest.stateDigest()).isEqualTo(s2);
         assertThat(latest.lockVersion()).isNull();
-        assertThat(latest.lastReadyLockVersion()).isEqualTo(1L);
+        assertThat(latest.lastReadyLockVersion()).isNull();
         assertThat(latest.status()).isEqualTo("pending");
         assertThat(service.events(0).items()).extracting(LockfileApi.EventResponse::event)
-                .containsExactly("lock.changed", "lock.changed", "lock.updated", "lock.changed");
-        assertThat(service.events(0).items().get(3).stateDigest()).isEqualTo(s2);
+                .containsExactly("lock.changed", "lock.changed", "lock.changed");
+        assertThat(service.events(0).items().get(2).stateDigest()).isEqualTo(s2);
         assertThat(service.version(1).stateDigest()).isEqualTo(s1);
+    }
+
+    @Test
+    void lateSuccessDoesNotReopenFailedTargetOrResetAttempts() {
+        String old = service.register(platform("v1", "foo", "1.0.0", "sha512-a")).stateDigest();
+        String current = service.register(agent("v1", "bar", "1.0.0", "sha512-b")).stateDigest();
+        for (int attempt = 0; attempt < 3; attempt++) {
+            service.reportBuild(new LockfileApi.BuildCallback(current, LockBuildStatus.FAILED, null, LockFailureCode.PUSH_FAILED));
+        }
+        var before = service.latest();
+        var events = service.events(0);
+        service.reportBuild(new LockfileApi.BuildCallback(old, LockBuildStatus.READY, LockfileFixtures.imageRef('a'), null));
+        assertThat(service.latest()).isEqualTo(before);
+        assertThat(service.events(0)).isEqualTo(events);
+        assertThat(service.version(1).stateDigest()).isEqualTo(old);
     }
 
     @Test

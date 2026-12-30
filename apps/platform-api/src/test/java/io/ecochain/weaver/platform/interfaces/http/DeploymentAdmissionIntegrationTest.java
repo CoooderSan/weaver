@@ -73,6 +73,66 @@ class DeploymentAdmissionIntegrationTest {
         when(hosts.get(eq(runtimeId),anyString())).thenAnswer(call->{ assertNoTransaction(); throw new AgentAdmissionException(AgentAdmissionException.Kind.MISSING,false); });
         when(hosts.put(eq(runtimeId),anyString())).thenAnswer(call->{ assertNoTransaction(); return new AgentHostGateway.Installation(true,receipt(call.getArgument(1))); });
     }
+    @Autowired io.ecochain.weaver.platform.application.runtime.RuntimeDispatchSnapshotPort snapshots;
+    @Autowired io.ecochain.weaver.platform.domain.repository.RunRepository runs;
+
+    @Test void codePublicationBindsExactDigestUntilDispatchAndRequiresAnAttestedReceipt() throws Exception {
+        ObjectNode descriptor = PublicationFixtures.withCodeArtifact(catalog);
+        ObjectNode request = PublicationFixtures.request(catalog, "code-v1", "report");
+        ((ObjectNode) request.path("source").path("definition")).set("codeArtifact", descriptor);
+        UUID agent = id(postJson("/api/v1/agents", json.createObjectNode().put("name", UUID.randomUUID().toString())
+                .put("owner", "offline"), null, 201));
+        String endpoint = "/api/v1/agents/" + agent + "/publications";
+        String key = UUID.randomUUID().toString();
+        JsonNode published = postJson(endpoint, request, key, 201);
+        versionId = id(published);
+        assertThat(postJson(endpoint, request, key, 200)).isEqualTo(published);
+        descriptor.put("manifestDigest", "sha256:" + "e".repeat(64));
+        postJson(endpoint, request, key, 409);
+        postJson(endpoint, request, UUID.randomUUID().toString(), 409);
+        descriptor.put("manifestDigest", "sha256:" + "c".repeat(64));
+
+        var report = java.nio.file.Files.readString(java.nio.file.Path.of("ops/code-artifact-retention.sql"));
+        assertThat(jdbc.queryForMap(report)).containsEntry("recommendation", "REVIEW_EXTERNAL_PINS");
+
+        // A legacy receipt cannot approve code just by echoing the request digest.
+        UUID legacy = id(deploy("legacy-receipt"));
+        worker.tick();
+        assertThat(admissions.view(legacy).status()).isNotEqualTo("ready");
+        assertNoRunSideEffects(legacy, 409);
+
+        doAnswer(call -> {
+            ObjectNode response = (ObjectNode) receipt(call.getArgument(1));
+            return new AgentHostGateway.Installation(true, response.put("codeArtifactDigest", PublicationFixtures.BUNDLE));
+        }).when(hosts).put(eq(runtimeId), anyString());
+        UUID ready = id(deploy("code-ready"));
+        // A pending deployment recovers against the frozen bundle, even after another
+        // extension is approved. Fresh deployments still require a matching catalog.
+        ((com.fasterxml.jackson.databind.node.ArrayNode) catalog.path("compositions").get(0)
+                .get("approvedCodeArtifactDigests")).add("sha256:" + "f".repeat(64));
+        catalog.remove("catalogDigest");
+        catalog.put("catalogDigest", WeaverCanonicalJson.digest(catalog));
+        worker.tick();
+        assertThat(admissions.view(ready).status()).isEqualTo("ready");
+        ObjectNode body = json.createObjectNode().put("deploymentId", ready.toString());
+        body.putObject("input");
+        UUID runId = id(postJson("/api/v1/runs", body, UUID.randomUUID().toString(), 201));
+        assertThat(runs.claimDispatchable(runId, "artifact-test", java.time.Duration.ofSeconds(20), Instant.now())).isPresent();
+        var dispatched = snapshots.load(runId).orElseThrow().request();
+        assertThat(dispatched.artifactDigest()).isEqualTo(published.path("digest").asText());
+        assertThat(WeaverCanonicalJson.parse(dispatched.agentDocumentCanonical()).get("codeArtifact"))
+                .isEqualTo(descriptor);
+        assertThat(jdbc.queryForMap(report)).containsEntry("bundle", PublicationFixtures.BUNDLE)
+                .containsEntry("recommendation", "RETAIN").containsEntry("in_flight", true)
+                .containsEntry("active", true).containsEntry("admission", true).containsEntry("resumable", false);
+        jdbc.update("""
+                INSERT INTO conversation(id, deployment_id, deployment_revision_id, agent_version_id, runtime_id,
+                    created_by, create_key, create_hash, status, created_at, last_active_at)
+                VALUES (?, ?, ?, ?, ?, 'fixture', 'one', 'sha256:' || repeat('a',64), 'IDLE', now(), now())
+                """, UUID.randomUUID(), ready, dispatched.deploymentRevisionId(), versionId, runtimeId);
+        assertThat(jdbc.queryForMap(report)).containsEntry("resumable", true);
+    }
+
     @Test void pendingReadyAndRunGateKeepExactIdentityAndReplayAfterUnknown() throws Exception {
         JsonNode deployed=deploy("ready"); UUID id=id(deployed),revision=UUID.fromString(deployed.path("activeRevisionId").asText());
         assertThat(admissions.view(id).status()).isEqualTo("pending");

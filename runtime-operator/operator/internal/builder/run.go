@@ -1,12 +1,10 @@
 package builder
 
 import (
-	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
-	"io"
 	"log/slog"
 	"net/http"
 	"os"
@@ -71,7 +69,6 @@ func ConfigFromEnv() (Config, error) {
 		{"STATE_DIGEST", cfg.StateDigest},
 		{"RUNTIME_IMAGE", cfg.RuntimeImage},
 		{"RUNTIME_BASE_IMAGE", cfg.RuntimeBaseImage},
-		{"OPERATOR_URL", cfg.OperatorURL},
 	} {
 		if pair.value == "" {
 			return Config{}, fmt.Errorf("missing %s", pair.name)
@@ -137,10 +134,17 @@ func (b *runner) run(ctx context.Context) error {
 		b.log.Info("latest digest differs, skip", "job", b.cfg.StateDigest, "latest", latest.StateDigest)
 		return nil
 	}
+	if latest.LockVersion != nil || latest.Status == contract.StatusReady || latest.BuildAttempts >= contract.MaxBuildAttempts {
+		b.log.Info("digest already built or exhausted, skip", "digest", latest.StateDigest)
+		return nil
+	}
 	if latest.Content == "" {
 		return b.fail(ctx, contract.StatusBuildFailed, fmt.Errorf("lockfile content is empty"))
 	}
 	if err := os.MkdirAll(b.cfg.Workspace, 0o755); err != nil {
+		return b.fail(ctx, contract.StatusBuildFailed, err)
+	}
+	if err := writeDependencies(b.cfg.Workspace, latest.Content); err != nil {
 		return b.fail(ctx, contract.StatusBuildFailed, err)
 	}
 	if err := os.WriteFile(filepath.Join(b.cfg.Workspace, lockfileName), []byte(latest.Content), 0o644); err != nil {
@@ -172,13 +176,6 @@ func (b *runner) run(ctx context.Context) error {
 	}); err != nil {
 		return err
 	}
-	if err := b.reportOperator(ctx, contract.BuildReport{
-		StateDigest: b.cfg.StateDigest,
-		ImageRef:    imageRef,
-		BuildStatus: contract.StatusOK,
-	}); err != nil {
-		b.log.Error("operator report failed", "err", err)
-	}
 	b.log.Info("build ok", "image", imageRef)
 	return nil
 }
@@ -191,35 +188,7 @@ func (b *runner) fail(ctx context.Context, status string, cause error) error {
 	}); reportErr != nil {
 		b.log.Error("weaver report failed", "err", reportErr, "status", status)
 	}
-	if reportErr := b.reportOperator(ctx, contract.BuildReport{
-		StateDigest: b.cfg.StateDigest,
-		BuildStatus: status,
-	}); reportErr != nil {
-		b.log.Error("operator report failed", "err", reportErr, "status", status)
-	}
 	return cause
-}
-
-func (b *runner) reportOperator(ctx context.Context, rep contract.BuildReport) error {
-	raw, err := json.Marshal(rep)
-	if err != nil {
-		return err
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, weaver.JoinURL(b.cfg.OperatorURL, "/build-report"), bytes.NewReader(raw))
-	if err != nil {
-		return err
-	}
-	req.Header.Set("Content-Type", "application/json")
-	resp, err := b.cfg.HTTPClient.Do(req)
-	if err != nil {
-		return err
-	}
-	defer resp.Body.Close()
-	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 1<<20))
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return fmt.Errorf("POST /build-report: %s", resp.Status)
-	}
-	return nil
 }
 
 func (b *runner) buildPush(ctx context.Context) (digest, stderr string, err error) {
@@ -295,14 +264,15 @@ func runtimeDockerfile(base, workdir, npmRegistry string) string {
 	}
 	return fmt.Sprintf(`FROM %s AS install
 WORKDIR %s
-COPY pnpm-lock.yaml ./
-%sRUN rm -rf node_modules && corepack pnpm install --frozen-lockfile --config.package-import-method=copy --config.dangerouslyAllowAllBuilds=true --config.ignore-scripts=false --config.minimumReleaseAge=0
+COPY pnpm-lock.yaml weaver-dependencies.json ./
+%sRUN node -e '%s'
+RUN rm -rf node_modules && corepack pnpm install --frozen-lockfile --config.package-import-method=copy --config.dangerouslyAllowAllBuilds=true --config.ignore-scripts=false --config.minimumReleaseAge=0
 
 FROM %s
 WORKDIR %s
 RUN rm -rf node_modules
 COPY --from=install %s ./node_modules
-`, base, workdir, reg, base, workdir, nodeModules)
+`, base, workdir, reg, projectManifest, base, workdir, nodeModules)
 }
 
 func getenv(key, fallback string) string {

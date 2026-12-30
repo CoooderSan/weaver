@@ -3,7 +3,7 @@
 /* eslint-disable no-control-regex -- JSON Schema patterns may intentionally reject control characters. */
 import { z } from 'zod';
 
-export const RUNTIME_ADAPTER_SCHEMA_SHA256 = 'daf6a16a195b88d1b899eb29136dd4f5f8cc33120f8e12e9cb8bb196488451e6' as const;
+export const RUNTIME_ADAPTER_SCHEMA_SHA256 = 'bc1744310bc53d2ade78b3fc708e68d6d9dc4dd0cea57f91abf51151fe51f202' as const;
 
 export const RevisionPolicySchema = z.object({
   "policyId": z.string().regex(new RegExp("^[a-zA-Z0-9][a-zA-Z0-9._:@/-]{0,127}$", 'u')),
@@ -44,6 +44,7 @@ export const RevisionAdmissionBundleSchema = z.object({
 export type RevisionAdmissionBundle = z.infer<typeof RevisionAdmissionBundleSchema>;
 
 export const RevisionAdmissionReceiptSchema = z.object({
+  "codeArtifactDigest": z.string().regex(new RegExp("^sha256:[a-f0-9]{64}$", 'u')).optional(),
   "schemaVersion": z.literal(1),
   "runtimeId": z.string().regex(new RegExp("^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", 'u')),
   "deploymentRevisionId": z.string().regex(new RegExp("^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", 'u')),
@@ -58,14 +59,42 @@ export const RevisionAdmissionReceiptSchema = z.object({
 }).strict();
 export type RevisionAdmissionReceipt = z.infer<typeof RevisionAdmissionReceiptSchema>;
 
-export const RuntimeAgentCompositionSchema = z.object({
-  "publicationMode": z.union([z.literal("prebuilt-only"), z.literal("declarative")]).optional(),
+export const CodeArtifactTargetSchema = z.object({
+  "format": z.literal("weaver-node-v1"),
+  "harness": z.literal("pi-durable"),
+  "harnessVersion": z.string().max(128).regex(new RegExp("^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)$", 'u')),
+  "platform": z.string().regex(new RegExp("^(linux|darwin|win32)-(x64|arm64)$", 'u')),
+  "nodeVersion": z.string().max(128).regex(new RegExp("^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)$", 'u')),
+  "nodeModuleAbi": z.string().regex(new RegExp("^[1-9][0-9]{0,5}$", 'u')),
+}).strict();
+export type CodeArtifactTarget = z.infer<typeof CodeArtifactTargetSchema>;
+
+export const RuntimeAgentCompositionBaseSchema = z.object({
   "runtimeReleaseDigest": z.string().regex(new RegExp("^sha256:[a-f0-9]{64}$", 'u')),
   "compositionId": z.string().regex(new RegExp("^[a-zA-Z0-9][a-zA-Z0-9._:@/-]{0,127}$", 'u')),
   "tools": z.array(z.string().regex(new RegExp("^[a-zA-Z0-9][a-zA-Z0-9._:@/-]{0,127}$", 'u'))).min(0).max(128).refine((items) => new Set(items.map((item) => JSON.stringify(item))).size === items.length, 'array items must be unique'),
   "requiredTools": z.array(z.string().regex(new RegExp("^[a-zA-Z0-9][a-zA-Z0-9._:@/-]{0,127}$", 'u'))).min(0).max(128).refine((items) => new Set(items.map((item) => JSON.stringify(item))).size === items.length, 'array items must be unique'),
   "policies": z.array(z.lazy(() => RevisionPolicySchema)).min(1).max(128).refine((items) => new Set(items.map((item) => JSON.stringify(item))).size === items.length, 'array items must be unique'),
-}).strict();
+}).passthrough();
+export type RuntimeAgentCompositionBase = z.infer<typeof RuntimeAgentCompositionBaseSchema>;
+
+export const RuntimeAgentCompositionSchema = z.union([z.object({
+  "runtimeReleaseDigest": z.string().regex(new RegExp("^sha256:[a-f0-9]{64}$", 'u')),
+  "compositionId": z.string().regex(new RegExp("^[a-zA-Z0-9][a-zA-Z0-9._:@/-]{0,127}$", 'u')),
+  "tools": z.array(z.string().regex(new RegExp("^[a-zA-Z0-9][a-zA-Z0-9._:@/-]{0,127}$", 'u'))).min(0).max(128).refine((items) => new Set(items.map((item) => JSON.stringify(item))).size === items.length, 'array items must be unique'),
+  "requiredTools": z.array(z.string().regex(new RegExp("^[a-zA-Z0-9][a-zA-Z0-9._:@/-]{0,127}$", 'u'))).min(0).max(128).refine((items) => new Set(items.map((item) => JSON.stringify(item))).size === items.length, 'array items must be unique'),
+  "policies": z.array(z.lazy(() => RevisionPolicySchema)).min(1).max(128).refine((items) => new Set(items.map((item) => JSON.stringify(item))).size === items.length, 'array items must be unique'),
+  "publicationMode": z.union([z.literal("prebuilt-only"), z.literal("declarative")]).optional(),
+}).strict(), z.object({
+  "runtimeReleaseDigest": z.string().regex(new RegExp("^sha256:[a-f0-9]{64}$", 'u')),
+  "compositionId": z.string().regex(new RegExp("^[a-zA-Z0-9][a-zA-Z0-9._:@/-]{0,127}$", 'u')),
+  "tools": z.array(z.string().regex(new RegExp("^[a-zA-Z0-9][a-zA-Z0-9._:@/-]{0,127}$", 'u'))).min(0).max(128).refine((items) => new Set(items.map((item) => JSON.stringify(item))).size === items.length, 'array items must be unique'),
+  "requiredTools": z.array(z.string().regex(new RegExp("^[a-zA-Z0-9][a-zA-Z0-9._:@/-]{0,127}$", 'u'))).min(0).max(128).refine((items) => new Set(items.map((item) => JSON.stringify(item))).size === items.length, 'array items must be unique'),
+  "policies": z.array(z.lazy(() => RevisionPolicySchema)).min(1).max(128).refine((items) => new Set(items.map((item) => JSON.stringify(item))).size === items.length, 'array items must be unique'),
+  "publicationMode": z.literal("declarative"),
+  "codeArtifactTarget": z.lazy(() => CodeArtifactTargetSchema),
+  "approvedCodeArtifactDigests": z.array(z.string().regex(new RegExp("^sha256:[a-f0-9]{64}$", 'u'))).min(1).max(128).refine((items) => new Set(items.map((item) => JSON.stringify(item))).size === items.length, 'array items must be unique'),
+}).strict()]);
 export type RuntimeAgentComposition = z.infer<typeof RuntimeAgentCompositionSchema>;
 
 export const RuntimePrebuiltAgentSchema = z.object({
@@ -192,6 +221,7 @@ export const RunSubmitSchema = z.object({
   "mcpServers": z.array(z.lazy(() => RuntimeRemoteMcpServerSchema)).max(32).optional(),
   "conversationId": z.uuid().optional(),
   "agent": z.object({
+  "codeArtifactDigest": z.string().regex(new RegExp("^sha256:[a-f0-9]{64}$", 'u')).optional(),
   "documentCanonical": z.string().min(1).max(4194304),
 }).strict().optional(),
 }).strict();

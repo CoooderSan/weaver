@@ -20,6 +20,11 @@ public interface RuntimeRunGateway {
         }
     }
 
+    /** A run-bound acknowledgement that the Host is temporarily unavailable before acceptance. */
+    final class SubmitNotAcceptedException extends RuntimeException {
+        public SubmitNotAcceptedException() { super("Runtime unavailable before acceptance (HTTP 503)"); }
+    }
+
     /** Definite rejection of this submission, not evidence about earlier ambiguous attempts. */
     final class SubmitRejectedException extends RuntimeException {
         public SubmitRejectedException() { super("Runtime rejected submit before acceptance (HTTP 422)"); }

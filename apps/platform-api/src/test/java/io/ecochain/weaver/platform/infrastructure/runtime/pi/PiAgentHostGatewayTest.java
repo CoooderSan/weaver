@@ -86,6 +86,10 @@ class PiAgentHostGatewayTest {
         assertThatThrownBy(() -> gateway.put(runtimeId, bundle())).hasMessageContaining("CONFLICT");
 
         server.removeContext("/runtime/v1/admission");
+        reply("/runtime/v1/admission", 503, "{\"code\":\"artifact-unavailable\"}");
+        assertThatThrownBy(() -> gateway.put(runtimeId, bundle())).hasMessageContaining("UNAVAILABLE");
+
+        server.removeContext("/runtime/v1/admission");
         reply("/runtime/v1/admission", 422, "{}");
         assertThatThrownBy(() -> gateway.put(runtimeId, bundle())).hasMessageContaining("REJECTED");
     }

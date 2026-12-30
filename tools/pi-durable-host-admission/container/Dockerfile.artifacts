@@ -1,0 +1,19 @@
+# Build packages/agent-release first. Use the repository root as Docker build context.
+ARG NODE_BASE=node:24.20.0-slim
+FROM ${NODE_BASE} AS deps
+WORKDIR /build
+COPY tools/pi-durable-host-admission/package.json tools/pi-durable-host-admission/package-lock.json ./
+RUN --mount=type=secret,id=npmrc,target=/root/.npmrc npm ci --omit=dev --ignore-scripts --no-audit --no-fund
+
+FROM ${NODE_BASE}
+WORKDIR /app
+ENV NODE_ENV=production WEAVER_DATA_DIR=/data WEAVER_ARTIFACT_CACHE_DIR=/data/code-cache
+COPY --from=deps /build/node_modules ./node_modules
+COPY tools/pi-durable-host-admission/package.json ./
+COPY tools/pi-durable-host-admission/src ./src
+COPY packages/agent-release/package.json /packages/agent-release/
+COPY packages/agent-release/lib /packages/agent-release/lib
+RUN mkdir -p /data && chown node:node /data
+USER node
+EXPOSE 8092
+CMD ["node", "src/host.mjs"]

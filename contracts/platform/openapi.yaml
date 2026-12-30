@@ -189,6 +189,11 @@ paths:
         request under the same key conflicts. Same-agent label/digest uniqueness
         is unchanged. Stale catalog digest conflicts. Network approval occurs
         outside the atomic version/content/publication/command/audit transaction.
+        An optional source.definition.codeArtifact is bound by the canonical
+        document digest. Its target must match the composition and its digest
+        must be in the trusted Host approval list. Never supply a URL or token.
+        Deployment admission separately requires actual Host verification and
+        a receipt bearing the exact codeArtifactDigest.
         No code download, credential resolution, deployment readiness or Run is
         implied. Managed versions cannot use the legacy deployment/Run path.
         Strict UTF-8 JSON only, maximum 4194304 bytes; no Content-Encoding,
@@ -1167,6 +1172,15 @@ paths:
             application/json:
               schema:
                 $ref: ./schemas/runtime-adapter.schema.json#/$defs/RunAccepted
+        '503':
+          description: >-
+            Temporary unavailability. Only an explicit single run-bound refusal
+            for a single HTTP body publication permits pre-acceptance retry.
+            A missing, repeated or mismatched acknowledgement remains ambiguous.
+          headers:
+            X-Weaver-Run-Not-Accepted:
+              description: Exact runId, emitted only when this submission was not accepted.
+              schema: { type: string, format: uuid }
         default:
           $ref: '#/components/responses/Problem'
   /runtime/v1/runs/{runId}:
@@ -1597,8 +1611,8 @@ paths:
         B2: content and stateDigest are always the current union, including
         pending, building, and failed. lockVersion is set only when that digest
         is ready; otherwise it is null and must not copy the previous ready
-        version. lastReadyLockVersion is the last successful Weaver-assigned
-        version still running in the cluster.
+        version. lastReadyLockVersion records the last build that completed
+        as the current target. It does not attest cluster rollout.
       security:
         - runtimeCredential: []
       responses:
@@ -1646,8 +1660,8 @@ paths:
       summary: List lock.changed and lock.updated after a cursor
       description: >-
         Operator cursor over independent lock_event rows. lock.changed carries
-        a new current digest; lock.updated carries the Weaver-assigned
-        lockVersion after a successful build.
+        a current digest. Only a build for the current target emits
+        lock.updated. Confirm the digest and version against latest before rollout.
       security:
         - runtimeCredential: []
       parameters:
@@ -1674,7 +1688,9 @@ paths:
         B1: the request must not include lockVersion. On success Weaver
         allocates a monotonic BIGINT, persists the ready artifact, and returns
         that version. Replaying the same stateDigest reuses the existing
-        version. Failure does not allocate a version.
+        version. Failure does not allocate a version. Late successful
+        builds for superseded digests are historical only and cannot advance
+        lastReadyLockVersion or emit lock.updated.
       security:
         - runtimeCredential: []
       requestBody:

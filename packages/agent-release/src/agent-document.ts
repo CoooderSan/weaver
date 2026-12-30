@@ -1,7 +1,10 @@
 import { canonicalData, digest, identifier, object, parseCanonicalData, requireCondition, sha256,
   validUnicode, type JsonValue } from './canonical.js';
 
+import { normalizeCodeArtifact, type CodeArtifact } from './code-artifact.js';
+
 export interface AgentDocument {
+  codeArtifact?: CodeArtifact;
   schemaVersion: 1;
   kind: 'agent-data';
   runtimeReleaseDigest: string;
@@ -55,7 +58,8 @@ export function normalizeAgentDocument(value: unknown): AgentDocument {
   // Canonical round-trip rejects accessors/prototypes, cycles, unsafe numbers and malformed Unicode,
   // and detaches caller-owned objects before returning validated data.
   const detached = parseCanonicalData(canonicalData(value));
-  const record = object(detached, ['schemaVersion', 'kind', 'runtimeReleaseDigest', 'compositionId', 'prompt', 'tools', 'inputSchema', 'outputSchema']);
+  const hasCode = detached !== null && typeof detached === 'object' && Object.hasOwn(detached, 'codeArtifact');
+  const record = object(detached, [...(hasCode ? ['codeArtifact'] : []), 'schemaVersion', 'kind', 'runtimeReleaseDigest', 'compositionId', 'prompt', 'tools', 'inputSchema', 'outputSchema']);
   requireCondition(record.schemaVersion === 1 && record.kind === 'agent-data', 'unsupported-agent-format');
   requireCondition(typeof record.prompt === 'string' && record.prompt.trim().length > 0 && record.prompt.length <= 64_000
     && validUnicode(record.prompt), 'invalid-prompt');
@@ -67,6 +71,7 @@ export function normalizeAgentDocument(value: unknown): AgentDocument {
   validateSchema(inputSchema);
   validateSchema(outputSchema);
   return { schemaVersion: 1, kind: 'agent-data', runtimeReleaseDigest: digest(record.runtimeReleaseDigest),
+    ...(hasCode ? { codeArtifact: normalizeCodeArtifact(record.codeArtifact) } : {}),
     compositionId: identifier(record.compositionId), prompt: record.prompt, tools: tools.sort(), inputSchema, outputSchema };
 }
 

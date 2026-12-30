@@ -90,7 +90,9 @@ public final class PiAgentHostGateway implements AgentHostGatewayProvider {
         String endpoint = endpoint(runtimeId);
         try {
             var request = HttpRequest.newBuilder(URI.create(endpoint + "/runtime/v1/admission"))
-                    .timeout(Duration.ofSeconds(10))
+                    // A cold code snapshot can require thousands of file checks. Stay below
+                    // the admission worker's 90-second lease, leaving time for catalog reads.
+                    .timeout(Duration.ofSeconds(60))
                     .header(AUTHORIZATION, BEARER + platformToken)
                     .header("Content-Type", "application/json")
                     .POST(HttpRequest.BodyPublishers.ofString(canonicalBundle))
@@ -98,6 +100,10 @@ public final class PiAgentHostGateway implements AgentHostGatewayProvider {
             var response = http.send(request, HttpResponse.BodyHandlers.ofString());
             if (response.statusCode() == 409) {
                 throw new AgentAdmissionException(AgentAdmissionException.Kind.CONFLICT, false);
+            }
+            if (response.statusCode() == 503) {
+                // Transient artifact store/cache failure. Reconcile by receipt on retry.
+                throw new AgentAdmissionException(AgentAdmissionException.Kind.UNAVAILABLE, true);
             }
             if (response.statusCode() == 422) {
                 throw new AgentAdmissionException(AgentAdmissionException.Kind.REJECTED, false);

@@ -58,6 +58,14 @@ class PiRuntimeGatewayProviderTest {
     }
 
     @Test
+    void translatesExplicitNotAcceptedIntoSafeRetry() {
+        RuntimeExecutionRequest execution = request();
+        when(gateway.submit(execution, DISPATCH_TIMEOUT)).thenThrow(new RuntimeRunGateway.SubmitNotAcceptedException());
+        assertThat(port(true).dispatch(execution).disposition())
+                .isEqualTo(RuntimeExecutionPort.DispatchDisposition.RETRY_BEFORE_SIDE_EFFECT);
+    }
+
+    @Test
     void propagatesAmbiguousTransportFailureAndReadinessRemainsFailClosed() {
         RuntimeExecutionRequest execution = request();
         when(gateway.submit(execution, DISPATCH_TIMEOUT)).thenThrow(new IllegalStateException("transport unknown"));

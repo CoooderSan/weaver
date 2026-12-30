@@ -9,3 +9,5 @@ export { createProviderNeutralEchoAgent, publishProviderNeutralAgent,
 export { createAgentValueValidation, type AgentValueValidation } from './value-validation.js';
 export { prepareInstalledClosure, type ClosureOptions, type InstalledClosure } from './closure.js';
 export { createClosureRouting, type ClosureRouting, type ClosureRoutingOptions } from './closure-routing.js';
+export { normalizeCodeArtifact, type CodeArtifact } from './code-artifact.js';
+export { MAX_BUNDLE_BYTES, packCodeArtifact, unpackCodeArtifact, type PackCodeArtifactOptions } from './code-bundle.js';

@@ -62,6 +62,10 @@ export function admittedAgent(documentCanonical, admittedDigest) {
   if (digestOf(document) !== admittedDigest) throw new Error("agent-document-digest-mismatch");
   const inputSchema = document.inputSchema && typeof document.inputSchema === "object" ? document.inputSchema : null;
   return {
+    ...(Object.hasOwn(document, "codeArtifact") ? {
+      codeArtifact: document.codeArtifact, compositionId: document.compositionId,
+      runtimeReleaseDigest: document.runtimeReleaseDigest,
+    } : {}),
     prompt: document.prompt,
     // An empty list means the agent declares no tools; the runtime offers none.
     tools: Object.freeze([...document.tools]),

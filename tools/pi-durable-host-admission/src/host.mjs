@@ -6,7 +6,7 @@
  * by reusing the conversation storage. The adapter never owns model credentials.
  */
 import http from "node:http";
-import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join, resolve, sep } from "node:path";
 import { randomUUID } from "node:crypto";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
@@ -23,7 +23,9 @@ import { openPgStorage, pgReachable, releasePgStorage, clearPgStorageHandleCache
 import { openTurnLease } from "./turn-lease.mjs";
 import { startHeartbeat } from "./heartbeat.mjs";
 import { createStubModels, createTranscriptFaux } from "./model.mjs";
-import { admittedAgent, digestOf } from "./agent.mjs";
+import { admittedAgent, canonicalJson, digestOf } from "./agent.mjs";
+import { codeCatalog, installCode } from "./code-artifact.mjs";
+import { ArtifactError } from "./artifact-cache.mjs";
 import { collectArtifacts } from "./artifacts.mjs";
 import { validate } from "./schema-lite.mjs";
 import { redactCredentials, sanitize } from "./sanitize.mjs";
@@ -325,6 +327,20 @@ function acceptBody(runId, executionIdValue) {
   return body;
 }
 
+// Only the specific pre-accept rejection can be retried. This process cannot
+// attest to earlier attempts on other replicas; the dispatcher owns that fence.
+function rejectBeforeAccept(res, body, reason) {
+  if (body && typeof body.runId === "string" && UUID.test(body.runId) &&
+      !runs.has(body.runId) && !validateSubmit(body)) {
+    try {
+      lstatSync(metadataPath(body.runId));
+    } catch (error) {
+      if (error.code === "ENOENT") res.setHeader("X-Weaver-Run-Not-Accepted", body.runId);
+    }
+  }
+  return send(res, 503, reason);
+}
+
 function send(res, status, body) {
   const text = JSON.stringify(body);
   res.writeHead(status, { "content-type": "application/json", "content-length": Buffer.byteLength(text) });
@@ -353,7 +369,9 @@ function persist(run) {
     input: run.input,
     conversationId: run.conversationId ?? null,
     mcpServers: run.mcpServers,
+    cancelled: run.status === "cancelled",
     agent: run.agent ?? null,
+    agentVersionId: run.agentVersionId ?? null,
     artifactDigest: run.artifactDigest ?? null,
     deploymentRevisionId: run.deploymentRevisionId ?? null,
     resultSent: run.resultSent === true,
@@ -504,9 +522,23 @@ function validateSubmit(body) {
   if (!artifact.manifest || typeof artifact.manifest !== "object") return "artifact.manifest";
   if (body.agent !== undefined) {
     if (!body.agent || typeof body.agent !== "object" || Array.isArray(body.agent)) return "agent";
-    if (Object.keys(body.agent).some((key) => key !== "documentCanonical")) return "agent.keys";
+    if (Object.keys(body.agent).some((key) => !["documentCanonical", "codeArtifactDigest"].includes(key))) return "agent.keys";
     if (typeof body.agent.documentCanonical !== "string" || body.agent.documentCanonical.length === 0
             || Buffer.byteLength(body.agent.documentCanonical, "utf8") > 4 * 1024 * 1024) {
+      return "agent.documentCanonical";
+    }
+    // Older Hosts reject this sibling, so a rolling update cannot silently drop code.
+    try {
+      const doc = JSON.parse(body.agent.documentCanonical);
+      if (Object.hasOwn(doc, "codeArtifact")) {
+        if (!DIGEST.test(body.agent.codeArtifactDigest ?? "") || body.agent.codeArtifactDigest !== doc.codeArtifact?.digest) {
+          return "agent.codeArtifactDigest";
+        }
+        if (canonicalJson(doc) !== body.agent.documentCanonical || digestOf(doc) !== artifact.digest) {
+          return "agent.documentCanonical";
+        }
+      } else if (Object.hasOwn(body.agent, "codeArtifactDigest")) return "agent.codeArtifactDigest";
+    } catch {
       return "agent.documentCanonical";
     }
   }
@@ -705,7 +737,15 @@ function installWeaverLookupAdmission(registry, run, lookupAdmission) {
   }));
 }
 
+const inFlight = new Set();
+function requireActive(run) {
+  if (run.status === "cancelled") throw new Error("run-cancelled");
+}
+
 async function execute(run) {
+  inFlight.add(run.runId);
+  run.cancellation = new AbortController();
+  let codeHandle;
   try {
     // Conversation-scoped storage is what makes turn N+1 see turn N.
     const scope = run.conversationId ? `conversations/${run.conversationId}` : `runs/${run.runId}`;
@@ -725,7 +765,24 @@ async function execute(run) {
     const workspace = join(DATA_DIR, "workspaces", run.runId);
     mkdirSync(workspace, { recursive: true });
     // The admitted revision carries the execution policy; it bounds how long this run may take.
-    const policy = (await readAdmission(run.deploymentRevisionId))?.policy ?? null;
+    const receipt = await readAdmission(run.deploymentRevisionId);
+    requireActive(run);
+    const policy = receipt?.policy ?? null;
+    const registry = createRegistry();
+    if (receipt?.codeArtifactDigest || (agent && Object.hasOwn(agent, "codeArtifact"))) {
+      if (!agent?.codeArtifact || !receipt?.codeArtifactDigest ||
+          receipt.codeArtifactDigest !== agent.codeArtifact.digest ||
+          receipt.artifact?.digest !== run.artifactDigest ||
+          receipt.deploymentRevisionId !== run.deploymentRevisionId ||
+          receipt.agentVersionId !== run.agentVersionId ||
+          receipt.runtimeId !== RUNTIME_ID || receipt.hostStateLineageId !== HOST_LINEAGE ||
+          receipt.runtimeReleaseDigest !== RELEASE_DIGEST) {
+        throw new ArtifactError("artifact-binding-mismatch");
+      }
+      codeHandle = await installCode(registry, agent, installedAgentTools(), run.cancellation.signal);
+      appendEvent(run, "agent.artifact.loaded", codeHandle.evidence);
+      requireActive(run);
+    }
     // A shared journal is what lets any replica continue a conversation. With a storage URL the
     // journal lives in PostgreSQL; without one the host keeps the single-file SQLite journal that
     // only the pod holding the volume can read.
@@ -745,12 +802,12 @@ async function execute(run) {
     if (STORAGE_URL && run.conversationId) {
       run.releaseStorage = () => releasePgStorage(STORAGE_URL, { prefix: conversationPrefix(run.conversationId) });
     }
-    const registry = createRegistry();
     // The agent's tool list bounds what the model can reach; an empty list means none.
     // 只传 { runId }；是否发送由 WEAVER_MCP_SEND_RUN_ID 的 id=url 绑定决定。
     // 恢复 execute() 走同一调用：纯 id 或 URL 对不上默认不发头。不要改回位置参数。
     // onAudit 只入队已被尝试的 Weaver 边界决定；发现期过滤走 scope，不写成 denied。
     // 传输不得 await：审计 POST 失败不能把已成功的 tools/call 变成模型可见失败。
+    requireActive(run);
     let authorizationScope;
     let lookupAdmission;
     const mcpCount = await registerMcpTools(registry, run.mcpServers, agent?.tools, {
@@ -776,6 +833,7 @@ async function execute(run) {
     });
     // 查找接缝只消费结构化 toolCall 名；无权工具仍不注册、不进入 ALL_TOOLS
     installWeaverLookupAdmission(registry, run, lookupAdmission);
+    requireActive(run);
     const { models, modelRef } = buildModels(mcpCount);
     const sandbox = new CodemodeSandbox({ timeoutMs: 60_000 });
     registry.install(createCodemodeExtension({ sandbox, models: false }));
@@ -803,6 +861,7 @@ async function execute(run) {
     // conversation is resolved through a mapping instead of being implied by the storage file.
     const conversation = await harness.root(ctx, agentChange);
     // Idempotent; schedules any task a previous process left unfinished.
+    requireActive(run);
     harness.resume();
     run.harness = harness;
     run.conversation = conversation;
@@ -814,11 +873,16 @@ async function execute(run) {
     });
     // Deliver liveness before generation so a crash mid-run is observable.
     await flush(run);
+    requireActive(run);
     const submission = await conversation.submit(
       { type: "input", content: textInput(run.input), requestId: run.runId },
       ctx,
     );
     run.submission = submission;
+    if (run.status === "cancelled") {
+      await submission.abort(ctx).catch(() => {});
+      requireActive(run);
+    }
     const settled = await waitWithinBudget(submission, policy, ctx);
     if (settled === BUDGET_EXCEEDED) {
       throw new Error(`run-budget-exceeded:${policy.timeoutMs}ms`);
@@ -830,6 +894,7 @@ async function execute(run) {
     const output = settled.status === "done" ? answerText(answerEntry) : undefined;
     // Usage is per Run: pi-durable keeps it on the assistant entry it settled with.
     const usage = usageOf(answerEntry);
+    requireActive(run);
     run.status = settled.status === "done" ? "succeeded" : "failed";
     // A model can echo a credential from its context or a tool result; redact before the
     // output leaves the host, and say so rather than silently rewriting it.
@@ -854,6 +919,14 @@ async function execute(run) {
     await flush(run);
     persist(run);
   } catch (failure) {
+    if (run.status === "cancelled") {
+      run.result = { runId: run.runId, sessionId: run.executionId, outcome: "cancelled",
+        completedAt: new Date().toISOString(), summary: "run-cancelled", artifacts: [] };
+      appendEvent(run, "run.cancelled", { status: run.status });
+      await flush(run).catch(() => {});
+      persist(run);
+      return;
+    }
     // A run that fails silently is unoperable; keep the sanitized reason on stderr.
     console.error(JSON.stringify({ runId: run.runId, failure: sanitize(failure?.message ?? failure) }));
     run.status = "failed";
@@ -869,12 +942,14 @@ async function execute(run) {
     await flush(run).catch(() => {});
     persist(run);
   } finally {
+    if (codeHandle) await codeHandle.release().catch(() => {});
     // The next turn of this conversation, on this replica or another, waits for this release.
     if (run.releaseTurn) await run.releaseTurn().catch(() => {});
     // R3：默认靠 LRU/idle TTL 复用句柄；仅当显式 WEAVER_STORAGE_RELEASE_ON_TURN=1 时每轮释放
     if (process.env.WEAVER_STORAGE_RELEASE_ON_TURN === "1" && run.releaseStorage) {
       await run.releaseStorage().catch(() => {});
     }
+    inFlight.delete(run.runId);
   }
 }
 
@@ -935,9 +1010,10 @@ const server = http.createServer(async (req, res) => {
       // Ready means "can serve a turn": a replica that cannot reach the shared journal must be
       // taken out of the Service instead of accepting work it cannot finish.
       const storage = STORAGE_URL ? await pgReachable(STORAGE_URL) : true;
-      const ready = readiness === "ready" && storage;
+      const release = !process.env.WEAVER_ARTIFACT_APPROVALS || DIGEST.test(RELEASE_DIGEST ?? "");
+      const ready = readiness === "ready" && storage && release;
       return send(res, ready ? 200 : 503, {
-        status: ready ? readiness : (storage ? readiness : "storage-unavailable"),
+        status: !release ? "release-unavailable" : (storage ? readiness : "storage-unavailable"),
         storage: STORAGE_URL ? (storage ? "shared" : "unreachable") : "local",
         runtimeId: RUNTIME_ID,
         modelMode: MODEL_MODE,
@@ -952,13 +1028,19 @@ const server = http.createServer(async (req, res) => {
       return send(res, 401, { code: "unauthorized" });
     }
     if (req.method === "POST" && url.pathname === "/runtime/v1/runs") {
-      if (readiness !== "ready") {
-        // Draining or still recovering: never admit new work on this process.
-        return send(res, 503, { code: "runtime-not-ready", status: readiness });
-      }
       const body = await readJson(req).catch(() => null);
+      if (readiness !== "ready") {
+        return rejectBeforeAccept(res, body, { code: "runtime-not-ready", status: readiness });
+      }
       const invalid = validateSubmit(body);
       if (invalid) return send(res, 422, { code: "invalid-run-submit", field: invalid });
+      if (body.agent?.codeArtifactDigest) {
+        const doc = JSON.parse(body.agent.documentCanonical);
+        if (!codeCatalog().approvedCodeArtifactDigests?.includes(body.agent.codeArtifactDigest) || !DIGEST.test(RELEASE_DIGEST ?? "") ||
+            doc.runtimeReleaseDigest !== RELEASE_DIGEST || body.runtimeId !== RUNTIME_ID) {
+          return rejectBeforeAccept(res, body, { code: "artifact-incompatible" });
+        }
+      }
       const existing = runs.get(body.runId);
       if (existing) {
         // Duplicate submission keeps the original execution identity.
@@ -972,6 +1054,7 @@ const server = http.createServer(async (req, res) => {
         conversationId: body.conversationId ?? body.input?.conversationId ?? null,
         mcpServers: body.mcpServers ?? [],
         agent: body.agent ?? null,
+        agentVersionId: body.agentVersionId,
         artifactDigest: body.artifact?.digest ?? null,
         deploymentRevisionId: body.deploymentRevisionId ?? null,
         status: "queued",
@@ -987,11 +1070,38 @@ const server = http.createServer(async (req, res) => {
     }
     if (req.method === "POST" && url.pathname === "/runtime/v1/admission") {
       const bundle = await readJson(req).catch(() => null);
+      if (readiness !== "ready") return send(res, 503, { code: "runtime-not-ready" });
       const invalid = validateAdmissionBundle(bundle);
       if (invalid) return send(res, 422, { code: "invalid-admission-bundle", field: invalid });
-      const receipt = admissionReceipt(bundle);
-      const canonical = await persistAdmission(receipt.deploymentRevisionId, receipt);
-      return send(res, 200, canonical);
+      const admissionId = Symbol("admission");
+      inFlight.add(admissionId);
+      try {
+        const receipt = admissionReceipt(bundle);
+        delete receipt.codeArtifactDigest;
+        try {
+          const document = JSON.parse(bundle.artifactDocumentCanonical);
+          if (Object.hasOwn(document, "codeArtifact")) {
+            const agent = admittedAgent(bundle.artifactDocumentCanonical, bundle.artifact?.digest);
+            if (!DIGEST.test(RELEASE_DIGEST ?? "") || canonicalJson(document) !== bundle.artifactDocumentCanonical ||
+                bundle.runtimeReleaseDigest !== agent.runtimeReleaseDigest ||
+                bundle.compositionId !== agent.compositionId || !UUID.test(bundle.deploymentRevisionId)) {
+              throw new ArtifactError("artifact-binding-mismatch");
+            }
+            const check = await installCode(createRegistry(), agent, installedAgentTools());
+            await check.release();
+            receipt.codeArtifactDigest = agent.codeArtifact.digest;
+          }
+        } catch (error) {
+          const code = error instanceof ArtifactError ? error.message : "artifact-document-invalid";
+          const temporary = ["artifact-unavailable", "artifact-cache-full", "artifact-cache-busy", "artifact-authorization-failed"].includes(code);
+          return send(res, temporary ? 503 : 422, { code });
+        }
+        if (readiness !== "ready") return send(res, 503, { code: "runtime-not-ready" });
+        const canonical = await persistAdmission(receipt.deploymentRevisionId, receipt);
+        return send(res, 200, canonical);
+      } finally {
+        inFlight.delete(admissionId);
+      }
     }
     const admissionMatch = url.pathname.match(/^\/runtime\/v1\/admission\/([0-9a-f-]{36})$/);
     if (req.method === "GET" && admissionMatch) {
@@ -1010,6 +1120,7 @@ const server = http.createServer(async (req, res) => {
           ? [{
               runtimeReleaseDigest: RELEASE_DIGEST,
               compositionId: process.env.WEAVER_COMPOSITION_ID ?? "pi-durable-standard",
+              ...codeCatalog(),
               tools: installedAgentTools(),
               requiredTools: installedAgentTools(),
               policies: [{
@@ -1055,12 +1166,16 @@ const server = http.createServer(async (req, res) => {
         return run.result ? send(res, 200, run.result) : send(res, 404, { code: "result-not-ready" });
       }
       if (req.method === "POST" && suffix === "/cancel") {
-        try {
-          await run.submission?.abort(ctx);
-        } catch {
-          // A settled submission is not cancellable; the recorded result wins.
+        if (!run.result) {
+          run.status = "cancelled";
+          run.cancellation?.abort();
+          persist(run);
+          try {
+            await run.submission?.abort(ctx);
+          } catch {
+            // The request is already recorded while the pending submission settles.
+          }
         }
-        run.status = "cancelled";
         return send(res, 202, { runId: run.runId, status: run.status });
       }
     }
@@ -1149,6 +1264,7 @@ async function recover() {
     const run = {
       runId: meta.runId,
       agent: meta.agent ?? null,
+      agentVersionId: meta.agentVersionId ?? null,
       artifactDigest: meta.artifactDigest ?? null,
       deploymentRevisionId: meta.deploymentRevisionId ?? null,
       executionId: executionId(meta.runId),
@@ -1156,7 +1272,7 @@ async function recover() {
       input: meta.input,
       conversationId: meta.conversationId ?? null,
       mcpServers: meta.mcpServers ?? [],
-      status: "queued",
+      status: meta.cancelled ? "cancelled" : "queued",
       events: [],
       flushed: 0,
       resumed: true,
@@ -1176,6 +1292,7 @@ HOST_LINEAGE = await resolveHostLineage();
 
 server.listen(PORT, BIND_HOST, async () => {
   const recovered = await recover();
+  if (readiness === "draining") return;
   readiness = "ready";
   // Tell the platform this runtime exists and is alive; without it every pi-durable runtime shows
   // as unknown in the console and counts as offline.
@@ -1184,7 +1301,7 @@ server.listen(PORT, BIND_HOST, async () => {
     runtimeInstanceId: RUNTIME_INSTANCE_ID, adapterVersion: ADAPTER_VERSION, capabilities: CAPABILITIES,
     onError: (failure) => console.error(JSON.stringify({ heartbeat: sanitize(failure?.message ?? failure) })),
   });
-  console.log(JSON.stringify({ listening: PORT, bind: BIND_HOST, modelMode: MODEL_MODE,
+  console.log(JSON.stringify({ listening: server.address().port, bind: BIND_HOST, modelMode: MODEL_MODE,
     runtimeId: RUNTIME_ID, recovered, releaseDigest: RELEASE_DIGEST, hostStateLineageId: HOST_LINEAGE }));
 });
 
@@ -1196,8 +1313,21 @@ for (const signal of ["SIGTERM", "SIGINT"]) {
     readiness = "draining";
     // Stop claiming liveness once this process stops accepting work.
     stopHeartbeat();
-    // 会话结束/进程退出：释放进程内 storage 句柄（R3）
-    void clearPgStorageHandleCache().catch(() => undefined);
-    setTimeout(() => process.exit(0), 2000).unref();
+    // Keep callbacks, leases and storage alive until the last accepted run settles.
+    const configured = Number(process.env.WEAVER_HOST_DRAIN_MS);
+    const budget = Number.isSafeInteger(configured) && configured >= 2000 ? configured : 25_000;
+    const deadline = Date.now() + budget;
+    const finish = () => {
+      if (inFlight.size && Date.now() < deadline) {
+        setTimeout(finish, 100);
+        return;
+      }
+      if (inFlight.size) {
+        console.error(JSON.stringify({ code: "DRAIN_TIMEOUT", inFlight: inFlight.size }));
+        process.exit(1);
+      }
+      void clearPgStorageHandleCache().catch(() => undefined).finally(() => process.exit(0));
+    };
+    setTimeout(finish, 2000);
   });
 }

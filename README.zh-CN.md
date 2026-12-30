@@ -69,6 +69,8 @@ runtime host 冒烟套件；真实模型多轮冒烟在配置凭据后加入）�
 
 ## 为什么是 Weaver
 
+受信的 Pi 工具扩展可以独立交付私有依赖。详见[独立制品的构建、准入、换副本验证和回退](docs/independent-agent-release.md)。该能力默认关闭。
+
 Weaver 和版本钉死的 Pi Runtime 已经提供了 Agent 底座：控制面（身份、不可变版本、Deployment、
 Run、会话）、执行面（Pi 模型会话：工具循环、continuation、code mode）和治理层（准入、策略、审计、
 恢复）。你可以在这之上构建业务 Agent——领域工具、prompt 和 schema——而不必重建这些层。它仍然是实验性预览，
@@ -118,7 +120,7 @@ Run、会话）、执行面（Pi 模型会话：工具循环、continuation、co
 
 - 按 runtime 划分的运行池，默认关闭：暖副本、HPA、空闲缩到 0 与唤醒、会话粘滞、PDB 处理。部署清单在
   `deploy/pi-durable-host`。
-- 多个 Agent 共用一个 runtime：每个 Agent 提交自己的 pnpm lockfile，Weaver 合并它们（不同版本可以共存，
+- 存量共享镜像模式下，每个 Agent 提交自己的 pnpm lockfile，Weaver 合并它们（不同版本可以共存，
   peer 依赖图冲突直接拒绝），`runtime-operator` 用 BuildKit 打出新的 runtime 镜像并滚动发布。每个 runtime
   都有自己的 Agent 目录。
 

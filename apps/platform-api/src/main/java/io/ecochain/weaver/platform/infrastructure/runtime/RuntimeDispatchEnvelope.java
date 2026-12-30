@@ -14,6 +14,14 @@ import io.ecochain.weaver.platform.application.runtime.RuntimeExecutionRequest;
 public final class RuntimeDispatchEnvelope {
     private RuntimeDispatchEnvelope() {}
 
+    /** A later 503 cannot disprove acceptance of an earlier HTTP body publication. */
+    public static boolean explicitlyNotAccepted(RuntimeExecutionRequest dispatch,
+                                                java.net.http.HttpResponse<?> response, int publications) {
+        return response.statusCode() == 503 && publications == 1 && dispatch.existingExecutionId() == null
+                && response.headers().allValues("X-Weaver-Run-Not-Accepted")
+                        .equals(java.util.List.of(dispatch.runId().toString()));
+    }
+
     public static ObjectNode body(ObjectMapper json, RuntimeExecutionRequest dispatch, String callbackBaseUrl)
             throws java.io.IOException {
         JsonNode manifest = json.readTree(dispatch.manifestJson());

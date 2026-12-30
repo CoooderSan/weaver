@@ -1,0 +1,219 @@
+/**
+ * Two real Pi Hosts, shared PostgreSQL, independent empty caches. Model,
+ * artifact store, callbacks and admission receipt store run only on loopback.
+ * Run with --docker (disposable PostgreSQL) or an explicit loopback WEAVER_TEST_PG_URL.
+ */
+import assert from "node:assert/strict";
+import { execFileSync, spawn } from "node:child_process";
+import { randomUUID } from "node:crypto";
+import { once } from "node:events";
+import { chmod, mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
+import { createServer } from "node:http";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
+import { fileURLToPath, URL } from "node:url";
+import pg from "pg";
+import { packCodeArtifact } from "../../packages/agent-release/lib/index.js";
+import { canonicalJson, digestOf } from "./src/agent.mjs";
+
+const compositionId = "fixture/v1";
+const runtimeReleaseDigest = "sha256:" + "1".repeat(64);
+const source = fileURLToPath(new URL("../../packages/agent-release/examples/agent-a", import.meta.url));
+const { bytes, codeArtifact } = await packCodeArtifact({
+  sourceRoot: source, rootPackage: source, entrypoint: "index.mjs", compositionId,
+  lockfile: join(source, "pnpm-lock.yaml"), workspacePackages: [{ directory: source, include: ["package.json", "index.mjs"] }],
+});
+const doc = { schemaVersion: 1, kind: "agent-data", runtimeReleaseDigest, compositionId, codeArtifact,
+  prompt: "Count colors", tools: ["color_count"], inputSchema: { type: "object" }, outputSchema: { type: "object" } };
+const binding = {
+  deploymentRevisionId: randomUUID(), agentVersionId: randomUUID(), runtimeId: randomUUID(),
+  artifact: { uri: "weaver-agent-data:" + digestOf(doc), digest: digestOf(doc),
+    manifest: { schemaVersion: 1, kind: doc.kind, runtimeReleaseDigest, compositionId } },
+};
+const conversationId = randomUUID();
+const hostStateLineageId = randomUUID();
+const token = randomUUID();
+const records = { downloads: 0, hydrations: 0, models: [], callbacks: [] };
+let receipt;
+let blockedDownload;
+const platform = createServer(async (req, res) => {
+  const chunks = [];
+  for await (const chunk of req) chunks.push(chunk);
+  const body = chunks.length ? JSON.parse(Buffer.concat(chunks)) : {};
+  const send = data => res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(data));
+  if (req.url === "/" + codeArtifact.digest.slice(7) + ".json") {
+    records.downloads++;
+    await blockedDownload;
+    return res.writeHead(200).end(bytes);
+  }
+  if (req.url.endsWith("/host-lineage")) return send({ hostStateLineageId });
+  if (req.url.endsWith("/admission-receipts/" + binding.deploymentRevisionId)) {
+    if (req.method === "POST") receipt = body;
+    else records.hydrations++;
+    return send(receipt);
+  }
+  if (req.url.endsWith("/chat/completions")) {
+    const { messages } = body;
+    records.models.push(messages);
+    const hasResult = messages.at(-1).role === "tool";
+    const delta = hasResult ? { role: "assistant", content: "verified" } : {
+      role: "assistant", tool_calls: [{ index: 0, id: "call" + records.models.length, type: "function",
+        function: { name: "color_count", arguments: JSON.stringify({ text: "\u001b[31mred\u001b[0m" }) } }],
+    };
+    res.writeHead(200, { "content-type": "text/event-stream" });
+    for (const choice of [{ delta, finish_reason: null }, { delta: {}, finish_reason: hasResult ? "stop" : "tool_calls" }]) {
+      res.write("data: " + JSON.stringify({ id: "1", object: "chat.completion.chunk", created: 1,
+        model: "loopback-1", choices: [{ index: 0, ...choice }] }) + "\n\n");
+    }
+    return res.end("data: [DONE]\n\n");
+  }
+  records.callbacks.push(body);
+  res.writeHead(204).end();
+});
+const docker = (...args) => execFileSync("docker", args, { encoding: "utf8", timeout: 30_000 }).trim();
+const name = "artifact_" + randomUUID().replaceAll("-", "");
+const root = await mkdtemp(join(tmpdir(), "weaver-artifact-"));
+const approvals = join(root, "approved");
+const children = new Set();
+let container;
+let admin;
+let created = false;
+async function clean(dir) {
+  await chmod(dir, 0o700);
+  for (const entry of await readdir(dir, { withFileTypes: true })) {
+    if (entry.isDirectory()) await clean(join(dir, entry.name));
+  }
+}
+async function waitFor(predicate) {
+  for (let i = 0; i < 300; i++) {
+    if (await predicate()) return;
+    await sleep(75);
+  }
+  throw new Error("artifact smoke timed out");
+}
+
+try {
+  let pgUrl = process.env.WEAVER_TEST_PG_URL;
+  if (process.argv.includes("--docker")) {
+    const password = randomUUID();
+    container = docker("run", "--rm", "-d", "-e", "POSTGRES_PASSWORD=" + password,
+      "-p", "127.0.0.1::5432", "postgres:16-alpine");
+    const port = docker("port", container, "5432/tcp").split(":").at(-1);
+    pgUrl = "postgresql://postgres:" + password + "@127.0.0.1:" + port + "/postgres";
+    await waitFor(() => {
+      try { return docker("exec", container, "pg_isready", "-h", "127.0.0.1", "-U", "postgres").includes("accepting connections"); }
+      catch { return false; }
+    });
+  }
+  assert.ok(pgUrl, "use --docker or set WEAVER_TEST_PG_URL for a local test database");
+  const url = new URL(pgUrl);
+  assert.ok(["localhost", "127.0.0.1", "[::1]"].includes(url.hostname) && !url.search);
+  admin = new pg.Client({ connectionString: pgUrl });
+  await admin.connect();
+  await admin.query("CREATE DATABASE " + name);
+  created = true;
+  url.pathname = "/" + name;
+  platform.listen(0, "127.0.0.1");
+  await once(platform, "listening");
+  const base = "http://127.0.0.1:" + platform.address().port;
+  await writeFile(approvals, codeArtifact.digest);
+  async function start(replica) {
+    const child = spawn(process.execPath, [fileURLToPath(new URL("src/host.mjs", import.meta.url))], {
+      env: {
+        PORT: "0", WEAVER_DATA_DIR: join(root, replica), WEAVER_MODEL_MODE: "loopback",
+        WEAVER_RUNTIME_ID: binding.runtimeId, WEAVER_PLATFORM_TOKEN: token,
+        WEAVER_PLATFORM_URL: base, WEAVER_LOOPBACK_BASE_URL: base + "/v1",
+        WEAVER_STORAGE_URL: url.href, WEAVER_RUNTIME_RELEASE_DIGEST: runtimeReleaseDigest,
+        WEAVER_COMPOSITION_ID: compositionId, WEAVER_COMPOSITION_TOOLS: "color_count",
+        WEAVER_ARTIFACT_BASE_URL: base + "/", WEAVER_ARTIFACT_APPROVALS: approvals,
+        WEAVER_ARTIFACT_CACHE_DIR: join(root, replica, "cache"),
+      }, stdio: ["ignore", "pipe", "pipe"],
+    });
+    children.add(child);
+    const [chunk] = await Promise.race([once(child.stdout, "data"), once(child, "exit")]);
+    const port = JSON.parse(String(chunk)).listening;
+    assert.ok(port);
+    return {
+      post: (action, data) => globalThis.fetch("http://127.0.0.1:" + port + "/runtime/v1/" + action, {
+        method: "POST", headers: { authorization: "Bearer " + token, "content-type": "application/json" },
+        body: JSON.stringify(data),
+      }),
+      stop: async () => {
+        child.kill("SIGTERM");
+        const [status] = await once(child, "exit");
+        assert.equal(status, 0);
+        children.delete(child);
+      },
+    };
+  }
+  const submit = async (host, text) => {
+    const runId = randomUUID();
+    const response = await host.post("runs", { ...binding, runId, conversationId, input: { text },
+      callbackBaseUrl: base, agent: { documentCanonical: canonicalJson(doc), codeArtifactDigest: codeArtifact.digest } });
+    assert.equal(response.status, 202);
+    return runId;
+  };
+  const result = async runId => {
+    const find = () => records.callbacks.find(x => x.runId === runId && x.outcome);
+    await waitFor(find);
+    return find();
+  };
+  const a = await start("A");
+  const admission = await a.post("admission", { ...binding, schemaVersion: 1, runtimeReleaseDigest, compositionId,
+    artifactDocumentCanonical: canonicalJson(doc), policy: { timeoutMs: 20000 }, expectedHostStateLineageId: hostStateLineageId,
+    requestDigest: "sha256:" + "e".repeat(64) });
+  assert.equal(admission.status, 200);
+  assert.equal((await admission.json()).codeArtifactDigest, codeArtifact.digest);
+  for (const agent of [
+    { documentCanonical: canonicalJson(doc) },
+    { documentCanonical: canonicalJson(doc), codeArtifactDigest: runtimeReleaseDigest },
+    { documentCanonical: canonicalJson({ ...doc, codeArtifact: null }), codeArtifactDigest: codeArtifact.digest },
+    { documentCanonical: "{}", codeArtifactDigest: codeArtifact.digest },
+  ]) {
+    const rejected = await a.post("runs", { ...binding, runId: randomUUID(), conversationId, input: {},
+      callbackBaseUrl: base, agent });
+    assert.equal(rejected.status, 422);
+  }
+  const first = await result(await submit(a, "ALPHA-314"));
+  assert.equal(first.outcome, "succeeded", first.summary);
+  await a.stop();
+  const b = await start("B");
+  const second = await result(await submit(b, "BRAVO-315"));
+  assert.equal(second.outcome, "succeeded", second.summary);
+  assert.equal(records.downloads, 2);
+  assert.equal(records.hydrations, 1);
+  assert.equal(records.models.length, 4);
+  assert.match(JSON.stringify(records.models[2]), /ALPHA-314/);
+  assert.match(JSON.stringify(records.models[2]), /BRAVO-315/);
+  for (const turn of [1, 3]) {
+    const output = records.models[turn].at(-1);
+    assert.equal(output.role, "tool");
+    assert.match(JSON.stringify(output.content), /count.{1,5}2/);
+    assert.match(JSON.stringify(output.content), /patternLength.{1,5}169/);
+  }
+  const evidence = records.callbacks.flatMap(x => x.events ?? []).filter(x => x.type === "agent.artifact.loaded");
+  assert.deepEqual(evidence.map(x => x.payload.digest), [codeArtifact.digest, codeArtifact.digest]);
+  await b.stop();
+  const c = await start("C");
+  let unblock;
+  blockedDownload = new Promise(resolve => { unblock = resolve; });
+  const id = await submit(c, "cancel during load");
+  await waitFor(() => records.downloads === 3);
+  const cancelled = await c.post("runs/" + id + "/cancel", {});
+  unblock();
+  assert.equal(cancelled.status, 202);
+  assert.equal((await result(id)).outcome, "cancelled");
+  assert.equal(records.models.length, 4);
+  console.log(JSON.stringify({ ok: true, crossReplica: true, originalDigest: codeArtifact.digest,
+    loadMs: evidence.map(x => x.payload.loadMs), cancelWhileLoading: true }));
+} finally {
+  for (const child of children) child.kill("SIGKILL");
+  platform.closeAllConnections();
+  platform.close();
+  if (created) await admin.query("DROP DATABASE " + name + " WITH (FORCE)").catch(() => {});
+  if (admin) await admin.end().catch(() => {});
+  if (container) docker("stop", "-t", "1", container);
+  await clean(root);
+  await rm(root, { recursive: true });
+}

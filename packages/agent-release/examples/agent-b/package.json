@@ -1,0 +1,13 @@
+{
+  "name": "color-agent-b",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "packageManager": "pnpm@9.15.4",
+  "dependencies": {
+    "ansi-regex": "6.4.0"
+  },
+  "devDependencies": {
+    "ms": "2.1.3"
+  }
+}

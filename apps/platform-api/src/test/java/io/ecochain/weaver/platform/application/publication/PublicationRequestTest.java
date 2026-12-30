@@ -7,6 +7,37 @@ import java.util.UUID;
 import static org.assertj.core.api.Assertions.*;
 
 class PublicationRequestTest {
+    @Test void externalCodeRequiresExactRuntimeApprovalAndClosedDescriptor() {
+        UUID agent = UUID.randomUUID();
+        var catalog = PublicationFixtures.catalog(UUID.randomUUID());
+        var descriptor = PublicationFixtures.withCodeArtifact(catalog);
+        var request = PublicationFixtures.request(catalog, "version-1", "report");
+        var definition = (ObjectNode) request.path("source").path("definition");
+        definition.set("codeArtifact", descriptor);
+        var approved = PublicationRequest.parse(agent, request.toString()).approve(catalog);
+        assertThat(WeaverCanonicalJson.parse(approved.canonical()).get("codeArtifact")).isEqualTo(descriptor);
+        descriptor.put("manifestDigest", "sha256:" + "f".repeat(64));
+        var changed = PublicationRequest.parse(agent, request.toString()).approve(catalog);
+        assertThat(approved.artifact().get("digest")).isNotEqualTo(changed.artifact().get("digest"));
+        for (String key : new String[]{"format", "platform", "harness", "harnessVersion", "nodeVersion",
+                "nodeModuleAbi", "digest", "manifestDigest", "url", "token"}) {
+            definition.set("codeArtifact", descriptor.deepCopy().put(key, "invalid"));
+            assertThatThrownBy(() -> PublicationRequest.parse(agent, request.toString()))
+                    .hasMessage("publication-invalid-request");
+        }
+        for (var incompatible : java.util.List.of(descriptor.deepCopy().put("platform", "linux-arm64"),
+                descriptor.deepCopy().put("nodeModuleAbi", "136"),
+                descriptor.deepCopy().put("digest", "sha256:" + "1".repeat(64)))) {
+            definition.set("codeArtifact", incompatible);
+            assertThatThrownBy(() -> PublicationRequest.parse(agent, request.toString()).approve(catalog))
+                    .hasMessage("publication-source-not-approved");
+        }
+        definition.set("codeArtifact", descriptor);
+        ((ObjectNode) catalog.path("compositions").get(0)).remove("codeArtifactTarget");
+        assertThatThrownBy(() -> PublicationRequest.parse(agent, request.toString()).approve(catalog))
+                .hasMessage("publication-source-not-approved");
+    }
+
     @Test void runCodeIsReservedExceptForAnExplicitPrebuiltOnlyArtifact() {
         UUID agent = UUID.randomUUID();
         var approvedCatalog = runCodeCatalog("prebuilt-only");

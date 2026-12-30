@@ -31,13 +31,15 @@ operator 轮询。`after` 是上一批最后一条的 `id`，首次 `0`。`items
 }
 ```
 
-operator 仍保留 `POST /lock.changed` 作手工触发，Weaver 不会打这条。
+Operator 对每页有效事件读取一次 latest，只为当前待构建摘要创建 Job。重试 Job 按 buildAttempts 增加后缀，避免原 Job 仍在退出时吞掉重试。在第三次失败后停止自动重试。重启从头读取，只有 ready 且与当前摘要及版本同时匹配的 lock.updated 可以修改 Deployment。
+
+Operator 保留 `POST /lock.changed` 作手工触发。旧 Builder 发来的 `POST /build-report` 仅确认接收并返回 `rolled=false`，不会修改 Deployment。升级时先更新 Operator，避免旧 Builder 绕过控制面。
 
 ## GET /internal/v1/lockfiles/latest
 
 builder 拉当前 lock 全文。`content` / `stateDigest` 永远是当前并集。
 
-`lockVersion`：当前 digest 尚未 ready 则为 `null`。线上可用版本看 `lastReadyLockVersion`，不要把 0 当“还没制品”。
+`lockVersion`：当前 digest 尚未 ready 则为 `null`。lastReadyLockVersion 指最近一次作为当前目标构建成功的版本，尚未有成功目标时为空。该字段不能证明集群已经上线。
 
 ```json
 {
@@ -80,7 +82,7 @@ builder 回报。**不要带 `lockVersion`**，版本由 Weaver 的 `lock_versio
 
 `ROLL_TIMEOUT` / `DRAIN_TIMEOUT` 是 operator 滚动错误，不进 `/builds`。
 
-回传时若当前 latest 的 `stateDigest` 与本次 Job 不同，跳过回报；operator 下一轮 `lock.changed` 再补。
+Builder 开工前遇到过期、已 ready 或重试耗尽的摘要会跳过安装。构建过程中若目标发生变化，旧任务仍向 Weaver 回报。迟到成功只记录可查的历史 lockVersion，不发 lock.updated，不推进 lastReadyLockVersion。新目标仍处于 pending 时补发一次 lock.changed。新目标已 ready 或 failed 时保留其状态和重试次数。
 
 ## 运行时镜像
 

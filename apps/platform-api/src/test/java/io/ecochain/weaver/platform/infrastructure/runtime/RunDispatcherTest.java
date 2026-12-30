@@ -186,6 +186,8 @@ class RunDispatcherTest {
 
         dispatcher.process(work(eventId, runId, "run.dispatch", "{}", 5, 1));
 
+        verify(admission).settle(new RuntimeAdmissionGate.Capability(claimed.runtimeId(), runId, 3, 1),
+                RuntimeAdmissionGate.Settlement.RETRY_BEFORE_SIDE_EFFECT);
         verify(outbox).retry(eventId, owner, 5, NOW.plusSeconds(2));
         verify(outbox, never()).publish(eventId, owner, 5, NOW);
     }

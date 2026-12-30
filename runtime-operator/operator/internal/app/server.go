@@ -113,25 +113,22 @@ func (s *Server) buildReport(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "stateDigest must be sha256:<64 hex>", http.StatusBadRequest)
 		return
 	}
-	if report.BuildStatus != contract.StatusOK && report.BuildStatus != contract.StatusReady {
-		s.log.Info("build not ok, skip roll", "status", report.BuildStatus, "digest", report.StateDigest)
-		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "rolled": false})
-		return
-	}
-	if report.ImageRef == "" {
-		http.Error(w, "imageRef required when buildStatus is ready", http.StatusBadRequest)
-		return
-	}
-	if err := s.pinRuntime(r.Context(), report.ImageRef); err != nil {
-		s.log.Error("pin runtime image", "err", err, "image", report.ImageRef)
-		http.Error(w, err.Error(), http.StatusInternalServerError)
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "rolled": true, "imageRef": report.ImageRef})
+	// Kept for old builders during rollout. Only the leader consuming an
+	// authoritative lock.updated event may change the runtime image.
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "rolled": false})
 }
 
 func (s *Server) ensureJob(ctx context.Context, digest string) (name string, created bool, err error) {
+	return s.ensureAttempt(ctx, digest, 0)
+}
+
+func (s *Server) ensureAttempt(ctx context.Context, digest string, attempt int) (name string, created bool, err error) {
 	name = JobName(digest)
+	// The failed builder can report before its Job is marked failed. Use a
+	// distinct idempotent name per control-plane attempt to avoid losing retries.
+	if attempt > 0 {
+		name = fmt.Sprintf("%s-r%d", name, attempt)
+	}
 	key := types.NamespacedName{Namespace: s.cfg.Namespace, Name: name}
 	var existing batchv1.Job
 	err = s.kube.Get(ctx, key, &existing)
@@ -264,6 +261,14 @@ func (s *Server) pinRuntime(ctx context.Context, imageRef string) error {
 	var dep appsv1.Deployment
 	if err := s.kube.Get(ctx, types.NamespacedName{Namespace: s.cfg.Namespace, Name: s.cfg.RuntimeDeployment}, &dep); err != nil {
 		return err
+	}
+	for i, container := range dep.Spec.Template.Spec.Containers {
+		if (s.cfg.RuntimeContainer == "" && i == 0) || container.Name == s.cfg.RuntimeContainer {
+			if container.Image == imageRef {
+				return nil
+			}
+			break
+		}
 	}
 	if !setContainerImage(&dep, s.cfg.RuntimeContainer, imageRef) {
 		return fmt.Errorf("deployment %s has no container %q", s.cfg.RuntimeDeployment, s.cfg.RuntimeContainer)

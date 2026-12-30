@@ -26,7 +26,7 @@ flowchart LR
 | builder | `builder/` | 一次性 Job：拉 latest、frozen install、rootless BuildKit 打镜像、push、向 Weaver `/builds` 回报。跑完退出。 |
 | Runtime | 集群里已有 Deployment | 跑 `latest@sha256`。HPA 扩出来的 Pod 拉当前 digest，进来 Ready，不再安装。 |
 
-lock 全文只在 Weaver 和 builder 之间走，不进 operator，不进 ConfigMap / git。
+Operator 读取 latest 核对状态，不保存或转发 lock 正文。Builder 直接从 Weaver 拉取构建输入。
 
 ## 流程
 
@@ -36,14 +36,14 @@ lock 全文只在 Weaver 和 builder 之间走，不进 operator，不进 Config
 4. builder → Weaver：`GET /internal/v1/lockfiles/latest`，按 `content` frozen install。digest 与 Job 不一致则跳过。
 5. builder 用 rootless BuildKit（`buildctl-daemonless.sh`）打运行时镜像：只含运行时 + 依赖，不含 smoke、不含 lockfile。push 到同一个镜像名。
 6. builder → Weaver：`POST /internal/v1/lockfiles/builds`，成功 `buildStatus=ready` + `imageRef`，失败 `failed` + `BUILD_FAILED` / `PUSH_FAILED`。**不带 `lockVersion`**。
-7. Weaver 赋版本后发 `lock.updated`。operator 把 Runtime Deployment 镜像钉成 `imageRef`（`latest@sha256:<digest>`）。失败不升版本，线上继续旧镜像。
-8. 构建期间又有注册：回传后对比当前 latest 的 `stateDigest`，不一致再补一次 Job。
+7. 只有当前摘要成功时，Weaver 赋版本后发 `lock.updated`。Operator 比对版本及摘要后才更新 Deployment，失败不升版本。
+8. 迟到成功只保存历史版本，仍待构建的当前目标补发 lock.changed。Operator 在执行前核对 latest，过期事件不触发构建或滚动。
 9. 有 Deployment 则 maxSurge 起新 Pod。旧 Pod 有会话不杀、无会话退出；drain 30min 超时 `DRAIN_TIMEOUT`，保留旧 Pod。
 10. 历史 digest 保留 3 个，无引用再 GC。回滚：重发旧 `lockVersion`（指向已有镜像，不重建）。
 
 `lockVersion` 只由 Weaver 在构建成功后赋。operator 自己的滚动错误是 `ROLL_TIMEOUT` / `DRAIN_TIMEOUT`，不回调成构建失败。
 
-`POST /lock.changed` 和 `POST /build-report` 仍在 operator 上，给手工触发和 Job 侧钉镜像兜底；SSOT 是 events + `/builds`。
+`POST /lock.changed` 保留手工触发。`POST /build-report` 仅对旧 Builder 返回兼容确认。镜像变更由选主轮询控制面事件驱动。
 
 ## 已定约束
 

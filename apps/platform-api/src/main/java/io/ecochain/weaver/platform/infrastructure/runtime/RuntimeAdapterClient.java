@@ -70,6 +70,9 @@ public class RuntimeAdapterClient implements RuntimeRunGateway {
                 if (dispatch.conversationId() != null && response.statusCode() >= 500) {
                     sticky.clearForRebind(dispatch.conversationId());
                 }
+                if (RuntimeDispatchEnvelope.explicitlyNotAccepted(dispatch, response, publications.get())) {
+                    throw new SubmitNotAcceptedException();
+                }
                 throw new RetryableRuntimeException("Runtime rejected submit with HTTP " + response.statusCode());
             }
             JsonNode accepted = json.readTree(response.body());
@@ -88,7 +91,7 @@ public class RuntimeAdapterClient implements RuntimeRunGateway {
             } catch (IllegalArgumentException invalidIdentity) {
                 throw new RetryableRuntimeException("Runtime returned an invalid acceptance identity");
             }
-        } catch (SubmitRejectedException | RetryableRuntimeException failure) {
+        } catch (SubmitNotAcceptedException | SubmitRejectedException | RetryableRuntimeException failure) {
             throw failure;
         } catch (Exception failure) {
             if (failure instanceof InterruptedException) Thread.currentThread().interrupt();

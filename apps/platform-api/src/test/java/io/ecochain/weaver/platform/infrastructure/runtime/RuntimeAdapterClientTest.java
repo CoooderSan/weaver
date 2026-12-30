@@ -5,6 +5,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.sun.net.httpserver.HttpServer;
 import io.ecochain.weaver.platform.domain.model.Run;
 import io.ecochain.weaver.platform.application.pool.ConversationStickyService;
+import io.ecochain.weaver.platform.application.publication.PublicationFixtures;
 import io.ecochain.weaver.platform.application.runtime.RuntimeBindingAuthority;
 import io.ecochain.weaver.platform.application.runtime.RuntimeExecutionRequest;
 import io.ecochain.weaver.platform.application.runtime.RuntimeRunGateway;
@@ -59,6 +60,40 @@ class RuntimeAdapterClientTest {
 
             assertThatThrownBy(() -> client.submit(data, Duration.ofSeconds(2)))
                     .isInstanceOf(RuntimeAdapterClient.RetryableRuntimeException.class);
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void bindsCodeDigestOnlyForExternalArtifacts(boolean code) throws Exception {
+        ObjectMapper json = new ObjectMapper();
+        UUID runtime = UUID.randomUUID();
+        UUID run = UUID.randomUUID();
+        var approved = PublicationFixtures.approved(runtime, code);
+        var received = new AtomicReference<JsonNode>();
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/runtime/v1/runs", exchange -> {
+            received.set(json.readTree(exchange.getRequestBody()).get("agent"));
+            byte[] response = json.writeValueAsBytes(new RuntimeAcceptance(run, "example"));
+            exchange.sendResponseHeaders(202, response.length);
+            exchange.getResponseBody().write(response);
+            exchange.close();
+        });
+        server.start();
+        try {
+            RuntimeAdapterClient client = new RuntimeAdapterClient(json, STICKY, "platform-only",
+                    URI.create("https://platform.example"), Duration.ofSeconds(1));
+            var request = new RuntimeExecutionRequest(run, UUID.randomUUID(), UUID.randomUUID(), runtime,
+                    "{}", "http://127.0.0.1:" + server.getAddress().getPort(),
+                    approved.artifact().path("uri").asText(), approved.artifact().path("digest").asText(),
+                    approved.artifact().path("manifest").toString(), "{}", 0, 1, null,
+                    RuntimeBindingAuthority.GATEWAY, null, null, approved.canonical());
+            client.submit(request, Duration.ofSeconds(2));
+            assertThat(received.get().path("documentCanonical").asText()).isEqualTo(approved.canonical());
+            assertThat(received.get().has("codeArtifactDigest")).isEqualTo(code);
+            if (code) assertThat(received.get().path("codeArtifactDigest").asText()).isEqualTo(PublicationFixtures.BUNDLE);
         } finally {
             server.stop(0);
         }
@@ -178,6 +213,37 @@ class RuntimeAdapterClientTest {
 
     private record RuntimeAcceptance(UUID runId, String sessionId) {}
 
+    @ParameterizedTest
+    @ValueSource(strings = {"exact", "wrong-run", "duplicate", "wrong-status"})
+    void onlyAnExplicitSingleTemporaryRefusalAllowsRebinding(String mode) throws Exception {
+        UUID runId = UUID.randomUUID();
+        UUID conversation = UUID.randomUUID();
+        var sticky = mock(ConversationStickyService.class);
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/runtime/v1/runs", exchange -> {
+            exchange.getRequestBody().readAllBytes();
+            String name = "X-Weaver-Run-Not-Accepted";
+            exchange.getResponseHeaders().add(name, mode.equals("wrong-run") ? UUID.randomUUID().toString() : runId.toString());
+            if (mode.equals("duplicate")) exchange.getResponseHeaders().add(name, runId.toString());
+            exchange.sendResponseHeaders(mode.equals("wrong-status") ? 500 : 503, -1);
+            exchange.close();
+        });
+        server.start();
+        try {
+            var data = new RuntimeExecutionRequest(runId, UUID.randomUUID(), UUID.randomUUID(), UUID.randomUUID(),
+                    "{}", "http://127.0.0.1:" + server.getAddress().getPort(), "fixture", "sha256:" + "a".repeat(64),
+                    "{}", "{}", 0, 1, null, RuntimeBindingAuthority.GATEWAY, null, conversation);
+            var client = new RuntimeAdapterClient(new ObjectMapper(), sticky, "platform-only",
+                    URI.create("https://platform.example"), Duration.ofSeconds(1));
+            assertThatThrownBy(() -> client.submit(data, Duration.ofSeconds(2)))
+                    .isInstanceOf(mode.equals("exact") ? RuntimeRunGateway.SubmitNotAcceptedException.class
+                            : RuntimeAdapterClient.RetryableRuntimeException.class);
+            org.mockito.Mockito.verify(sticky).clearForRebind(conversation);
+        } finally {
+            server.stop(0);
+        }
+    }
+
     @Test
     @SuppressWarnings("unchecked")
     void internalBodyReplayMakesEven422AmbiguousAndPreservesContentLength() throws Exception {
@@ -208,6 +274,12 @@ class RuntimeAdapterClientTest {
         assertThatThrownBy(() -> client.submit(data, Duration.ofSeconds(1)))
                 .isInstanceOf(RuntimeAdapterClient.RetryableRuntimeException.class)
                 .hasMessage("Runtime rejected submit with HTTP 422");
+        org.mockito.Mockito.when(response.statusCode()).thenReturn(503);
+        org.mockito.Mockito.when(response.headers()).thenReturn(java.net.http.HttpHeaders.of(
+                java.util.Map.of("X-Weaver-Run-Not-Accepted", java.util.List.of(run.id().toString())), (k, v) -> true));
+        assertThatThrownBy(() -> client.submit(data, Duration.ofSeconds(1)))
+                .isInstanceOf(RuntimeAdapterClient.RetryableRuntimeException.class)
+                .hasMessage("Runtime rejected submit with HTTP 503");
     }
 
     @Test

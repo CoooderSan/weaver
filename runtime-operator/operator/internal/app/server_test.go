@@ -100,7 +100,7 @@ func TestLockChangedRecreatesFailedJob(t *testing.T) {
 	}
 }
 
-func TestBuildReportPinsDeployment(t *testing.T) {
+func TestLegacyBuildReportCannotPinDeployment(t *testing.T) {
 	s, kube := testServer(t)
 	image := "registry.example/weaver-runtime@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
 	body, _ := json.Marshal(contract.BuildReport{
@@ -118,7 +118,7 @@ func TestBuildReportPinsDeployment(t *testing.T) {
 	if err := kube.Get(t.Context(), types.NamespacedName{Namespace: "weaver", Name: "weaver-runtime"}, &dep); err != nil {
 		t.Fatal(err)
 	}
-	if got := dep.Spec.Template.Spec.Containers[0].Image; got != image {
+	if got := dep.Spec.Template.Spec.Containers[0].Image; got != "registry.example/weaver-runtime:old" {
 		t.Fatalf("image %s", got)
 	}
 }

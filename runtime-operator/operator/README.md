@@ -6,7 +6,7 @@
 |------|------|------|
 | GET | `/healthz` | 探活（进程）；集群探针走 Manager `:8081` |
 | POST | `/lock.changed` | 手工按 `stateDigest` 起 Job（Weaver 不打这条） |
-| POST | `/build-report` | builder 兜底钉镜像；`ok`/`ready` 钉，失败不滚 |
+| POST | `/build-report` | 旧 Builder 兼容确认，始终返回 rolled=false，不修改镜像 |
 
 builder Job 按 rootless BuildKit 起：uid 1000、`BUILDKITD_FLAGS=--oci-worker-no-process-sandbox`、seccomp/AppArmor Unconfined。还没有 CRD / Job Reconcile。drain 未做。
 

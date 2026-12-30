@@ -147,6 +147,10 @@ public final class PiRuntimeHttpTransport implements RuntimeRunGateway {
             }
             HttpRequest request = requestBuilder.build();
             HttpResponse<InputStream> response = http.send(request, HttpResponse.BodyHandlers.ofInputStream());
+            if (RuntimeDispatchEnvelope.explicitlyNotAccepted(dispatch, response, publications.get())) {
+                response.body().close();
+                throw new SubmitNotAcceptedException();
+            }
             if (response.statusCode() == 422 && publications.get() == 1) {
                 response.body().close();
                 throw new SubmitRejectedException();
@@ -160,7 +164,7 @@ public final class PiRuntimeHttpTransport implements RuntimeRunGateway {
             } catch (IllegalArgumentException invalid) {
                 throw new IllegalStateException("Pi host returned an invalid acceptance identity", invalid);
             }
-        } catch (SubmitRejectedException failure) {
+        } catch (SubmitNotAcceptedException | SubmitRejectedException failure) {
             throw failure;
         } catch (Exception failure) {
             if (failure instanceof InterruptedException) Thread.currentThread().interrupt();

@@ -80,3 +80,23 @@ describe('publication structural contracts (approval and bounded Agent-data sema
     expect(Object.keys(operation?.responses ?? {})).toEqual(expect.arrayContaining(['200', '201', '400', '409', '422', '503']));
   });
 });
+
+it('binds prebuilt code by exact hashes without granting caller-selected download URLs', async () => {
+  const schema = JSON.parse(await readFile(resolve(import.meta.dirname, '../../../contracts/platform/schemas/platform-api.schema.json'), 'utf8')) as { $id: string };
+  const ajv = new Ajv2020Module.default({ strict: true });
+  addFormatsModule.default(ajv);
+  ajv.addSchema(schema);
+  const validate = ajv.getSchema(`${schema.$id}#/$defs/CreateAgentPublicationRequest`);
+  const descriptor = { format: 'weaver-node-v1', harness: 'pi-durable', harnessVersion: '1.3.0',
+    nodeVersion: '24.20.0', nodeModuleAbi: '137', platform: 'linux-x64', digest, manifestDigest: digest };
+  const publication = (codeArtifact: unknown) => ({ version: 'code-1', source: {
+    ...declarative, definition: { ...definition, codeArtifact },
+  } });
+  for (const code of [descriptor, null, { ...descriptor, uri: 'https://example.invalid' },
+    { ...descriptor, digest: 'invalid' }, { ...descriptor, platform: 'linux-unknown' },
+    { ...descriptor, nodeModuleAbi: 137 }, { ...descriptor, harnessVersion: '1.*' }]) {
+    const valid = code === descriptor;
+    expect(validate?.(publication(code))).toBe(valid);
+    expect(CreateAgentPublicationRequestSchema.safeParse(publication(code)).success).toBe(valid);
+  }
+});

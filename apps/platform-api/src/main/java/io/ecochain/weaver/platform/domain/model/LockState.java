@@ -8,7 +8,7 @@ import java.time.Instant;
  * @param stateDigest 当前并集 digest
  * @param content 当前并集 YAML
  * @param status 队列状态
- * @param lastReadyVersion 最近一次成功构建的版本；从未成功则为 null
+ * @param lastReadyVersion 最近一次作为当前目标构建成功的版本；从未成功则为 null
  * @param buildAttempts 当前 digest 的连续失败次数
  * @param lastFailureCode 最近一次失败码
  * @param updatedAt 更新时间
@@ -31,17 +31,6 @@ public record LockState(
      */
     public LockState ready(long version, Instant now) {
         return new LockState(stateDigest, content, LockQueueStatus.READY, version, 0, null, now);
-    }
-
-    /**
-     * 漂移成功：保留当前（新）digest/content，只推进 lastReady，并把当前置回 pending
-     *
-     * @param readyVersion 本次回传 digest 对应的新 lockVersion
-     * @param now 更新时间
-     * @return 当前仍指向漂移后状态的 pending 行
-     */
-    public LockState driftReady(long readyVersion, Instant now) {
-        return new LockState(stateDigest, content, LockQueueStatus.PENDING, readyVersion, 0, null, now);
     }
 
     /**
