@@ -4,6 +4,8 @@ This directory is the cross-language source of truth for the Weaver control
 plane and its Runtime Adapter boundary.
 
 - `openapi.yaml` defines the HTTP resources and operations.
+- [Decision support](decision-support.md) covers the decision record
+  endpoints defined by `schemas/decision-records.schema.json`.
 - `schemas/platform-api.schema.json` owns public control-plane resource shapes.
 - `schemas/runtime-adapter.schema.json` owns Runtime registration, dispatch,
   callback, event, result, and Studio metadata shapes.
