@@ -4,7 +4,7 @@
 import { z } from 'zod';
 import * as Runtime from './runtime-adapter.js';
 
-export const PLATFORM_API_SCHEMA_SHA256 = '0392e614f73dd18d9f9d330d9a3e6a7eafea833538e50fa3b4a5376e6fe01c53' as const;
+export const PLATFORM_API_SCHEMA_SHA256 = '2abd99b74b99bd518381d3e02dcf37f863dbbbdec1d95adc4bd24550a6637ff3' as const;
 
 export const AgentTemplateProblemSchema = z.object({
   "type": z.string().url(),
@@ -620,6 +620,7 @@ export type LockfileBuildReadyRequest = z.infer<typeof LockfileBuildReadyRequest
 export const LockfileBuildFailedRequestSchema = z.object({
   "stateDigest": z.string().regex(new RegExp("^sha256:[a-f0-9]{64}(?![\\s\\S])", 'u')),
   "buildStatus": z.literal("failed"),
+  "expectedAttempts": z.number().int().min(0).max(2).optional(),
   "failureCode": z.union([z.literal("BUILD_FAILED"), z.literal("PUSH_FAILED")]),
 }).strict();
 export type LockfileBuildFailedRequest = z.infer<typeof LockfileBuildFailedRequestSchema>;

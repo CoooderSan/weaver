@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -26,6 +27,7 @@ const (
 )
 
 type Config struct {
+	ExpectedAttempts *int
 	WeaverBaseURL    string
 	WeaverToken      string
 	WeaverRuntimeID  string
@@ -61,6 +63,13 @@ func ConfigFromEnv() (Config, error) {
 		RegistryPassword: os.Getenv("REGISTRY_PASSWORD"),
 		RegistryHost:     os.Getenv("REGISTRY_HOST"),
 		NpmRegistry:      os.Getenv("NPM_REGISTRY"),
+	}
+	if v := os.Getenv("WEAVER_BUILD_ATTEMPT"); v != "" {
+		i, err := strconv.Atoi(v)
+		if err != nil || i < 0 || i >= contract.MaxBuildAttempts {
+			return Config{}, fmt.Errorf("invalid WEAVER_BUILD_ATTEMPT")
+		}
+		cfg.ExpectedAttempts = &i
 	}
 	for _, pair := range []struct{ name, value string }{
 		{"WEAVER_BASE_URL", cfg.WeaverBaseURL},
@@ -130,7 +139,7 @@ func (b *runner) run(ctx context.Context) error {
 	if err != nil {
 		return b.fail(ctx, contract.StatusBuildFailed, err)
 	}
-	if latest.StateDigest != b.cfg.StateDigest {
+	if latest.StateDigest != b.cfg.StateDigest || (b.cfg.ExpectedAttempts != nil && *b.cfg.ExpectedAttempts != latest.BuildAttempts) {
 		b.log.Info("latest digest differs, skip", "job", b.cfg.StateDigest, "latest", latest.StateDigest)
 		return nil
 	}
@@ -182,9 +191,10 @@ func (b *runner) run(ctx context.Context) error {
 
 func (b *runner) fail(ctx context.Context, status string, cause error) error {
 	if reportErr := b.weaver.ReportBuild(ctx, contract.LockfileBuildRequest{
-		StateDigest: b.cfg.StateDigest,
-		BuildStatus: contract.StatusFailed,
-		FailureCode: status,
+		StateDigest:      b.cfg.StateDigest,
+		BuildStatus:      contract.StatusFailed,
+		FailureCode:      status,
+		ExpectedAttempts: b.cfg.ExpectedAttempts,
 	}); reportErr != nil {
 		b.log.Error("weaver report failed", "err", reportErr, "status", status)
 	}

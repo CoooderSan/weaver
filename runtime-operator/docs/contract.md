@@ -90,3 +90,9 @@ Builder 开工前遇到过期、已 ready 或重试耗尽的摘要会跳过安�
 - 内容：运行时 + 依赖。不含 smoke、不含 lockfile。
 - 历史 digest 保留 3 个，无引用再 GC。
 - 回滚：重发旧 `lockVersion`（由其 digest 再指向已有镜像，不重建）。
+
+## 未回报的 Job
+
+先升级控制面，再升级 Operator 和 Builder。新 Job 的环境变量 `WEAVER_BUILD_ATTEMPT` 取创建时的 buildAttempts（0、1、2）。失败回报可带同值的 `expectedAttempts`。控制面持有 lock 互斥锁时检查当前摘要和计数，旧尝试的重复失败不会消耗下一次预算。保留旧客户端省略该字段的格式，但旧客户端不能提供相同的去重保证。
+
+每个 Job 的 activeDeadlineSeconds 为 3600。Leader 在空闲轮询中检查当前 Job，完成或消失且控制面仍无结果时补报一次带计数的 BUILD_FAILED。重新选主会从事件重建观察状态。先保存结果再丢失 HTTP 确认时，以控制面为准。若 Job 和 Operator 同时消失且无回报，重放可按同一尝试名重建 Job。切换到已构建过的目标时复用其历史版本，无需重复发号。

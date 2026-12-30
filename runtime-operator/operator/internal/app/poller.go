@@ -15,6 +15,7 @@ type LockPoller struct {
 	Interval time.Duration
 	// Disposable cursor. On restart, only current digest/version pairs can act.
 	after int64
+	watch *buildWatch
 }
 
 func (p *LockPoller) Start(ctx context.Context) error {
@@ -75,6 +76,9 @@ func (p *LockPoller) poll(ctx context.Context) error {
 			return p.poll(ctx)
 		}
 	}
+	if len(events) == 0 && p.watch != nil {
+		return p.checkBuild(ctx)
+	}
 	for _, ev := range events {
 		if ev.Event != contract.EventLockChanged && ev.Event != contract.EventLockUpdated {
 			continue
@@ -107,17 +111,14 @@ func (p *LockPoller) applyLatest(ctx context.Context, events []contract.Lockfile
 				(latest.Status != "pending" && latest.Status != contract.StatusFailed) {
 				continue
 			}
-			name, created, err := p.ensureAttempt(ctx, latest.StateDigest, latest.BuildAttempts)
-			if err != nil {
-				return err
-			}
-			p.log.Info("lock.changed", "id", ev.ID, "digest", ev.StateDigest, "job", name, "created", created)
-			return nil
+			return p.watchBuild(ctx, latest, ev.ID)
+
 		case contract.EventLockUpdated:
 			if latest.Status != contract.StatusReady || latest.LockVersion == nil || ev.LockVersion == nil ||
 				*latest.LockVersion != *ev.LockVersion || ev.ImageRef == nil || *ev.ImageRef == "" {
 				continue
 			}
+			p.watch = nil
 			return p.pinRuntime(ctx, *ev.ImageRef)
 		}
 	}

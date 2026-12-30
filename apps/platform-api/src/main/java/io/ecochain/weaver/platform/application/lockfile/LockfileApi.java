@@ -130,8 +130,12 @@ public final class LockfileApi {
             String stateDigest,
             LockBuildStatus buildStatus,
             String imageRef,
-            LockFailureCode failureCode
+            LockFailureCode failureCode,
+            Integer expectedAttempts
     ) {
+        public BuildCallback(String stateDigest, LockBuildStatus buildStatus, String imageRef, LockFailureCode failureCode) {
+            this(stateDigest, buildStatus, imageRef, failureCode, null);
+        }
     }
 
     /**

@@ -97,6 +97,18 @@ public class LockfileService {
                     command.sourceKind().wire(), command.sourceId(), command.version(),
                     command.contributionDigest(), merged.stateDigest(), true, false);
         }
+        // Re-activating an already built union after a historical rollback must not
+        // leave the target pending forever (the builder skips a known version).
+        var retained = lockfiles.findVersionByDigest(merged.stateDigest());
+        if (retained.isPresent()) {
+            var ready = retained.get();
+            lockfiles.upsertState(new LockState(ready.stateDigest(), ready.content(), LockQueueStatus.READY,
+                    ready.version(), 0, null, now));
+            lockfiles.insertEvent(LockEventType.UPDATED, ready.stateDigest(),
+                    payload(LockEventType.UPDATED, ready.stateDigest(), ready.version(), ready.imageRef(), now), now);
+            return new LockfileApi.ContributionResponse(command.sourceKind().wire(), command.sourceId(),
+                    command.version(), command.contributionDigest(), ready.stateDigest(), true, true);
+        }
         Long lastReady = current.map(LockState::lastReadyVersion).orElse(null);
         LockState next = new LockState(merged.stateDigest(), merged.yaml(), LockQueueStatus.PENDING,
                 lastReady, 0, null, now);
@@ -239,7 +251,8 @@ public class LockfileService {
      */
     private LockfileApi.BuildResponse persistFailed(LockfileApi.BuildCallback callback, LockState current,
                                                     boolean matchesCurrent, Instant now) {
-        if (!matchesCurrent) {
+        if (!matchesCurrent || (callback.expectedAttempts() != null
+                && callback.expectedAttempts() != current.buildAttempts())) {
             LOG.info("lockfile stale digest failed digest={} failureCode={} currentDigest={}",
                     callback.stateDigest(), callback.failureCode().wire(), current.stateDigest());
             return new LockfileApi.BuildResponse(null, callback.stateDigest(), LockQueueStatus.FAILED.wire());

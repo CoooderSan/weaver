@@ -134,7 +134,9 @@ describe('lockfile control-plane contracts (B1 version assignment, B2 latest spl
       { name: 'LockfileBuildReadyRequest', validator: LockfileBuildReadyRequestSchema, value: readyBuild,
         invalid: [{ ...readyBuild, lockVersion: 1 }, { ...readyBuild, failureCode: 'BUILD_FAILED' }] },
       { name: 'LockfileBuildFailedRequest', validator: LockfileBuildFailedRequestSchema, value: failedBuild,
-        invalid: [{ ...failedBuild, lockVersion: 1 }, { ...failedBuild, imageRef }, { ...failedBuild, failureCode: 'ROLL_TIMEOUT' }] },
+        invalid: [{ ...failedBuild, expectedAttempts: 3 }, { ...failedBuild, expectedAttempts: -1 }, { ...failedBuild, lockVersion: 1 }, { ...failedBuild, imageRef }, { ...failedBuild, failureCode: 'ROLL_TIMEOUT' }] },
+      { name: 'LockfileBuildFailedRequest', validator: LockfileBuildFailedRequestSchema,
+        value: { ...failedBuild, expectedAttempts: 0 }, invalid: [{ ...failedBuild, expectedAttempts: '1' }] },
       { name: 'LockfileBuildRequest', validator: LockfileBuildRequestSchema, value: readyBuild,
         invalid: [
           { ...readyBuild, lockVersion: 1 },

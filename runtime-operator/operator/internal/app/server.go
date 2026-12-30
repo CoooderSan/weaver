@@ -123,15 +123,24 @@ func (s *Server) ensureJob(ctx context.Context, digest string) (name string, cre
 }
 
 func (s *Server) ensureAttempt(ctx context.Context, digest string, attempt int) (name string, created bool, err error) {
-	name = JobName(digest)
+	name = attemptName(digest, attempt)
+	return s.createAttempt(ctx, name, digest, attempt)
+}
+
+func attemptName(digest string, attempt int) string {
+	name := JobName(digest)
 	// The failed builder can report before its Job is marked failed. Use a
 	// distinct idempotent name per control-plane attempt to avoid losing retries.
 	if attempt > 0 {
 		name = fmt.Sprintf("%s-r%d", name, attempt)
 	}
+	return name
+}
+
+func (s *Server) createAttempt(ctx context.Context, name, digest string, attempt int) (string, bool, error) {
 	key := types.NamespacedName{Namespace: s.cfg.Namespace, Name: name}
 	var existing batchv1.Job
-	err = s.kube.Get(ctx, key, &existing)
+	err := s.kube.Get(ctx, key, &existing)
 	if err == nil {
 		if jobFailed(&existing) {
 			if delErr := s.kube.Delete(ctx, &existing); delErr != nil && !apierrors.IsNotFound(delErr) {
@@ -143,7 +152,9 @@ func (s *Server) ensureAttempt(ctx context.Context, digest string, attempt int) 
 	} else if !apierrors.IsNotFound(err) {
 		return "", false, err
 	}
-	if err = s.kube.Create(ctx, s.builderJob(name, digest)); err != nil {
+	job := s.builderJob(name, digest)
+	job.Spec.Template.Spec.Containers[0].Env = append(job.Spec.Template.Spec.Containers[0].Env, corev1.EnvVar{Name: "WEAVER_BUILD_ATTEMPT", Value: fmt.Sprint(attempt)})
+	if err = s.kube.Create(ctx, job); err != nil {
 		if apierrors.IsAlreadyExists(err) {
 			return name, false, nil
 		}
@@ -154,6 +165,7 @@ func (s *Server) ensureAttempt(ctx context.Context, digest string, attempt int) 
 
 func (s *Server) builderJob(name, digest string) *batchv1.Job {
 	var backoff int32
+	deadline := int64(3600)
 	uid := builderUID
 	seccomp := corev1.SeccompProfileTypeUnconfined
 	apparmor := corev1.AppArmorProfileTypeUnconfined
@@ -189,7 +201,8 @@ func (s *Server) builderJob(name, digest string) *batchv1.Job {
 			Annotations: map[string]string{annDigest: digest},
 		},
 		Spec: batchv1.JobSpec{
-			BackoffLimit: &backoff,
+			BackoffLimit:          &backoff,
+			ActiveDeadlineSeconds: &deadline,
 			Template: corev1.PodTemplateSpec{
 				ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{labelBuilder: labelValue}},
 				Spec: corev1.PodSpec{

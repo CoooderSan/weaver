@@ -41,10 +41,11 @@ type LockfileEventList struct {
 
 // LockfileBuildRequest is POST /internal/v1/lockfiles/builds. Do not send lockVersion.
 type LockfileBuildRequest struct {
-	StateDigest string `json:"stateDigest"`
-	BuildStatus string `json:"buildStatus"`
-	ImageRef    string `json:"imageRef,omitempty"`
-	FailureCode string `json:"failureCode,omitempty"`
+	ExpectedAttempts *int   `json:"expectedAttempts,omitempty"`
+	StateDigest      string `json:"stateDigest"`
+	BuildStatus      string `json:"buildStatus"`
+	ImageRef         string `json:"imageRef,omitempty"`
+	FailureCode      string `json:"failureCode,omitempty"`
 }
 
 // BuildReport is accepted from legacy builders for compatibility only. It never pins images.

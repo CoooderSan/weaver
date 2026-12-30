@@ -261,6 +261,39 @@ class LockfileServiceTest {
         assertThat(lockfiles.versionCount()).isZero();
     }
 
+    @Test
+    void repeatedFailureFromOperatorAndBuilderConsumesOneAttempt() {
+        String state = service.register(platform("v1", "foo", "1.0.0", "sha512-a")).stateDigest();
+        var failure = new LockfileApi.BuildCallback(state, LockBuildStatus.FAILED, null,
+                LockFailureCode.BUILD_FAILED, 0);
+        service.reportBuild(failure);
+        service.reportBuild(failure);
+        assertThat(service.latest().buildAttempts()).isEqualTo(1);
+        assertThat(service.events(0).items()).hasSize(2);
+        service.reportBuild(new LockfileApi.BuildCallback(state, LockBuildStatus.FAILED, null,
+                LockFailureCode.PUSH_FAILED, 1));
+        service.reportBuild(failure);
+        assertThat(service.latest().buildAttempts()).isEqualTo(2);
+        assertThat(service.latest().lastFailureCode()).isEqualTo("PUSH_FAILED");
+    }
+
+    @Test
+    void reselectingPreviouslyBuiltUnionUsesExistingReleaseAfterRollback() {
+        var a = service.register(platform("v1", "foo", "1.0.0", "sha512-a"));
+        service.reportBuild(new LockfileApi.BuildCallback(a.stateDigest(), LockBuildStatus.READY,
+                LockfileFixtures.imageRef('a'), null));
+        var previous = lockfiles.findState().orElseThrow();
+        var b = service.register(agent("v1", "bar", "2.0.0", "sha512-b"));
+        service.reportBuild(new LockfileApi.BuildCallback(b.stateDigest(), LockBuildStatus.READY,
+                LockfileFixtures.imageRef('b'), null));
+        lockfiles.upsertState(previous);
+        service.register(agent("v2", "bar", "2.0.0", "sha512-b"));
+        assertThat(service.latest().status()).isEqualTo("ready");
+        assertThat(service.latest().lockVersion()).isEqualTo(2L);
+        assertThat(lockfiles.versionCount()).isEqualTo(2);
+        assertThat(service.events(0).items().getLast().event()).isEqualTo("lock.updated");
+    }
+
     private static LockfileApi.ContributionCommand platform(String version, String name, String pkgVersion, String integrity) {
         String yaml = LockfileFixtures.singlePackage(name, pkgVersion, integrity);
         return new LockfileApi.ContributionCommand(LockSourceKind.PLATFORM, "weaver-root", version, yaml,
