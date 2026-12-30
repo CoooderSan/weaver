@@ -22,7 +22,8 @@ done
 pnpm test:agent-release
 pnpm build:platform-api
 pnpm smoke:artifact-conversation
-WEAVER_SMOKE_SAMPLES=10 pnpm smoke:agent-release
+WEAVER_SMOKE_CACHE=warm WEAVER_SMOKE_SAMPLES=10 pnpm smoke:agent-release
+WEAVER_SMOKE_CACHE=cold WEAVER_SMOKE_SAMPLES=10 pnpm smoke:agent-release
 ```
 
 预先准备依赖缓存、两个 PostgreSQL 16 镜像（`16` 和 `16-alpine`）及工具链后，可为 npm 和 pnpm 安装命令加 `--offline`。没有缓存时由 CI 先从授权代理补齐。禁止通过放宽锁文件校验或在执行 Pod 内安装来补救。私有 scope 单独指定授权源，构建凭据通过临时挂载提供。
@@ -34,7 +35,11 @@ WEAVER_SMOKE_SAMPLES=10 pnpm smoke:agent-release
 | [完整联调](../scripts/smoke-agent-release.mjs) | 真 Java 控制面和 PostgreSQL。未批准版本被拒绝。两个版本并发执行，实际工具返回 169 和 158，每个新 Run 只有一次 MCP 调用，重复请求返回相同 Run |
 | [引用报告](../apps/platform-api/ops/code-artifact-retention.sql) | 只读查询。RETAIN 需保留，REVIEW_EXTERNAL_PINS 仍需核查审批、检查点和回退窗口。报告不执行删除 |
 
-两个示例使用同名包的不同版本。169 和 158 是示例正则表达式源码的长度，用于证明确实加载了预期版本。样本数为每个部署的调用次数，取值 1 至 30。脚本统计提交到结果返回的耗时，不等同于首 Token 延迟。
+两个示例使用同名包的不同版本。169 和 158 是示例正则表达式源码的长度，用于证明确实加载了预期版本。样本数为每个部署的调用次数，取值 1 至 30。脚本在两种缓存状态下分别统计。warm 使用已准入的缓存，断言运行时无下载。cold 将本地缓存空闲期限缩到 1 毫秒，每轮前等待过期，断言每次新 Run 均重新下载，运行进程和数据库保持存活。
+
+- firstModelChunkMs 从发出业务请求计到本地模型替身写出第一段工具调用。这个指标不代表用户收到首个答案 Token 的延迟。
+- runTimeToResultMs 计到调用方取得最终结果，不含幂等重试。artifactLoadMs 来自执行事件。
+- sampledPeakHostRssKiB 是每 100 毫秒用 ps 采样的 Host RSS 最大值。平台不可用时返回 null，短暂的峰值可能未被采到。不要用小样本确定生产性能目标。
 
 ## 按部署启用与回退
 

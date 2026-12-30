@@ -2,13 +2,14 @@
 /** SDK → Java → Pi → extension + MCP, using only loopback services and a disposable PostgreSQL. */
 /* global fetch, AbortSignal */
 import assert from 'node:assert/strict';
-import { execFileSync, spawn } from 'node:child_process';
+import { execFileSync, execFile, spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { chmod, mkdtemp, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { performance } from 'node:perf_hooks';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
+import { setInterval, clearInterval } from 'node:timers';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { URL, fileURLToPath } from 'node:url';
 
@@ -35,6 +36,23 @@ const compositionId = 'demo-composition';
 const policyId = 'platform-default';
 const local = { PATH: process.env.PATH, HOME: work, LANG: 'en_US.UTF-8' };
 const mcpRuns = [];
+const cold = process.env.WEAVER_SMOKE_CACHE === 'cold';
+const firstChunks = new Map();
+let downloads = 0;
+let hostRssKiB = null;
+let sampling;
+function observeHost(child) {
+  if (!['darwin', 'linux'].includes(process.platform)) return;
+  let busy = false;
+  sampling = setInterval(() => {
+    if (busy || !child.pid || child.exitCode !== null) return;
+    busy = true;
+    execFile('ps', ['-o', 'rss=', '-p', String(child.pid)], { timeout: 1000 }, (err, value) => {
+      busy = false;
+      if (!err && Number(value) > 0) hostRssKiB = Math.max(hostRssKiB ?? 0, Number(value));
+    });
+  }, 100);
+}
 let container;
 let api;
 let failure;
@@ -64,6 +82,7 @@ async function port() {
 function start(command, args, cwd, env) {
   const child = spawn(command, args, { cwd, env: { ...local, ...env }, stdio: ['ignore', 'inherit', 'inherit'] });
   children.add(child);
+  if (cwd === host) observeHost(child);
   child.once('error', err => { failure = err; });
   child.once('exit', code => {
     children.delete(child);
@@ -141,6 +160,11 @@ async function model(req, res) {
   }) + '\n\n';
   res.writeHead(200, { 'Content-Type': 'text/event-stream' });
   if (!results.length) {
+    // The first model chunk carries a tool call. This is neither SSE delivery
+    // time at the caller nor the first final-answer token.
+    const id = JSON.stringify(messages).match(/sample-([0-9a-f-]{36})/)?.[1];
+    assert.ok(id && !firstChunks.has(id), 'Missing or repeated sample marker');
+    firstChunks.set(id, performance.now());
     const code = 'const color=await tools.color_count({text:"hello"});const marker=await tools.mcp__smoke__lookup({});return JSON.stringify({color,marker});';
     res.write(chunk({ role: 'assistant', tool_calls: [{ index: 0, id: 'call_' + randomUUID(), type: 'function',
       function: { name: 'codemode', arguments: JSON.stringify({ code }) } }] }, null));
@@ -164,6 +188,7 @@ async function main() {
   await writeFile(approvals, artifacts.map(a => a.digest).join('\n'));
   const store = origin(await listen(async (req, res) => {
     if (!/^\/[a-f0-9]{64}\.json$/.test(req.url)) return res.writeHead(404).end();
+    downloads++;
     const bytes = await readFile(join(work, 'artifacts', req.url.slice(1)));
     res.writeHead(200, { 'Content-Type': 'application/json' }).end(bytes);
   }));
@@ -183,7 +208,7 @@ async function main() {
     WEAVER_DATA_DIR: join(work, 'data'), WEAVER_RUNTIME_RELEASE_DIGEST: release, WEAVER_COMPOSITION_ID: compositionId,
     WEAVER_POLICY_ID: policyId, WEAVER_COMPOSITION_TOOLS: tools.join(','), WEAVER_MCP_SEND_RUN_ID: 'smoke=' + mcpUrl,
     WEAVER_ARTIFACT_BASE_URL: store + '/', WEAVER_ARTIFACT_APPROVALS: approvals,
-    WEAVER_ARTIFACT_CACHE_DIR: join(work, 'cache'),
+    WEAVER_ARTIFACT_CACHE_DIR: join(work, 'cache'), WEAVER_ARTIFACT_IDLE_MS: cold ? '1' : '86400000',
   });
   await until(async () => (await call('GET', '/runtimes')).items.some(r => r.id === runtimeId && r.health === 'healthy'), 'heartbeat');
   const { catalogDigest } = await (await fetch(endpoint + '/runtime/v1/catalog',
@@ -195,7 +220,7 @@ async function main() {
   const agent = await call('POST', '/agents', { name: 'color', description: 'Release test', owner: 'local-development' });
   const publish = (version, codeArtifact) => call('POST', '/agents/' + agent.id + '/publications', {
     version, source: { kind: 'declarative', runtimeId, compositionId, runtimeReleaseDigest: release, catalogDigest,
-      definition: { prompt: 'Count color escapes.', tools, inputSchema: schema, outputSchema: schema, codeArtifact } },
+      definition: { prompt: 'Count color escapes.', tools, inputSchema: { ...schema, properties: { message: { type: 'string' } }, required: ['message'] }, outputSchema: schema, codeArtifact } },
   });
   await assert.rejects(publish('0.0.1', { ...artifacts[0], digest: 'sha256:' + 'a'.repeat(64) }), /returned 4\d\d/);
   const calls = [];
@@ -224,12 +249,15 @@ async function main() {
   assert.equal(new Set(artifacts.map(a => a.digest)).size, 2);
   const results = [];
   const loads = [];
+  const responseTimes = [];
+  const initialDownloads = downloads;
   const ids = new Set();
   for (let sample = 1; sample <= samples; sample++) {
+    if (cold) await sleep(100);
     await Promise.all(calls.map(async ({ deployment, index, artifact }) => {
       const key = randomUUID();
       const invoke = () => call('POST', '/invocations/by-id/' + deployment.id + '/runs?waitSeconds=20',
-        { input: {} }, key, { 'X-Weaver-Invoker-Credential': issued.secret });
+        { input: { message: 'sample-' + key } }, key, { 'X-Weaver-Invoker-Credential': issued.secret });
       const started = performance.now();
       const run = await invoke();
       const timeToResultMs = performance.now() - started;
@@ -247,20 +275,26 @@ async function main() {
       assert.equal(digest, artifact.digest);
       assert.ok(Number.isFinite(loadMs) && loadMs >= 0);
       assert.ok(Number.isInteger(cache.hits) && Number.isInteger(cache.misses));
+      const firstMs = firstChunks.get(key) - started;
+      assert.ok(firstMs >= 0 && firstMs <= timeToResultMs);
+      responseTimes.push(firstMs);
       results.push(timeToResultMs);
       loads.push(loadMs);
       console.log(JSON.stringify({ sample, runId: run.id, digest, output: run.result.output, status: run.status,
-        timeToResultMs, loadMs, cacheSnapshot: cache }));
+        firstMs, timeToResultMs, loadMs, cacheSnapshot: cache }));
     }));
   }
   assert.equal(mcpRuns.length, samples * calls.length);
-  // Each digest is admitted once. Repeated invocations reuse those deployments.
+  assert.equal(downloads - initialDownloads, cold ? samples * calls.length : 0);
+  assert.equal(firstChunks.size, ids.size);
   console.log(JSON.stringify({ samplesPerDeployment: samples,
     coldDeploymentToReadyMs: percentiles(calls.map(c => c.admissionMs)),
-    warmRunTimeToResultMs: percentiles(results), artifactLoadMs: percentiles(loads) }));
+    cacheMode: cold ? 'cold' : 'warm', runDownloads: downloads - initialDownloads, sampledPeakHostRssKiB: hostRssKiB,
+    firstModelChunkMs: percentiles(responseTimes), runTimeToResultMs: percentiles(results), artifactLoadMs: percentiles(loads) }));
 }
 
 async function cleanup() {
+  clearInterval(sampling);
   for (const child of children) child.kill('SIGTERM');
   for (const server of servers) { server.close(); server.closeAllConnections(); }
   for (let i = 0; i < 30 && children.size; i++) await sleep(100);

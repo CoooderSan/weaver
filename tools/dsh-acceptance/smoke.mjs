@@ -1,5 +1,5 @@
-/** Disposable, tool-free DSH host. Only accepts this process's generated test case. */
 /* global URL, fetch, AbortSignal, AbortController */
+/** Disposable, tool-free DSH host. Only accepts this process's generated test case. */
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
@@ -10,6 +10,7 @@ import { isAbsolute, join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { digestOf, admittedAgent } from '../pi-durable-host-admission/src/agent.mjs';
+import { launchPi } from './pi-pair.mjs';
 import { startHeartbeat } from '../pi-durable-host-admission/src/heartbeat.mjs';
 import { adapterVersion, answer, blocked, calls, cancelInput, input, messages, prompt, runDsh } from './probe.mjs';
 
@@ -22,7 +23,7 @@ const compositionId = 'dsh-probe', policyId = 'probe-policy';
 const release = digestOf({ adapterVersion, compositionId });
 const capabilities = ['dsh-probe'];
 const receipts = new Map(), runs = new Map(), servers = [];
-let api, runtimeId, model, container, java, stopHeartbeat, failure;
+let pi, api, runtimeId, model, container, java, stopHeartbeat, failure;
 const docker = (...args) => execFileSync('docker', args, { encoding: 'utf8', timeout: 60000 }).trim();
 const origin = s => 'http://127.0.0.1:' + s.address().port;
 const send = (r, status, body) => r.writeHead(status, { 'content-type': 'application/json' }).end(JSON.stringify(body));
@@ -169,42 +170,81 @@ async function main() {
   await until(async () => (await call('/api/v1/runtimes')).items.some(r => r.id === runtimeId && r.health === 'healthy'));
   const agent = await call('/api/v1/agents', { name: 'dsh-agent', description: 'Fixture', owner: 'smoke' });
   const schema = { type: 'object', properties: {}, required: [], additionalProperties: false };
-  const publish = tools => call('/api/v1/agents/' + agent.id + '/publications', {
+  const definition = { prompt, tools: [], outputSchema: schema,
+    inputSchema: { ...schema, properties: { message: { type: 'string' } }, required: ['message'] } };
+  const publish = overrides => call('/api/v1/agents/' + agent.id + '/publications', {
     version: '1.0.0', source: { kind: 'declarative', runtimeId, compositionId, runtimeReleaseDigest: release,
-      catalogDigest: catalog().catalogDigest, definition: { prompt, tools, outputSchema: schema,
-        inputSchema: { ...schema, properties: { message: { type: 'string' } }, required: ['message'] } } },
+      catalogDigest: catalog().catalogDigest, definition: { ...definition, ...overrides } },
   });
-  await assert.rejects(publish(['unsupported_tool']), /HTTP 422/);
-  const pub = await publish([]);
+  for (const capability of ['unsupported_tool', 'mcp__sample__lookup', 'skill_search', 'structured_output']) {
+    await assert.rejects(publish({ tools: [capability] }), /HTTP 422/);
+  }
+  await assert.rejects(publish({ codeArtifact: { format: 'weaver-node-v1', digest: digestOf('sample'),
+    manifestDigest: digestOf('manifest'), harness: 'pi-durable', harnessVersion: '1.3.0',
+    platform: process.platform + '-' + process.arch, nodeVersion: process.versions.node,
+    nodeModuleAbi: process.versions.modules } }), /HTTP 422/);
+  assert.equal(runs.size, 0);
+  const pub = await publish({});
   const deployment = await call('/api/v1/deployments', { name: 'dsh-deployment', runtimeId,
     agentVersionId: pub.id, configuration: { policyId, policyVersion: 1, timeoutMs: 60000, maxOutputTokens: 1024 } });
   await until(async () => (await call('/api/v1/deployments/' + deployment.id + '/admission')).status === 'ready');
   const invoker = await call('/api/v1/invokers', { subject: 'smoke' });
   const issued = await call('/api/v1/invokers/' + invoker.id + '/credentials', undefined, 'POST');
-  await call('/api/v1/invokers/' + invoker.id + '/deployments/' + deployment.id, undefined, 'PUT');
-  const invoke = () => call('/api/v1/invocations/by-id/' + deployment.id + '/runs', { input: { message: input } },
-    'POST', { 'x-weaver-invoker-credential': issued.secret, 'idempotency-key': pub.id });
-  const run = await invoke();
-  await until(async () => ['failed', 'succeeded'].includes((await call('/api/v1/runs/' + run.id)).status));
-  const result = await call('/api/v1/runs/' + run.id);
-  assert.equal(result.status, 'succeeded');
-  assert.equal(result.result.output, answer);
-  assert.equal((await invoke()).id, run.id);
+  pi = await launchPi({ api, token, home, call, listen, until, origin, agentId: agent.id, definition, policyId });
+  for (const target of [pi.deployment, deployment]) {
+    await call('/api/v1/invokers/' + invoker.id + '/deployments/' + target.id, undefined, 'PUT');
+  }
+  async function verify(runId, target) {
+    await until(async () => ['failed', 'succeeded'].includes((await call('/api/v1/runs/' + runId)).status));
+    const r = await call('/api/v1/runs/' + runId);
+    assert.equal(r.status, 'succeeded');
+    assert.equal(r.result.output, answer);
+    assert.equal(r.deploymentRevisionId, target.activeRevisionId);
+    const { events } = await call('/api/v1/runs/' + runId + '/events');
+    assert(events.some(e => e.type === 'run.completed'));
+    return events;
+  }
+  async function select(target) {
+    const key = randomUUID();
+    const invoke = () => call('/api/v1/invocations/by-id/' + target.id + '/runs', { input: { message: input } },
+      'POST', { 'x-weaver-invoker-credential': issued.secret, 'idempotency-key': key });
+    const run = await invoke();
+    const events = await verify(run.id, target);
+    assert.equal((await invoke()).id, run.id);
+    if (target === deployment) assert(events.some(e => e.payload.harness === adapterVersion));
+    return run.id;
+  }
+  const original = await call('/api/v1/conversations', { deploymentId: pi.deployment.id });
+  const turn = async seq => {
+    const t = await call('/api/v1/conversations/' + original.id + '/turns', { input: { message: input } });
+    assert.equal(t.seq, seq);
+    assert.equal(t.conversationId, original.id);
+    await verify(t.runId, pi.deployment);
+  };
+  const firstPi = await select(pi.deployment);
+  await turn(1);
+  const dsh = await select(deployment);
   assert.equal(runs.size, 1);
   assert(calls.some(c => c.input && c.prompt));
-  assert((await call('/api/v1/runs/' + run.id + '/events')).events.some(e => e.payload.harness === adapterVersion));
+  await turn(2);
+  assert(pi.requests.at(-1).some(m => m.role === 'assistant' && JSON.stringify(m).includes(answer)));
+  const rollbackPi = await select(pi.deployment);
+  assert.notEqual(firstPi, rollbackPi);
+  assert.equal(pi.requests.length, 4);
+  console.log({ firstPi, dsh, rollbackPi, continuedConversation: original.id });
   const second = await call('/api/v1/invocations/by-id/' + deployment.id + '/runs',
     { input: { message: cancelInput } }, 'POST', { 'x-weaver-invoker-credential': issued.secret });
   await until(() => blocked.size > 0);
   await call('/api/v1/runs/' + second.id + '/cancel', { reason: 'probe', requestedAt: new Date().toISOString() });
   await until(async () => !blocked.size && (await call('/api/v1/runs/' + second.id)).status === 'cancelled');
   assert.equal(runs.size, 2);
-  console.log({ adapterVersion, runId: run.id, status: result.status, modelRequests: calls.length, replay: true, cancelled: true });
+  console.log({ adapterVersion, runId: dsh, status: 'succeeded', modelRequests: calls.length, replay: true, cancelled: true });
 }
 
 try { await main(); }
 finally {
   stopHeartbeat?.();
+  await pi?.stop();
   for (const controller of runs.values()) controller.abort();
   for (const server of servers) { server.close(); server.closeAllConnections(); }
   java?.kill('SIGTERM');
