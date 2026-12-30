@@ -22,7 +22,7 @@ Weaver 执行面依赖交付：接 lock、打镜像、滚动 Runtime Deployment�
 4. builder 拉 `GET /internal/v1/lockfiles/latest`，frozen install，打运行时镜像（只含运行时 + 依赖，不含 smoke、不含 lockfile），push，`POST /internal/v1/lockfiles/builds`（成功 `ready`，失败 `failed`+`failureCode`，不带 `lockVersion`）。
 5. install / build / push 失败 → `BUILD_FAILED` / `PUSH_FAILED`，Weaver 不赋 `lockVersion`，线上继续旧镜像。
 6. 当前摘要成功后发 `lock.updated`，Operator 核对 latest 的摘要及版本后才更新镜像。过期回报仅保留历史制品，仍待构建的目标补发 lock.changed。
-7. 一个镜像名，`latest@sha256` 指向新层。无 Deployment 则创建；有则 maxSurge 起新 Pod。旧 Pod 有会话不杀、无会话退出；drain 30min 超时 `DRAIN_TIMEOUT`，保留旧 Pod。
+7. 一个镜像名，`latest@sha256` 指向新层。需要已有 Deployment。可选的[发布前保护](docs/protected-rollout.md)等待在途执行结束，超时放弃本次镜像变更。
 8. HPA 扩出来的 Pod 拉当前 `latest@sha256`，进来 Ready，不再安装。
 9. 历史 digest 保留 3 个，无引用再 GC。回滚靠重发旧 `lockVersion`。
 
@@ -47,4 +47,4 @@ docker build -f builder/Dockerfile --build-arg GOPROXY=https://goproxy.cn,direct
 
 ## 现状
 
-operator 轮询 Weaver events 起 Job，只有匹配最新目标的 `lock.updated` 能钉镜像。builder 拉 latest、BuildKit 打包、回报 `/builds`。drain 未做。
+operator 轮询 Weaver events 起 Job，只有匹配最新目标的 `lock.updated` 能钉镜像。builder 拉 latest、BuildKit 打包、回报 `/builds`。使用共享 Journal 时可选用发布前排空。

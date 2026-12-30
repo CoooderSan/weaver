@@ -5,7 +5,9 @@
  * by the caller's input (conversationId) and, once the control plane wires it,
  * by reusing the conversation storage. The adapter never owns model credentials.
  */
+/* global fetch, setTimeout, clearTimeout, AbortController, URL, queueMicrotask */
 import http from "node:http";
+import { performance } from "node:perf_hooks";
 import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join, resolve, sep } from "node:path";
 import { randomUUID } from "node:crypto";
@@ -738,6 +740,39 @@ function installWeaverLookupAdmission(registry, run, lookupAdmission) {
 }
 
 const inFlight = new Set();
+
+// The rollout barrier stops new submissions before Kubernetes can select an old
+// replica for deletion. Keep health and the heartbeat alive for the duration:
+// taking every replica out of Service would also break cancellation and probes.
+const rolloutToken = process.env.RUNTIME_DRAIN_TOKEN;
+let barrier;
+function admissionBlocked() {
+  return readiness !== "ready" || (barrier && performance.now() < barrier.expires);
+}
+
+async function rolloutDrain(req, res) {
+  if (!rolloutToken || rolloutToken === PLATFORM_TOKEN || req.headers.authorization !== "Bearer " + rolloutToken) {
+    return send(res, 403, { code: "drain-denied" });
+  }
+  const body = await readJson(req, 1024).catch(() => null);
+  if (body?.runtimeId !== RUNTIME_ID || !UUID.test(body?.owner ?? "") ||
+      !["hold", "release"].includes(body?.action)) {
+    return send(res, 422, { code: "drain-invalid" });
+  }
+  const now = performance.now();
+  if (barrier && barrier.expires > now && barrier.owner !== body.owner) {
+    return send(res, 409, { code: "drain-owned" });
+  }
+  if (body.action === "release") {
+    barrier = undefined;
+    return send(res, 200, { released: true });
+  }
+  if (readiness !== "ready" || !STORAGE_URL) return send(res, 503, { code: "drain-unavailable" });
+  barrier = { owner: body.owner, expires: now + 60_000 };
+  // Include queued work and undelivered terminal callbacks even after execute returns.
+  const busy = inFlight.size !== 0 || [...runs.values()].some(run => !run.resultSent);
+  return send(res, 200, { owner: barrier.owner, runtimeId: RUNTIME_ID, instance: HOST_ID, busy });
+}
 function requireActive(run) {
   if (run.status === "cancelled") throw new Error("run-cancelled");
 }
@@ -1006,6 +1041,9 @@ let stopHeartbeat = () => {};
 const server = http.createServer(async (req, res) => {
   try {
     const url = new URL(req.url ?? "/", "http://localhost");
+    if (req.method === "POST" && url.pathname === "/runtime/v1/rollout-drain") {
+      return await rolloutDrain(req, res);
+    }
     if (req.method === "GET" && url.pathname === "/health") {
       // Ready means "can serve a turn": a replica that cannot reach the shared journal must be
       // taken out of the Service instead of accepting work it cannot finish.
@@ -1029,8 +1067,8 @@ const server = http.createServer(async (req, res) => {
     }
     if (req.method === "POST" && url.pathname === "/runtime/v1/runs") {
       const body = await readJson(req).catch(() => null);
-      if (readiness !== "ready") {
-        return rejectBeforeAccept(res, body, { code: "runtime-not-ready", status: readiness });
+      if (admissionBlocked()) {
+        return rejectBeforeAccept(res, body, { code: "runtime-not-ready", status: readiness === "ready" ? "quiescing" : readiness });
       }
       const invalid = validateSubmit(body);
       if (invalid) return send(res, 422, { code: "invalid-run-submit", field: invalid });
@@ -1070,7 +1108,7 @@ const server = http.createServer(async (req, res) => {
     }
     if (req.method === "POST" && url.pathname === "/runtime/v1/admission") {
       const bundle = await readJson(req).catch(() => null);
-      if (readiness !== "ready") return send(res, 503, { code: "runtime-not-ready" });
+      if (admissionBlocked()) return send(res, 503, { code: "runtime-not-ready" });
       const invalid = validateAdmissionBundle(bundle);
       if (invalid) return send(res, 422, { code: "invalid-admission-bundle", field: invalid });
       const admissionId = Symbol("admission");
@@ -1096,7 +1134,7 @@ const server = http.createServer(async (req, res) => {
           const temporary = ["artifact-unavailable", "artifact-cache-full", "artifact-cache-busy", "artifact-authorization-failed"].includes(code);
           return send(res, temporary ? 503 : 422, { code });
         }
-        if (readiness !== "ready") return send(res, 503, { code: "runtime-not-ready" });
+        if (admissionBlocked()) return send(res, 503, { code: "runtime-not-ready" });
         const canonical = await persistAdmission(receipt.deploymentRevisionId, receipt);
         return send(res, 200, canonical);
       } finally {

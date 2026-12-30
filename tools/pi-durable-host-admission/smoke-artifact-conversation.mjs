@@ -34,6 +34,7 @@ const binding = {
 const conversationId = randomUUID();
 const hostStateLineageId = randomUUID();
 const token = randomUUID();
+const drainToken = randomUUID();
 const records = { downloads: 0, hydrations: 0, models: [], callbacks: [] };
 let receipt;
 let blockedDownload;
@@ -121,7 +122,7 @@ try {
   async function start(replica) {
     const child = spawn(process.execPath, [fileURLToPath(new URL("src/host.mjs", import.meta.url))], {
       env: {
-        PORT: "0", WEAVER_DATA_DIR: join(root, replica), WEAVER_MODEL_MODE: "loopback",
+        PORT: "0", RUNTIME_DRAIN_TOKEN: drainToken, WEAVER_DATA_DIR: join(root, replica), WEAVER_MODEL_MODE: "loopback",
         WEAVER_RUNTIME_ID: binding.runtimeId, WEAVER_PLATFORM_TOKEN: token,
         WEAVER_PLATFORM_URL: base, WEAVER_LOOPBACK_BASE_URL: base + "/v1",
         WEAVER_STORAGE_URL: url.href, WEAVER_RUNTIME_RELEASE_DIGEST: runtimeReleaseDigest,
@@ -135,8 +136,8 @@ try {
     const port = JSON.parse(String(chunk)).listening;
     assert.ok(port);
     return {
-      post: (action, data) => globalThis.fetch("http://127.0.0.1:" + port + "/runtime/v1/" + action, {
-        method: "POST", headers: { authorization: "Bearer " + token, "content-type": "application/json" },
+      post: (action, data, auth = token) => globalThis.fetch("http://127.0.0.1:" + port + "/runtime/v1/" + action, {
+        method: "POST", headers: { authorization: "Bearer " + auth, "content-type": "application/json" },
         body: JSON.stringify(data),
       }),
       stop: async () => {
@@ -175,6 +176,18 @@ try {
       callbackBaseUrl: base, agent });
     assert.equal(rejected.status, 422);
   }
+  const owner = randomUUID();
+  const drain = (host, action, id = owner) =>
+    host.post("rollout-drain", { runtimeId: binding.runtimeId, owner: id, action }, drainToken);
+  assert.equal((await a.post("rollout-drain", {})).status, 403);
+  assert.equal((await (await drain(a, "hold")).json()).busy, false);
+  assert.equal((await drain(a, "release", randomUUID())).status, 409);
+  const blocked = randomUUID();
+  const refused = await a.post("runs", { ...binding, runId: blocked, input: {}, callbackBaseUrl: base });
+  assert.equal(refused.status, 503);
+  assert.equal(refused.headers.get("X-Weaver-Run-Not-Accepted"), blocked);
+  assert.equal((await a.post("admission", {})).status, 503);
+  assert.equal((await drain(a, "release")).status, 200);
   const first = await result(await submit(a, "ALPHA-314"));
   assert.equal(first.outcome, "succeeded", first.summary);
   await a.stop();
@@ -200,6 +213,7 @@ try {
   blockedDownload = new Promise(resolve => { unblock = resolve; });
   const id = await submit(c, "cancel during load");
   await waitFor(() => records.downloads === 3);
+  assert.equal((await (await drain(c, "hold")).json()).busy, true);
   const cancelled = await c.post("runs/" + id + "/cancel", {});
   unblock();
   assert.equal(cancelled.status, 202);

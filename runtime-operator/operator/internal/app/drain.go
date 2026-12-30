@@ -1,0 +1,295 @@
+package app
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"maps"
+	"net"
+	"net/http"
+	"time"
+
+	appsv1 "k8s.io/api/apps/v1"
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/util/uuid"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	"github.com/CoooderSan/weaver/runtime-operator/operator/internal/contract"
+)
+
+// Use Pod IPs only for replicas owned by the selected Deployment. A Service
+// would be unable to attest to each individual replica. Never follow redirects.
+type replica struct {
+	address  string
+	name     string
+	restarts int32
+}
+type drainStatus struct {
+	Owner     string
+	RuntimeID string
+	Instance  string
+	Busy      *bool
+}
+
+func (p *LockPoller) replicas(ctx context.Context, dep *appsv1.Deployment) (map[types.UID]replica, error) {
+	if dep.UID == "" || dep.Spec.Selector == nil {
+		return nil, errors.New("missing deployment identity")
+	}
+	sel, err := metav1.LabelSelectorAsSelector(dep.Spec.Selector)
+	if err != nil || sel.Empty() {
+		return nil, errors.New("missing deployment selector")
+	}
+	opts := []client.ListOption{client.InNamespace(dep.Namespace), client.MatchingLabelsSelector{Selector: sel}}
+	var sets appsv1.ReplicaSetList
+	if err := p.kube.List(ctx, &sets, opts...); err != nil {
+		return nil, err
+	}
+	owners := map[types.UID]bool{}
+	for i := range sets.Items {
+		rs := &sets.Items[i]
+		if metav1.IsControlledBy(rs, dep) {
+			owners[rs.UID] = true
+		}
+	}
+	var pods corev1.PodList
+	if err := p.kube.List(ctx, &pods, opts...); err != nil {
+		return nil, err
+	}
+	out := map[types.UID]replica{}
+	for i := range pods.Items {
+		pod := &pods.Items[i]
+		ref := metav1.GetControllerOf(pod)
+		if ref == nil || !owners[ref.UID] || pod.UID == "" || pod.DeletionTimestamp != nil || net.ParseIP(pod.Status.PodIP) == nil {
+			return nil, errors.New("unstable runtime pod set")
+		}
+		for j, c := range pod.Status.ContainerStatuses {
+			if (p.cfg.RuntimeContainer == "" && j == 0) || c.Name == p.cfg.RuntimeContainer {
+				if c.Ready {
+					out[pod.UID] = replica{address: net.JoinHostPort(pod.Status.PodIP, "8092"), name: pod.Name, restarts: c.RestartCount}
+				}
+				break
+			}
+		}
+	}
+	if dep.Spec.Replicas == nil || int(*dep.Spec.Replicas) != len(out) || len(out) != len(pods.Items) {
+		return nil, errors.New("runtime replicas not ready")
+	}
+	return out, nil
+}
+
+var drainHTTP = &http.Client{
+	Transport:     &http.Transport{Proxy: nil, DisableKeepAlives: true},
+	Timeout:       4 * time.Second,
+	CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+}
+
+func (p *LockPoller) drainRequest(ctx context.Context, address, owner, action string) (drainStatus, error) {
+	data, _ := json.Marshal(map[string]string{"runtimeId": p.cfg.WeaverRuntimeID, "owner": owner, "action": action})
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://"+address+"/runtime/v1/rollout-drain", bytes.NewReader(data))
+	if err != nil {
+		return drainStatus{}, err
+	}
+	req.Header.Set("Authorization", "Bearer "+p.cfg.DrainToken)
+	req.Header.Set("Content-Type", "application/json")
+	res, err := drainHTTP.Do(req)
+	if err != nil {
+		return drainStatus{}, err
+	}
+	defer res.Body.Close()
+	if res.StatusCode != 200 {
+		return drainStatus{}, fmt.Errorf("host drain returned %d", res.StatusCode)
+	}
+	if action == "release" {
+		return drainStatus{}, nil
+	}
+	var status drainStatus
+	if json.NewDecoder(io.LimitReader(res.Body, 1024)).Decode(&status) != nil || status.Owner != owner || status.RuntimeID != p.cfg.WeaverRuntimeID || status.Instance == "" || status.Busy == nil {
+		return drainStatus{}, errors.New("incomplete host drain acknowledgement")
+	}
+	return status, nil
+}
+
+// On every pre-update failure release promptly. A lost acknowledgement or
+// leader crash cannot strand a Host: its barrier expires after 60s.
+func (p *LockPoller) releaseBarrier(pods map[types.UID]replica, owner string) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	for uid, pod := range pods {
+		var current corev1.Pod
+		key := types.NamespacedName{Namespace: p.cfg.Namespace, Name: pod.name}
+		if err := p.kube.Get(ctx, key, &current); err != nil || current.UID != uid || net.JoinHostPort(current.Status.PodIP, "8092") != pod.address {
+			continue
+		}
+		if _, err := p.drainRequest(ctx, pod.address, owner, "release"); err != nil {
+			p.log.Warn("drain release failed; waiting for lease expiry", "error", err)
+		}
+	}
+}
+
+func (p *LockPoller) rollout(ctx context.Context, ev contract.LockfileEvent) error {
+	if p.cfg.DrainToken == "" {
+		return p.pinRuntime(ctx, *ev.ImageRef)
+	}
+	var dep appsv1.Deployment
+	key := types.NamespacedName{Name: p.cfg.RuntimeDeployment, Namespace: p.cfg.Namespace}
+	if err := p.kube.Get(ctx, key, &dep); err != nil {
+		return err
+	}
+	for i, c := range dep.Spec.Template.Spec.Containers {
+		if (i == 0 && p.cfg.RuntimeContainer == "") || c.Name == p.cfg.RuntimeContainer {
+			if c.Image == *ev.ImageRef {
+				if dep.Spec.Replicas == nil || dep.Status.ObservedGeneration < dep.Generation ||
+					dep.Status.UpdatedReplicas != *dep.Spec.Replicas ||
+					dep.Status.AvailableReplicas != *dep.Spec.Replicas ||
+					dep.Status.Replicas != *dep.Spec.Replicas {
+					return fmt.Errorf("%s: waiting for previous rollout", contract.StatusRollTimeout)
+				}
+				return nil
+			}
+			break
+		}
+	}
+	rolling := dep.Spec.Strategy.RollingUpdate
+	if dep.Spec.Paused || dep.Spec.Strategy.Type != appsv1.RollingUpdateDeploymentStrategyType ||
+		rolling == nil || rolling.MaxUnavailable == nil || rolling.MaxUnavailable.String() != "0" {
+		return errors.New("protected rollout requires active rolling update and maxUnavailable=0")
+	}
+	if !setContainerImage(&dep, p.cfg.RuntimeContainer, *ev.ImageRef) {
+		return errors.New("runtime container not found")
+	}
+	old, err := p.replicas(ctx, &dep)
+	if err != nil {
+		return err
+	}
+	owner := string(uuid.NewUUID())
+	committed := false
+	defer func() {
+		if !committed {
+			p.releaseBarrier(old, owner)
+		}
+	}()
+	deadline, cancel := context.WithTimeout(ctx, p.cfg.DrainTimeout)
+	defer cancel()
+	for {
+		// Reserve half the Host lease for the final authoritative read and update.
+		round, stop := context.WithTimeout(deadline, 30*time.Second)
+		snapshot, err := p.replicas(round, &dep)
+		if err != nil || !maps.Equal(old, snapshot) {
+			stop()
+			return errors.New("runtime membership changed during drain")
+		}
+		idle, err := p.quiesce(round, old, owner)
+		if err == nil && idle {
+			err = p.commitRollout(round, &dep, ev, old)
+			committed = err == nil
+		}
+		stop()
+		if deadline.Err() != nil && !committed {
+			return fmt.Errorf("%s: %w", contract.StatusDrainTimeout, deadline.Err())
+		}
+		if err != nil {
+			return err
+		}
+		if committed {
+			break
+		}
+		select {
+		case <-deadline.Done():
+			return fmt.Errorf("%s: %w", contract.StatusDrainTimeout, deadline.Err())
+		case <-time.After(2 * time.Second):
+		}
+	}
+	// If the Deployment cannot finish replacing Pods, let surviving old
+	// replicas serve again. Never write a rollback image on a watch error.
+	if err := p.watchReplacement(ctx, &dep, old, owner); err != nil {
+		p.releaseBarrier(old, owner)
+		return fmt.Errorf("%s: %w", contract.StatusRollTimeout, err)
+	}
+	return nil
+}
+
+func (p *LockPoller) quiesce(ctx context.Context, pods map[types.UID]replica, owner string) (bool, error) {
+	idle := true
+	for _, pod := range pods {
+		status, err := p.drainRequest(ctx, pod.address, owner, "hold")
+		if err != nil {
+			return false, err
+		}
+		if *status.Busy {
+			idle = false
+		}
+	}
+	return idle, nil
+}
+
+func (p *LockPoller) commitRollout(ctx context.Context, dep *appsv1.Deployment, ev contract.LockfileEvent, old map[types.UID]replica) error {
+	current, err := p.replicas(ctx, dep)
+	if err != nil {
+		return err
+	}
+	if !maps.Equal(old, current) {
+		return errors.New("runtime membership changed while draining")
+	}
+	latest, err := p.Client.Latest(ctx)
+	if err != nil {
+		return err
+	}
+	if latest.StateDigest != ev.StateDigest || latest.Status != contract.StatusReady || latest.LockVersion == nil || *latest.LockVersion != *ev.LockVersion {
+		return errors.New("target changed while draining")
+	}
+	// resourceVersion guards scale, template and generation changes.
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return p.kube.Update(ctx, dep)
+}
+
+func (p *LockPoller) watchReplacement(ctx context.Context, dep *appsv1.Deployment, old map[types.UID]replica, owner string) error {
+	if len(old) == 0 {
+		return nil
+	}
+	deadline, cancel := context.WithTimeout(ctx, p.cfg.DrainTimeout)
+	defer cancel()
+	for {
+		var current appsv1.Deployment
+		if err := p.kube.Get(deadline, client.ObjectKeyFromObject(dep), &current); err != nil {
+			return err
+		}
+		if current.UID != dep.UID || current.Generation != dep.Generation {
+			return errors.New("rollout interrupted by deployment mutation")
+		}
+		var listed corev1.PodList
+		sel, _ := metav1.LabelSelectorAsSelector(dep.Spec.Selector)
+		if err := p.kube.List(deadline, &listed, client.InNamespace(dep.Namespace), client.MatchingLabelsSelector{Selector: sel}); err != nil {
+			return err
+		}
+		live := make(map[types.UID]string)
+		for _, row := range listed.Items {
+			if row.DeletionTimestamp == nil {
+				live[row.UID] = net.JoinHostPort(row.Status.PodIP, "8092")
+			}
+		}
+		for uid, pod := range old {
+			if live[uid] != pod.address {
+				delete(old, uid)
+				continue
+			}
+			if _, err := p.drainRequest(deadline, pod.address, owner, "hold"); err != nil {
+				p.log.Warn("old replica drain refresh failed", "error", err)
+			}
+		}
+		if len(old) == 0 && current.Status.ObservedGeneration >= dep.Generation && current.Status.AvailableReplicas == *dep.Spec.Replicas && current.Status.UpdatedReplicas == *dep.Spec.Replicas {
+			return nil
+		}
+		select {
+		case <-deadline.Done():
+			return deadline.Err()
+		case <-time.After(2 * time.Second):
+		}
+	}
+}

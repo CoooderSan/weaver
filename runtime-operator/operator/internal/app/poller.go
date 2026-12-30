@@ -32,6 +32,9 @@ func (p *LockPoller) Start(ctx context.Context) error {
 			return nil
 		case <-timer.C:
 			err := p.poll(ctx)
+			if err != nil && ctx.Err() == nil {
+				p.log.Error("runtime reconciliation failed", "cursor", p.after, "error", err)
+			}
 			delay = nextPollDelay(err, delay, min, time.Minute)
 			timer.Reset(delay)
 		}
@@ -119,7 +122,7 @@ func (p *LockPoller) applyLatest(ctx context.Context, events []contract.Lockfile
 				continue
 			}
 			p.watch = nil
-			return p.pinRuntime(ctx, *ev.ImageRef)
+			return p.rollout(ctx, ev)
 		}
 	}
 	return nil

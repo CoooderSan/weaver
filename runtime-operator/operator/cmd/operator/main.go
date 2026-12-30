@@ -32,8 +32,8 @@ func main() {
 	must(batchv1.AddToScheme(scheme))
 
 	mgr, err := ctrl.NewManager(ctrl.GetConfigOrDie(), ctrl.Options{
-		Scheme:                        scheme,
-		LeaderElection:                true,
+		Scheme:         scheme,
+		LeaderElection: true,
 		// K8s Lease 名必须是 DNS subdomain；发布树用 github.io 前缀对齐 GitHub 快照身份
 		LeaderElectionID:              "weaver-runtime-operator.github.io",
 		LeaderElectionReleaseOnCancel: true,
@@ -68,6 +68,7 @@ func main() {
 
 func configFromEnv() (app.Config, error) {
 	cfg := app.Config{
+		DrainTimeout:      30 * time.Minute,
 		Namespace:         os.Getenv("NAMESPACE"),
 		RuntimeDeployment: os.Getenv("RUNTIME_DEPLOYMENT"),
 		RuntimeContainer:  os.Getenv("RUNTIME_CONTAINER"),
@@ -84,6 +85,26 @@ func configFromEnv() (app.Config, error) {
 		RegistrySecret:    os.Getenv("REGISTRY_SECRET"),
 		RuntimeWorkdir:    os.Getenv("RUNTIME_WORKDIR"),
 		NpmRegistry:       os.Getenv("NPM_REGISTRY"),
+	}
+	if timeout := os.Getenv("RUNTIME_DRAIN_TIMEOUT"); timeout != "" {
+		duration, err := time.ParseDuration(timeout)
+		if err != nil || duration <= 0 {
+			return app.Config{}, fmt.Errorf("invalid RUNTIME_DRAIN_TIMEOUT")
+		}
+		cfg.DrainTimeout = duration
+	}
+	switch os.Getenv("RUNTIME_DRAIN_ENABLED") {
+	case "true":
+		cfg.DrainToken = os.Getenv("RUNTIME_DRAIN_TOKEN")
+		if cfg.DrainToken == "" {
+			return app.Config{}, fmt.Errorf("protected rollout requires RUNTIME_DRAIN_TOKEN")
+		}
+	case "", "false":
+	default:
+		return app.Config{}, fmt.Errorf("invalid RUNTIME_DRAIN_ENABLED")
+	}
+	if cfg.DrainToken != "" && cfg.DrainToken == cfg.WeaverToken {
+		return app.Config{}, fmt.Errorf("drain requires a dedicated token")
 	}
 	for _, pair := range []struct{ name, value string }{
 		{"NAMESPACE", cfg.Namespace},

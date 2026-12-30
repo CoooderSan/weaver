@@ -14,6 +14,9 @@
 
 ### Added
 
+- **Runtime operations**. Optional pre-update drain guards for Operator-managed rollouts, bounded recovery for interrupted builds, read-only retention planning, and explicit historical image selection. External registry deletion remains an operator decision.
+- **DSH acceptance**. An explicitly enabled local-only probe exercises the Direct Host protocol with the real DSH CLI and a synthetic model.
+
 - **Independent Pi tool bundles** (#83). A trusted Agent project can package its own production dependencies with `weaver-pack`. An opted-in Host checks the approved digest at admission and before execution, caches verified snapshots, runs each extension in a separate Node Worker, and records `agent.artifact.loaded`. The original declarative flow remains available. See the [rollout and test guide](docs/independent-agent-release.md).
 
 - **Call key disable and delete**: a Key can be disabled and enabled without rotating its secret, or deleted. Disable keeps the key in the list as 已禁用, rejects new invocations with HTTP 401 and 无权限, and leaves bindings, history, and in-flight Runs in place. Enable accepts the same secret. Regenerate is refused until the key is enabled. Delete confirms, removes the key from the list, revokes the current secret, and removes grants. It does not cancel in-flight Runs or hide an existing Run; the caller line still shows the alias and id stored for that call. Local profile only. Flyway `V39__invoker_disable_and_delete`.

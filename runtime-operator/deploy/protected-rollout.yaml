@@ -1,0 +1,43 @@
+# Optional. Apply only in the shared namespace of the Operator and Pi Host.
+# See docs/protected-rollout.md before enabling the operator.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: weaver-runtime-drain
+rules:
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["get", "list"]
+  - apiGroups: ["apps"]
+    resources: ["replicasets"]
+    verbs: ["list"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: weaver-runtime-drain
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: weaver-runtime-drain
+subjects:
+  - kind: ServiceAccount
+    name: weaver-runtime-operator
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: weaver-runtime-drain
+spec:
+  podSelector:
+    matchLabels:
+      app: pi-durable-host
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app: weaver-runtime-operator
+      ports:
+        - protocol: TCP
+          port: 8092

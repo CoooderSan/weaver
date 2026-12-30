@@ -45,7 +45,7 @@ WEAVER_SMOKE_SAMPLES=10 pnpm smoke:agent-release
 5. 回退时停止向候选部署引流，选择已经验证的旧部署，复核可用性。旧会话仍指向原 Revision。保持两套制品及批准记录可用，直至所有恢复引用释放。不要先移除在用摘要。自动回退、同一业务地址下的显式版本切换和跨 Harness 会话迁移不在本次交付内。
 6. 存量全局 lock 入口继续可用。旧 Operator 的升级顺序及受控重试见 [Operator 合同](../runtime-operator/docs/contract.md)。新 Agent 路径不触发全局合并。旧路径退出需要单独决定。
 
-Host 收到 SIGTERM 会拒绝新工作并在进程预算内等待在途任务。该预算必须小于 Pod 终止宽限。超时会记录 DRAIN_TIMEOUT 并退出。若要求超时保留旧 Pod，调度层必须在 Kubernetes 发出终止信号前完成排空协调。当前没有这个保证。
+Host 收到 SIGTERM 会拒绝新工作并在进程预算内等待在途任务。该预算必须小于 Pod 终止宽限。超时会记录 DRAIN_TIMEOUT 并退出。若要求超时保留旧 Pod，调度层必须在 Kubernetes 发出终止信号前完成排空协调。可为 Operator 启用[发布前排空保护](../runtime-operator/docs/protected-rollout.md)。它仅覆盖该 Operator 发起的更新，手工删除、HPA 缩容与节点故障仍需单独处理。
 
 ## 可选的 Kubernetes 换 Pod 测试
 
@@ -64,3 +64,9 @@ node tools/pi-durable-host-admission/smoke-kubernetes-turns.mjs \
 ```
 
 测试先执行两条会话的首轮，替换 Pod 后立即提交第二轮。旧连接可能仍指向排空中的副本。只有明确拒收当前 Run 的响应可以释放派发占用并重试。租约和轮询周期影响等待时间。对不确定的请求，不能凭一次网络错误判断其未执行。
+
+
+## 其他验收入口
+
+- [保留策略和历史镜像重发](../tools/agent-artifact-ops/README.md)提供外部引用核对和只读盘点。只有显式标记的独占测试镜像目录允许隔离文件。重发由运维先核对镜像并显式选择历史版本，脚本不会代替仓库做永久删除。
+- [DSH 验证适配器](../tools/dsh-acceptance/README.md)使用真实 CLI 与本地模型替身验证无工具调用和取消。仅在 local profile 显式启用，尚未声明 Pi 扩展或同等恢复能力。

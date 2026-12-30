@@ -8,7 +8,7 @@
 | POST | `/lock.changed` | 手工按 `stateDigest` 起 Job（Weaver 不打这条） |
 | POST | `/build-report` | 旧 Builder 兼容确认，始终返回 rolled=false，不修改镜像 |
 
-builder Job 按 rootless BuildKit 起：uid 1000、`BUILDKITD_FLAGS=--oci-worker-no-process-sandbox`、seccomp/AppArmor Unconfined。还没有 CRD / Job Reconcile。drain 未做。
+builder Job 按 rootless BuildKit 起：uid 1000、`BUILDKITD_FLAGS=--oci-worker-no-process-sandbox`、seccomp/AppArmor Unconfined。内置当前 Job 失败追踪。使用共享 Journal 时可启用[发布前排空](../docs/protected-rollout.md)。
 
 ```bash
 cd operator
