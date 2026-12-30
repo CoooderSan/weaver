@@ -96,7 +96,7 @@ jobs:
       - name: Install workspace and isolated Pi Host
         run: |
           pnpm install --frozen-lockfile
-          npm ci --prefix tools/pi-durable-host-admission
+          npm ci --prefix tools/pi-durable-host-admission --omit=dev --ignore-scripts --no-audit --no-fund
 
       - name: Install each example from its own lockfile
         run: |
@@ -111,6 +111,9 @@ jobs:
         run: |
           docker pull postgres:16-alpine
           docker pull postgres:16
+
+      - name: Verify retention policy and historical image selection
+        run: node --test tools/agent-artifact-ops/retention.test.mjs
 
       - name: Cold artifact conversation
         run: pnpm smoke:artifact-conversation
