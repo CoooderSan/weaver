@@ -1696,8 +1696,156 @@ paths:
           $ref: '#/components/responses/LockfileProblem'
         default:
           $ref: '#/components/responses/LockfileProblem'
+  /api/v1/decision-records:
+    post:
+      operationId: createDecisionRecord
+      summary: 创建档案，允许无 Agent Run
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: ./schemas/decision-records.schema.json#/$defs/CreateDecisionRecord
+      responses:
+        "201":
+          $ref: "#/components/responses/DspRecordSnapshot"
+        "400":
+          $ref: "#/components/responses/DspInvalidRequest"
+        "401":
+          $ref: "#/components/responses/DspUnauthorized"
+        "403":
+          $ref: "#/components/responses/DspForbidden"
+        "409":
+          $ref: "#/components/responses/DspAlreadyExists"
+    get:
+      operationId: findDecisionRecords
+      summary: 按同一个候选的组合条件查找档案
+      description: 仅返回含匹配候选的档案，每份最多一次。省略全部条件时仍要求存在候选。查询项均为单值，拒绝未知项。adopted 只比较有效选择的三元引用，NONE 和 CONFLICT 对 true 和 false 均不命中。有效直接决定未引用候选时，候选均为未采用。
+      parameters:
+        - name: calculationId
+          in: query
+          schema:
+            $ref: ./schemas/decision-records.schema.json#/$defs/Text
+        - name: candidateId
+          in: query
+          schema:
+            $ref: ./schemas/decision-records.schema.json#/$defs/Text
+        - name: modelVersion
+          in: query
+          schema:
+            $ref: ./schemas/decision-records.schema.json#/$defs/Text
+        - name: recommended
+          in: query
+          schema:
+            type: boolean
+        - name: adopted
+          in: query
+          schema:
+            type: boolean
+      responses:
+        "200":
+          description: 当前业务系统范围内的完整档案快照，无匹配时返回空数组。
+          content:
+            application/json:
+              schema:
+                $ref: ./schemas/decision-records.schema.json#/$defs/DecisionRecordList
+        "400":
+          $ref: "#/components/responses/DspInvalidRequest"
+        "401":
+          $ref: "#/components/responses/DspUnauthorized"
+        "403":
+          $ref: "#/components/responses/DspForbidden"
+  /api/v1/decision-records/index/entries:
+    get:
+      operationId: listDecisionRecordIndexEntries
+      summary: List scoped decision record IDs and event counts
+      description: >-
+        Includes records with no reports or events. Orders raw IDs by PostgreSQL C collation.
+        A request body, repeated parameters or unknown parameters are invalid. Each page
+        observes its own database snapshot. Keep the same evidenceKey across pages.
+      parameters:
+        - name: limit
+          in: query
+          description: Canonical positive decimal string from 1 to 100, without a sign or leading zeros.
+          schema: { type: string, pattern: '^([1-9][0-9]?|100)$', default: '20' }
+        - name: after
+          in: query
+          description: Exclusive lower bound. Pass the last raw record ID of the previous page.
+          schema:
+            $ref: ./schemas/decision-records.schema.json#/$defs/Text
+        - name: evidenceKey
+          in: query
+          description: Exact key of an evidence event. Counts include all events on each matching record.
+          schema:
+            $ref: ./schemas/decision-records.schema.json#/$defs/Text
+      responses:
+        '200':
+          description: One page of record IDs and counts without evidence content.
+          content:
+            application/json:
+              schema:
+                $ref: ./schemas/decision-records.schema.json#/$defs/DecisionRecordIndexPage
+        '400':
+          $ref: '#/components/responses/DspInvalidRequest'
+        '401':
+          $ref: '#/components/responses/DspUnauthorized'
+        '403':
+          $ref: '#/components/responses/DspForbidden'
+  /api/v1/decision-records/{recordId}:
+    parameters:
+      - $ref: "#/components/parameters/DspRecordId"
+    get:
+      operationId: getDecisionRecord
+      summary: 读取完整档案，不触发计算或执行
+      responses:
+        "200":
+          $ref: "#/components/responses/DspRecordSnapshot"
+        "400":
+          $ref: "#/components/responses/DspInvalidRequest"
+        "401":
+          $ref: "#/components/responses/DspUnauthorized"
+        "403":
+          $ref: "#/components/responses/DspForbidden"
+        "404":
+          $ref: "#/components/responses/DspNotFound"
+  /api/v1/decision-records/{recordId}/events:
+    parameters:
+      - $ref: "#/components/parameters/DspRecordId"
+    post:
+      operationId: appendDecisionRecordEvent
+      summary: 按事件键幂等追加证据
+      description: 同键同来源同载荷重投成功。不同键的冲突选择保留原件，按显式替代链解析。实际结果和更正沿原键绑定，不随新选择转移。辅助证据不授予执行权限。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: ./schemas/decision-records.schema.json#/$defs/RecordEvent
+      responses:
+        "200":
+          description: 首次写入或幂等命中。
+          content:
+            application/json:
+              schema:
+                $ref: ./schemas/decision-records.schema.json#/$defs/AppendResult
+        "400":
+          $ref: "#/components/responses/DspInvalidRequest"
+        "401":
+          $ref: "#/components/responses/DspUnauthorized"
+        "403":
+          $ref: "#/components/responses/DspForbidden"
+        "404":
+          $ref: "#/components/responses/DspNotFound"
+        "409":
+          $ref: "#/components/responses/DspAlreadyExists"
 components:
   parameters:
+    DspRecordId:
+      name: recordId
+      in: path
+      required: true
+      schema:
+        $ref: ./schemas/decision-records.schema.json#/$defs/RecordId
     AgentId:
       name: agentId
       in: path
@@ -1753,6 +1901,22 @@ components:
         application/problem+json:
           schema:
             $ref: ./schemas/platform-api.schema.json#/$defs/Problem
+    DspRecordSnapshot:
+      description: 档案快照及选择解析结果。
+      content:
+        application/json:
+          schema:
+            $ref: ./schemas/decision-records.schema.json#/$defs/DecisionRecord
+    DspInvalidRequest:
+      description: 字段、类型或领域引用无效。允许尚未到达的选择前驱。
+    DspUnauthorized:
+      description: 平台未能验证身份。
+    DspForbidden:
+      description: 平台未授权该操作或未提供有效范围。
+    DspNotFound:
+      description: 在当前范围不可见或不存在，响应一致。
+    DspAlreadyExists:
+      description: 同范围重复建档、同键异内容或同一计算 ID 和模型版本已有报告。
   securitySchemes:
     userIdentity:
       type: http

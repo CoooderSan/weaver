@@ -1,0 +1,181 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Decision Record",
+  "$ref": "#/$defs/DecisionRecord",
+  "$defs": {
+    "RecordId": { "type": "string", "$ref": "#/$defs/Text", "pattern": "^[ A-Za-z0-9._~\\u00A0-\\u2027\\u202A-\\uD7FF\\uE000-\\u{10FFFF}-]+$", "not": { "enum": [".", ".."] } },
+    "Text": { "type": "string", "pattern": "\\S" },
+    "OptionalText": { "type": ["string", "null"], "pattern": "\\S" },
+    "CreateDecisionRecord": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "input"],
+      "properties": {
+        "id": { "$ref": "#/$defs/RecordId" },
+        "input": { "$ref": "#/$defs/Text", "description": "保留原始文本，包括空格、换行和数值的原始写法。" },
+        "assumptions": { "type": ["string", "null"] },
+        "runId": { "$ref": "#/$defs/OptionalText", "description": "可选来源，不参与授权。" }
+      }
+    },
+    "CandidateRef": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["calculationId", "candidateId", "modelVersion"],
+      "properties": {
+        "calculationId": { "$ref": "#/$defs/Text" },
+        "candidateId": { "$ref": "#/$defs/Text" },
+        "modelVersion": { "$ref": "#/$defs/Text" }
+      }
+    },
+    "Candidate": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["candidateId", "prediction", "recommended"],
+      "properties": {
+        "candidateId": { "$ref": "#/$defs/Text" },
+        "prediction": { "$ref": "#/$defs/Text" },
+        "recommended": { "type": "boolean" }
+      }
+    },
+    "ReportSource": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["content"],
+          "properties": { "content": { "$ref": "#/$defs/Text" } }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["digest"],
+          "properties": { "digest": { "type": "string", "pattern": "^[0-9a-f]{64}$", "maxLength": 64 } },
+          "description": "仅有 SHA-256 固定引用，未取得或核验原件。"
+        }
+      ]
+    },
+    "CalculationReport": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["calculationId", "modelVersion", "source", "candidates"],
+      "properties": {
+        "calculationId": { "$ref": "#/$defs/Text" },
+        "modelVersion": { "$ref": "#/$defs/Text" },
+        "source": { "$ref": "#/$defs/ReportSource" },
+        "candidates": {
+          "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/Candidate" },
+          "description": "保留原顺序，服务校验同一报告内 candidateId 唯一。"
+        }
+      }
+    },
+    "Adoption": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["decision"],
+      "properties": {
+        "decision": { "$ref": "#/$defs/Text" },
+        "candidate": { "oneOf": [{ "$ref": "#/$defs/CandidateRef" }, { "type": "null" }] },
+        "supersedesSelectionId": {
+          "$ref": "#/$defs/OptionalText",
+          "description": "同档案前一选择的事件键。缺省或 null 为根，允许前驱后到。"
+        }
+      }
+    },
+    "Actual": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["adoptionKey", "result"],
+      "properties": {
+        "adoptionKey": { "$ref": "#/$defs/Text" },
+        "result": { "$ref": "#/$defs/Text" }
+      }
+    },
+    "Correction": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["correctsKey", "result"],
+      "properties": {
+        "correctsKey": { "$ref": "#/$defs/Text", "description": "已有实际结果或更正的事件键。" },
+        "result": { "$ref": "#/$defs/Text" }
+      }
+    },
+    "Evidence": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["content"],
+      "properties": {
+        "referenceKey": { "$ref": "#/$defs/OptionalText", "description": "省略时关联档案，指定时必须指向档案内已有事件。" },
+        "content": { "$ref": "#/$defs/Text" }
+      }
+    },
+    "RecordEvent": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["key", "kind", "payload"],
+      "properties": {
+        "key": { "$ref": "#/$defs/Text", "description": "档案内的幂等键，同时用作选择 ID。" },
+        "runId": { "$ref": "#/$defs/OptionalText" },
+        "kind": { "type": "string" },
+        "payload": { "type": "object" }
+      },
+      "oneOf": [
+        { "properties": { "kind": { "const": "report" }, "payload": { "$ref": "#/$defs/CalculationReport" } } },
+        { "properties": { "kind": { "const": "adoption" }, "payload": { "$ref": "#/$defs/Adoption" } } },
+        { "properties": { "kind": { "const": "actual" }, "payload": { "$ref": "#/$defs/Actual" } } },
+        { "properties": { "kind": { "const": "correction" }, "payload": { "$ref": "#/$defs/Correction" } } },
+        { "properties": { "kind": { "const": "evidence" }, "payload": { "$ref": "#/$defs/Evidence" } } }
+      ]
+    },
+    "AppendResult": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["appended"],
+      "properties": { "appended": { "type": "boolean", "description": "首次写入为 true，同键同内容重投为 false。" } }
+    },
+    "DecisionRecord": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "input", "events", "selectionStatus", "effectiveSelectionId", "candidatesWithoutOriginal"],
+      "properties": {
+        "id": { "$ref": "#/$defs/RecordId" },
+        "input": { "$ref": "#/$defs/Text" },
+        "assumptions": { "type": ["string", "null"] },
+        "runId": { "$ref": "#/$defs/OptionalText" },
+        "events": { "type": "array", "items": { "$ref": "#/$defs/RecordEvent" }, "description": "按追加顺序展示全部证据。" },
+        "selectionStatus": { "enum": ["NONE", "EFFECTIVE", "CONFLICT"] },
+        "effectiveSelectionId": { "$ref": "#/$defs/OptionalText" },
+        "candidatesWithoutOriginal": { "type": "array", "items": { "$ref": "#/$defs/CandidateRef" } }
+      },
+      "oneOf": [
+        { "properties": { "selectionStatus": { "const": "EFFECTIVE" }, "effectiveSelectionId": { "$ref": "#/$defs/Text" } } },
+        { "properties": { "selectionStatus": { "enum": ["NONE", "CONFLICT"] }, "effectiveSelectionId": { "type": "null" } } }
+      ],
+      "description": "唯一完整替代链的链尾有效。无选择为 NONE，多根、断链、分叉、环或重复选择 ID 为 CONFLICT。"
+    },
+    "DecisionRecordList": { "type": "array", "items": { "$ref": "#/$defs/DecisionRecord" } },
+    "EventCount": { "type": "integer", "minimum": 0 },
+    "DecisionRecordIndexEntry": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "eventCount", "reportCount", "adoptionCount", "actualCount", "correctionCount", "evidenceCount"],
+      "properties": {
+        "id": { "$ref": "#/$defs/RecordId" },
+        "eventCount": { "$ref": "#/$defs/EventCount", "description": "All events on the record, including superseded choices and corrections." },
+        "reportCount": { "$ref": "#/$defs/EventCount" },
+        "adoptionCount": { "$ref": "#/$defs/EventCount" },
+        "actualCount": { "$ref": "#/$defs/EventCount" },
+        "correctionCount": { "$ref": "#/$defs/EventCount" },
+        "evidenceCount": { "$ref": "#/$defs/EventCount" }
+      }
+    },
+    "DecisionRecordIndexPage": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["items", "hasMore"],
+      "properties": {
+        "items": { "type": "array", "maxItems": 100, "items": { "$ref": "#/$defs/DecisionRecordIndexEntry" } },
+        "hasMore": { "type": "boolean", "description": "Another matching ID existed after this page at read time." }
+      }
+    }
+  }
+}
