@@ -6,7 +6,7 @@ import { URL } from "node:url";
 import { defineExtension, defineTool } from "@earendil-works/pi-durable";
 import { artifactCache, ArtifactError } from "./artifact-cache.mjs";
 
-const target = {
+export const target = {
   format: "weaver-node-v1",
   harness: "pi-durable",
   harnessVersion: JSON.parse(readFileSync(new URL("../package.json", import.meta.resolve("@earendil-works/pi-durable")))).version,
@@ -81,7 +81,7 @@ let cache;
 export async function installCode(registry, agent, allowedTools, signal) {
   function checkApproval() {
     if (signal?.aborted) throw new ArtifactError("artifact-cancelled");
-    if (!codeCatalog().approvedCodeArtifactDigests?.includes(agent.codeArtifact?.digest)) {
+    if (!codeCatalog(process.env, true).approvedCodeArtifactDigests?.includes(agent.codeArtifact?.digest)) {
       throw new ArtifactError("artifact-not-approved");
     }
   }

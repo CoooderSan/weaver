@@ -30,6 +30,7 @@ type replica struct {
 	restarts int32
 }
 type drainStatus struct {
+	rolloutIdentity
 	Owner     string
 	RuntimeID string
 	Instance  string

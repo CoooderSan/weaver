@@ -5,7 +5,8 @@
  * by the caller's input (conversationId) and, once the control plane wires it,
  * by reusing the conversation storage. The adapter never owns model credentials.
  */
-/* global fetch, setTimeout, clearTimeout, AbortController, URL, queueMicrotask */
+/* global fetch, setTimeout, clearTimeout, AbortController, AbortSignal, URL, queueMicrotask */
+import { sharedCancellation } from "./shared-cancellation.mjs";
 import http from "node:http";
 import { performance } from "node:perf_hooks";
 import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
@@ -26,7 +27,7 @@ import { openTurnLease } from "./turn-lease.mjs";
 import { startHeartbeat } from "./heartbeat.mjs";
 import { createStubModels, createTranscriptFaux } from "./model.mjs";
 import { admittedAgent, canonicalJson, digestOf } from "./agent.mjs";
-import { codeCatalog, installCode } from "./code-artifact.mjs";
+import { codeCatalog, installCode, target as codeArtifactTarget } from "./code-artifact.mjs";
 import { ArtifactError } from "./artifact-cache.mjs";
 import { collectArtifacts } from "./artifacts.mjs";
 import { validate } from "./schema-lite.mjs";
@@ -69,91 +70,60 @@ function persistHostLineage(hostStateLineageId) {
   writeFileSync(LINEAGE_PATH, JSON.stringify({ hostStateLineageId }));
 }
 
-/**
- * Stable identity of this host's state lineage. Publication pins an agent to it, so it must
- * survive restarts and stay unique per data directory. Q4：本地缺失时优先从平台 PG 投影 hydrate。
- */
-let HOST_LINEAGE = (() => {
-  try {
-    return JSON.parse(readFileSync(LINEAGE_PATH, "utf8")).hostStateLineageId;
-  } catch {
-    const fromEnv = process.env.WEAVER_HOST_LINEAGE_ID?.trim();
-    if (fromEnv) {
-      persistHostLineage(fromEnv);
-      return fromEnv;
-    }
-    return null;
-  }
-})();
-
-/**
- * 解析权威 host lineage：本地 → 环境 → 平台 GET/POST → 新建并登记
- *
- * @returns {Promise<string>}
- */
+// The local file and environment are seeds only. A host connected to Weaver
+// must confirm the canonical value before opening the listener, on every boot.
 async function resolveHostLineage() {
-  if (HOST_LINEAGE) {
-    // 本地已有时仍尽量登记到平台，避免冷启后只有 emptyDir 有值
-    await registerHostLineage(HOST_LINEAGE).catch(() => undefined);
-    return HOST_LINEAGE;
+  let seed;
+  try {
+    seed = JSON.parse(readFileSync(LINEAGE_PATH, "utf8")).hostStateLineageId;
+  } catch {
+    // A fresh emptyDir has no local projection.
   }
-  if (PLATFORM_URL && RUNTIME_ID && PLATFORM_TOKEN) {
+  seed ||= process.env.WEAVER_HOST_LINEAGE_ID?.trim();
+  if (!PLATFORM_URL) {
+    if (rolloutToken) throw new Error("protected-rollout-requires-platform");
+    const standalone = seed || randomUUID();
+    persistHostLineage(standalone);
+    return standalone;
+  }
+  if (!RUNTIME_ID || !PLATFORM_TOKEN) throw new Error("lineage-platform-identity-missing");
+  const base = `${PLATFORM_URL.replace(/\/$/, "")}/internal/v1/runtimes/${RUNTIME_ID}/host-lineage`;
+  const headers = {
+    authorization: `Bearer ${PLATFORM_TOKEN}`,
+    "content-type": "application/json",
+    "x-weaver-runtime-id": RUNTIME_ID,
+  };
+  const proposed = UUID.test(seed ?? "") ? seed : randomUUID();
+  let delay = 250;
+  for (;;) {
+    let canonical;
     try {
-      const base = `${PLATFORM_URL.replace(/\/$/, "")}/internal/v1/runtimes/${RUNTIME_ID}/host-lineage`;
-      const headers = {
-        authorization: `Bearer ${PLATFORM_TOKEN}`,
-        "content-type": "application/json",
-        "x-weaver-runtime-id": RUNTIME_ID,
-      };
-      const existing = await fetch(base, { headers });
-      if (existing.ok) {
-        const body = await existing.json();
-        if (body?.hostStateLineageId) {
-          persistHostLineage(body.hostStateLineageId);
-          HOST_LINEAGE = body.hostStateLineageId;
-          return HOST_LINEAGE;
-        }
+      let response = await fetch(base, { headers, redirect: "error", signal: AbortSignal.timeout(5000) });
+      if (response.status === 404) {
+        await response.body?.cancel();
+        response = await fetch(base, {
+          method: "POST", headers, redirect: "error", signal: AbortSignal.timeout(5000),
+          body: JSON.stringify({ hostStateLineageId: proposed }),
+        });
       }
-      const proposed = randomUUID();
-      const registered = await fetch(base, {
-        method: "POST", headers, body: JSON.stringify({ hostStateLineageId: proposed }),
-      });
-      if (registered.ok) {
-        const body = await registered.json();
-        const canonical = body?.hostStateLineageId || proposed;
-        persistHostLineage(canonical);
-        HOST_LINEAGE = canonical;
-        return HOST_LINEAGE;
+      if (response.ok) {
+        const value = (await response.json())?.hostStateLineageId;
+        if (typeof value === "string" && UUID.test(value)) canonical = value;
+      } else {
+        await response.body?.cancel();
       }
     } catch {
-      // 平台不可达时退回本地新建；admission 仍可能在冷续时 409，运维需保证平台可达
+      // Retry timeouts, invalid replies and lost registration acknowledgements.
     }
+    if (canonical) {
+      persistHostLineage(canonical);
+      return canonical;
+    }
+    console.warn(JSON.stringify({ lineage: "awaiting-platform", retryMs: delay }));
+    await new Promise(resolve => setTimeout(resolve, delay));
+    delay = Math.min(delay * 2, 5000);
   }
-  const created = randomUUID();
-  persistHostLineage(created);
-  HOST_LINEAGE = created;
-  return HOST_LINEAGE;
 }
-
-/**
- * 向平台登记 lineage（幂等：平台以既有为准）
- *
- * @param {string} hostStateLineageId
- */
-async function registerHostLineage(hostStateLineageId) {
-  if (!PLATFORM_URL || !RUNTIME_ID || !PLATFORM_TOKEN) return;
-  const base = `${PLATFORM_URL.replace(/\/$/, "")}/internal/v1/runtimes/${RUNTIME_ID}/host-lineage`;
-  await fetch(base, {
-    method: "POST",
-    headers: {
-      authorization: `Bearer ${PLATFORM_TOKEN}`,
-      "content-type": "application/json",
-      "x-weaver-runtime-id": RUNTIME_ID,
-    },
-    body: JSON.stringify({ hostStateLineageId }),
-  });
-}
-
 
 /** Fields an admission bundle must carry before this host accepts it. */
 function validateAdmissionBundle(bundle) {
@@ -775,9 +745,15 @@ async function rolloutDrain(req, res) {
   }
   if (body.action === "status") {
     const reachable = STORAGE_URL && await pgReachable(STORAGE_URL);
-    const accepting = Boolean(reachable && !admissionBlocked() &&
-      (!process.env.WEAVER_ARTIFACT_APPROVALS || (DIGEST.test(RELEASE_DIGEST ?? "") && codeCatalog().codeArtifactTarget)));
-    return send(res, accepting ? 200 : 503, { runtimeId: RUNTIME_ID, accepting });
+    const catalog = codeCatalog();
+    const accepting = Boolean(PLATFORM_URL && reachable && !admissionBlocked() &&
+      DIGEST.test(RELEASE_DIGEST ?? "") && (!process.env.WEAVER_ARTIFACT_APPROVALS || catalog.codeArtifactTarget));
+    return send(res, accepting ? 200 : 503, {
+      runtimeId: RUNTIME_ID, accepting, hostStateLineageId: HOST_LINEAGE,
+      runtimeReleaseDigest: RELEASE_DIGEST, codeArtifactTarget,
+      compositionId: process.env.WEAVER_COMPOSITION_ID ?? "pi-durable-standard",
+      approvalDigest: digestOf(catalog.approvedCodeArtifactDigests ?? []),
+    });
   }
   const now = performance.now();
   if (barrier && barrier.expires > now && barrier.owner !== body.owner) {
@@ -797,11 +773,25 @@ function requireActive(run) {
   if (run.status === "cancelled") throw new Error("run-cancelled");
 }
 
+async function cancelLocal(id) {
+  const run = runs.get(id);
+  if (!run || run.result || run.status === "cancelled") return;
+  run.status = "cancelled";
+  run.cancellation?.abort();
+  persist(run);
+  await run.submission?.abort(ctx).catch(() => {});
+}
+
+const cancellations = STORAGE_URL && RUNTIME_ID
+  ? sharedCancellation(STORAGE_URL, RUNTIME_ID, inFlight, cancelLocal) : null;
+
 async function execute(run) {
   inFlight.add(run.runId);
   run.cancellation = new AbortController();
   let codeHandle;
   try {
+    await cancellations?.check([run.runId]);
+    requireActive(run);
     // Conversation-scoped storage is what makes turn N+1 see turn N.
     const scope = run.conversationId ? `conversations/${run.conversationId}` : `runs/${run.runId}`;
     // Second line of defence: even a validated identifier must stay under the data root.
@@ -922,6 +912,8 @@ async function execute(run) {
     const conversation = await harness.root(ctx, agentChange);
     // Idempotent; schedules any task a previous process left unfinished.
     requireActive(run);
+    await cancellations?.check([run.runId]);
+    requireActive(run);
     harness.resume();
     run.harness = harness;
     run.conversation = conversation;
@@ -933,6 +925,7 @@ async function execute(run) {
     });
     // Deliver liveness before generation so a crash mid-run is observable.
     await flush(run);
+    await cancellations?.check([run.runId]);
     requireActive(run);
     const submission = await conversation.submit(
       { type: "input", content: textInput(run.input), requestId: run.runId },
@@ -954,6 +947,7 @@ async function execute(run) {
     const output = settled.status === "done" ? answerText(answerEntry) : undefined;
     // Usage is per Run: pi-durable keeps it on the assistant entry it settled with.
     const usage = usageOf(answerEntry);
+    await cancellations?.check([run.runId]);
     requireActive(run);
     run.status = settled.status === "done" ? "succeeded" : "failed";
     // A model can echo a credential from its context or a tool result; redact before the
@@ -1006,6 +1000,7 @@ async function execute(run) {
       await run.releaseStorage().catch(() => {});
     }
     inFlight.delete(run.runId);
+    await cancellations?.finish(run.runId).catch(() => console.error("cancel-cleanup-unavailable"));
   }
 }
 
@@ -1174,7 +1169,7 @@ const server = http.createServer(async (req, res) => {
           }
         } catch (error) {
           const code = error instanceof ArtifactError ? error.message : "artifact-document-invalid";
-          const temporary = ["artifact-unavailable", "artifact-cache-full", "artifact-cache-busy", "artifact-authorization-failed"].includes(code);
+          const temporary = ["artifact-approval-unavailable", "artifact-unavailable", "artifact-cache-full", "artifact-cache-busy", "artifact-authorization-failed"].includes(code);
           return send(res, temporary ? 503 : 422, { code });
         }
         if (admissionBlocked()) return send(res, 503, { code: "runtime-not-ready" });
@@ -1245,6 +1240,18 @@ const server = http.createServer(async (req, res) => {
     const match = url.pathname.match(/^\/runtime\/v1\/runs\/([^/]+)(\/events|\/result|\/cancel)?$/);
     if (match) {
       const run = runs.get(match[1]);
+      if (req.method === "POST" && match[2] === "/cancel" && UUID.test(match[1])) {
+        if (run) {
+          await cancelLocal(run.runId);
+          return send(res, 202, { runId: run.runId, status: run.status });
+        }
+        if (cancellations) {
+          try { await cancellations.request(match[1]); } catch {
+            return send(res, 503, { code: "cancel-unavailable" });
+          }
+          return send(res, 202, { runId: match[1], status: "cancelling" });
+        }
+      }
       if (!run) return send(res, 404, { code: "run-not-found" });
       const suffix = match[2] ?? "";
       if (req.method === "GET" && suffix === "") {
@@ -1264,19 +1271,7 @@ const server = http.createServer(async (req, res) => {
       if (req.method === "GET" && suffix === "/result") {
         return run.result ? send(res, 200, run.result) : send(res, 404, { code: "result-not-ready" });
       }
-      if (req.method === "POST" && suffix === "/cancel") {
-        if (!run.result) {
-          run.status = "cancelled";
-          run.cancellation?.abort();
-          persist(run);
-          try {
-            await run.submission?.abort(ctx);
-          } catch {
-            // The request is already recorded while the pending submission settles.
-          }
-        }
-        return send(res, 202, { runId: run.runId, status: run.status });
-      }
+
     }
     return send(res, 404, { code: "not-found" });
   } catch {
@@ -1393,7 +1388,7 @@ async function recover() {
 // deployment. A container deployment binds the pod address explicitly and relies on the
 // NetworkPolicy, so this is opt-in rather than the default.
 // 先 hydrate lineage 再监听，避免 catalog/admission 读到空 lineage
-HOST_LINEAGE = await resolveHostLineage();
+const HOST_LINEAGE = await resolveHostLineage();
 
 server.listen(PORT, BIND_HOST, async () => {
   const recovered = await recover();

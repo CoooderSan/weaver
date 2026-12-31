@@ -1,3 +1,4 @@
+/* global setTimeout */
 /**
  * A runtime the platform can see.
  *
@@ -24,6 +25,10 @@ const platform = http.createServer(async (req, res) => {
   const raw = Buffer.concat(chunks).toString("utf8").trim();
   received.push({ url: req.url, method: req.method, authorization: req.headers.authorization,
     runtimeHeader: req.headers["x-weaver-runtime-id"], body: raw.length === 0 ? null : JSON.parse(raw) });
+  if (req.url.endsWith("/host-lineage")) {
+    return res.writeHead(200, { "content-type": "application/json" })
+      .end(JSON.stringify({ hostStateLineageId: randomUUID() }));
+  }
   res.writeHead(204).end();
 });
 await new Promise((resolve) => platform.listen(0, "127.0.0.1", resolve));

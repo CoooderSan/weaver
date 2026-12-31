@@ -7,6 +7,8 @@
 
 ### Changed
 
+- **Protected rollouts**. Managed Pi Hosts wait for the platform lineage before listening. The Operator checks replica identity and compatibility before routing. Shared Hosts forward cancellation through PostgreSQL across both cutovers. Admission retries temporary approval read errors. The Pi execution port distinguishes definitive refusals from temporary ones. Compatibility builds install dependencies as node in a writable stage.
+
 - **Runtime admission and upgrades**. Managed declarative Runs require confirmed policy limits. Recovery and new Runs recheck extension approval. Rebuild and reapprove preview code bundles missing the harness version in their manifest. Protected rollouts require a lane-aware Service and temporary preview capacity. Apply Flyway V41 before retrying exhausted shared builds through the platform.
 
 - **Runtime recovery**. Shared admission requires a confirmed platform receipt. An explicit rejection after a proven pre-acceptance retry can settle the Run. Missing inactive snapshots are evicted. Host draining waits for outstanding terminal callbacks and can resend the original result on a restart with the same data directory.

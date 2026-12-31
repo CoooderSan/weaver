@@ -12,6 +12,15 @@ spec:
     metadata:
       labels:
         weaver-runtime.github.io/lane: primary
+    spec:
+      containers:
+        - name: host
+          env:
+            - name: WEAVER_RUNTIME_RELEASE_DIGEST
+              valueFrom:
+                configMapKeyRef:
+                  name: pi-durable-host
+                  key: runtimeReleaseDigest
 ---
 apiVersion: v1
 kind: Service

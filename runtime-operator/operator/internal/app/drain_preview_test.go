@@ -25,9 +25,17 @@ import (
 )
 
 func TestProtectedPreview(t *testing.T) {
-	for _, scenario := range []string{"not scheduled", "not accepting", "stale endpoint", "busy primary", "busy preview", "restart cleanup", "success"} {
+	for _, scenario := range []string{"not scheduled", "not accepting", "mixed replicas", "wrong lineage", "wrong release", "wrong target", "missing target", "wrong approval", "wrong replacement", "stale endpoint", "busy primary", "busy preview", "restart cleanup", "success"} {
 		t.Run(scenario, func(t *testing.T) {
 			ctx := t.Context()
+			identity := rolloutIdentity{HostStateLineageID: "ff8a9ce5-32b0-4b0e-97ed-70d2ceb90145", RuntimeReleaseDigest: digest, CompositionID: "pi-durable-standard", ApprovalDigest: digest}
+			target := &identity.CodeArtifactTarget
+			target.Format = "weaver-node-v1"
+			target.Harness = "pi-durable"
+			target.HarnessVersion = "1.3.0"
+			target.NodeVersion = "24.20.0"
+			target.NodeModuleABI = "137"
+			target.Platform = "linux-amd64"
 			success := scenario == "success"
 			must := func(err error) {
 				t.Helper()
@@ -57,22 +65,31 @@ func TestProtectedPreview(t *testing.T) {
 			primary.Spec.Template.Labels = laneSelector(primary, primaryLane)
 			zero := intstr.FromInt32(0)
 			primary.Spec.Strategy = appsv1.DeploymentStrategy{Type: appsv1.RollingUpdateDeploymentStrategyType, RollingUpdate: &appsv1.RollingUpdateDeployment{MaxUnavailable: &zero}}
-			cleanup := scenario == "restart cleanup" || scenario == "busy preview"
+			wrongReplacement := scenario == "wrong replacement"
+			cleanup := scenario == "restart cleanup" || scenario == "busy preview" || wrongReplacement
 			if cleanup {
 				setContainerImage(primary, s.cfg.RuntimeContainer, image)
 			}
 			must(k.Update(ctx, primary))
 			ready := func(dep *appsv1.Deployment, ip string) {
-				dep.Status = appsv1.DeploymentStatus{ObservedGeneration: 1, AvailableReplicas: 1, UpdatedReplicas: 1, Replicas: 1}
+				n := *dep.Spec.Replicas
+				dep.Status = appsv1.DeploymentStatus{ObservedGeneration: 1, AvailableReplicas: n, UpdatedReplicas: n, Replicas: n}
 				must(k.Status().Update(ctx, dep))
 				labels := dep.Spec.Selector.MatchLabels
 				rs := &appsv1.ReplicaSet{ObjectMeta: metav1.ObjectMeta{Name: dep.Name + "-rs", UID: dep.UID + "-rs", Namespace: key.Namespace, Labels: labels, OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(dep, appsv1.SchemeGroupVersion.WithKind("Deployment"))}}}
 				must(k.Create(ctx, rs))
 				pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: dep.Name + "-pod", UID: dep.UID + "-pod", Namespace: key.Namespace, Labels: labels, OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(rs, appsv1.SchemeGroupVersion.WithKind("ReplicaSet"))}}, Status: corev1.PodStatus{PodIP: ip, ContainerStatuses: []corev1.ContainerStatus{{Name: "runtime", Ready: true}}}}
 				must(k.Create(ctx, pod))
+				if n == 2 {
+					pod.Name += "-other"
+					pod.UID += "-other"
+					pod.ResourceVersion = ""
+					pod.Status.PodIP = "127.0.0.3"
+					must(k.Create(ctx, pod))
+				}
 			}
 			ready(primary, "127.0.0.1")
-			preview := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: key.Name + "-preview", Namespace: key.Namespace, UID: "preview", Generation: 1, Annotations: map[string]string{previewVersion: "1/" + digest}, OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(primary, appsv1.SchemeGroupVersion.WithKind("Deployment"))}}, Spec: *primary.Spec.DeepCopy()}
+			preview := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: key.Name + "-preview", Namespace: key.Namespace, UID: "preview", Generation: 1, Annotations: map[string]string{previewVersion: "1/" + digest, previewIdentity: identity.digest()}, OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(primary, appsv1.SchemeGroupVersion.WithKind("Deployment"))}}, Spec: *primary.Spec.DeepCopy()}
 			preview.Spec.Selector.MatchLabels[laneLabel] = previewLane
 			preview.Spec.Template.Labels[laneLabel] = previewLane
 			setContainerImage(preview, s.cfg.RuntimeContainer, image)
@@ -84,6 +101,9 @@ func TestProtectedPreview(t *testing.T) {
 			}
 			if cleanup || scenario == "stale endpoint" {
 				endpoint = primary.UID + "-pod"
+			}
+			if scenario == "mixed replicas" {
+				*preview.Spec.Replicas = 2
 			}
 			if scenario != "not scheduled" && !success {
 				must(k.Create(ctx, preview))
@@ -100,7 +120,7 @@ func TestProtectedPreview(t *testing.T) {
 				s.kube = interceptor.NewClient(k.(client.WithWatch), interceptor.Funcs{
 					Create: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
 						d := obj.(*appsv1.Deployment)
-						if !previewMatches(preview, d) || d.Spec.Selector.MatchLabels[laneLabel] != previewLane || !metav1.IsControlledBy(d, primary) {
+						if d.Annotations[previewIdentity] != identity.digest() || !previewMatches(preview, d) || d.Spec.Selector.MatchLabels[laneLabel] != previewLane || !metav1.IsControlledBy(d, primary) {
 							t.Fatal("incorrect preview")
 						}
 						d.UID = preview.UID
@@ -149,22 +169,51 @@ func TestProtectedPreview(t *testing.T) {
 					released = true
 				}
 				busy := strings.HasPrefix(scenario, "busy")
-				reply, _ := json.Marshal(drainStatus{RuntimeID: s.cfg.WeaverRuntimeID, Owner: body["owner"], Instance: "test", Busy: &busy, Accepting: isPrimary || scenario != "not accepting"})
+				reported := identity
+				if isPrimary && wrongReplacement {
+					reported.CompositionID = "incompatible"
+				}
+				if !isPrimary {
+					switch scenario {
+					case "mixed replicas":
+						if r.URL.Hostname() == "127.0.0.3" {
+							reported.CodeArtifactTarget.Platform = "linux-arm64"
+						}
+					case "wrong lineage":
+						reported.HostStateLineageID = "ff8a9ce5-32b0-4b0e-97ed-70d2ceb90146"
+					case "wrong release":
+						reported.RuntimeReleaseDigest = "sha256:" + strings.Repeat("f", 64)
+					case "wrong target":
+						reported.CodeArtifactTarget.NodeModuleABI = "138"
+					case "missing target":
+						reported.CodeArtifactTarget.HarnessVersion = ""
+					case "wrong approval":
+						reported.ApprovalDigest = "sha256:" + strings.Repeat("f", 64)
+					}
+				}
+				reply, _ := json.Marshal(drainStatus{rolloutIdentity: reported, RuntimeID: s.cfg.WeaverRuntimeID, Owner: body["owner"], Instance: "test", Busy: &busy, Accepting: isPrimary || scenario != "not accepting"})
 				return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(string(reply)))}, nil
 			})}
 			err := p.rollout(ctx, ev)
+			if scenario == "mixed replicas" && (err == nil || !strings.Contains(err.Error(), "identity differs")) {
+				t.Fatalf("missed incompatible replica: %v", err)
+			}
 			if success && strings.Join(order, ",") != "127.0.0.1,127.0.0.2" {
 				t.Fatalf("unexpected hold order %v: %v", order, err)
 			}
 			if (err == nil) != (success || scenario == "restart cleanup") {
 				t.Fatalf("unexpected result %v", err)
 			}
-			if held != (success || cleanup || scenario == "busy primary") || released != strings.HasPrefix(scenario, "busy") {
+			if held != (success || cleanup && !wrongReplacement || scenario == "busy primary") || released != strings.HasPrefix(scenario, "busy") {
 				t.Fatalf("held=%v released=%v err=%v", held, released, err)
 			}
 			must(k.Get(ctx, key, svc))
 			must(k.Get(ctx, key, primary))
-			if svc.Spec.Selector[laneLabel] != primaryLane || (primary.Spec.Template.Spec.Containers[0].Image == image) != (cleanup || success) {
+			wantLane := primaryLane
+			if wrongReplacement {
+				wantLane = previewLane
+			}
+			if svc.Spec.Selector[laneLabel] != wantLane || (primary.Spec.Template.Spec.Containers[0].Image == image) != (cleanup || success) {
 				t.Fatalf("unsafe primary or route: %v", err)
 			}
 			err = k.Get(ctx, client.ObjectKeyFromObject(preview), preview)

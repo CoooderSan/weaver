@@ -2,9 +2,12 @@ package app
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
+	"regexp"
 	"time"
 
 	appsv1 "k8s.io/api/apps/v1"
@@ -23,8 +26,41 @@ import (
 const laneLabel = "weaver-runtime.github.io/lane"
 const previewVersion = "weaver-runtime.github.io/preview-version"
 const previewRouted = "weaver-runtime.github.io/preview-routed"
+const previewIdentity = "weaver-runtime.github.io/preview-identity"
 const primaryLane = "primary"
 const previewLane = "preview"
+
+// The compatibility target is independent of the lockfile's build digest.
+// Pin it from the serving pool so a leader restart cannot silently establish
+// a new baseline using the replacement image.
+type rolloutIdentity struct {
+	HostStateLineageID   string
+	RuntimeReleaseDigest string
+	CompositionID        string
+	ApprovalDigest       string
+	CodeArtifactTarget   struct {
+		Format, Harness, HarnessVersion, NodeVersion, NodeModuleABI, Platform string
+	}
+}
+
+var lineageUUID = regexp.MustCompile(`(?i)^[a-f0-9]{8}-[a-f0-9]{4}-[1-5][a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$`)
+
+func (id rolloutIdentity) digest() string {
+	target := id.CodeArtifactTarget
+	if !lineageUUID.MatchString(id.HostStateLineageID) || !contract.ValidDigest(id.RuntimeReleaseDigest) ||
+		!contract.ValidDigest(id.ApprovalDigest) || id.CompositionID == "" ||
+		target.Format != "weaver-node-v1" || target.Harness != "pi-durable" || target.HarnessVersion == "" ||
+		target.NodeVersion == "" || target.NodeModuleABI == "" || target.Platform == "" {
+		return ""
+	}
+	data, _ := json.Marshal(id)
+	return fmt.Sprintf("sha256:%x", sha256.Sum256(data))
+}
+
+type protectedRollout struct {
+	*LockPoller
+	expectedIdentity string
+}
 
 func laneSelector(dep *appsv1.Deployment, lane string) map[string]string {
 	labels := maps.Clone(dep.Spec.Selector.MatchLabels)
@@ -53,7 +89,7 @@ func (p *LockPoller) switchLane(ctx context.Context, primary *appsv1.Deployment,
 	return p.kube.Update(ctx, svc)
 }
 
-func (p *LockPoller) accepting(ctx context.Context, dep *appsv1.Deployment) (map[types.UID]replica, error) {
+func (p *protectedRollout) accepting(ctx context.Context, dep *appsv1.Deployment) (map[types.UID]replica, error) {
 	var live appsv1.Deployment
 	if err := p.kube.Get(ctx, client.ObjectKeyFromObject(dep), &live); err != nil {
 		return nil, err
@@ -68,8 +104,19 @@ func (p *LockPoller) accepting(ctx context.Context, dep *appsv1.Deployment) (map
 		return nil, err
 	}
 	for _, pod := range pods {
-		if _, err := p.drainRequest(ctx, pod.address, string(uuid.NewUUID()), "status"); err != nil {
+		status, err := p.drainRequest(ctx, pod.address, string(uuid.NewUUID()), "status")
+		if err != nil {
 			return nil, err
+		}
+		identity := status.rolloutIdentity.digest()
+		if identity == "" {
+			return nil, errors.New("incomplete host rollout identity")
+		}
+		if p.expectedIdentity == "" && live.Spec.Selector.MatchLabels[laneLabel] == primaryLane {
+			p.expectedIdentity = identity
+		}
+		if identity != p.expectedIdentity {
+			return nil, errors.New("host rollout identity differs from serving pool")
 		}
 	}
 	return pods, nil
@@ -77,7 +124,7 @@ func (p *LockPoller) accepting(ctx context.Context, dep *appsv1.Deployment) (map
 
 // Do not place a barrier on old replicas until endpoints route exclusively to
 // the accepting replacement. Ready alone does not imply Host admission.
-func (p *LockPoller) serving(ctx context.Context, primary, target *appsv1.Deployment) error {
+func (p *protectedRollout) serving(ctx context.Context, primary, target *appsv1.Deployment) error {
 	pods, err := p.accepting(ctx, target)
 	if err != nil {
 		return err
@@ -133,7 +180,8 @@ func (p *LockPoller) waitFor(ctx context.Context, check func(context.Context) er
 // A deterministic name and controller UID allow reconciliation after re-election.
 // The two Deployment selectors never overlap. A stale preview is retired only
 // after traffic has returned to a healthy primary.
-func (p *LockPoller) withPreview(ctx context.Context, dep *appsv1.Deployment, ev contract.LockfileEvent) error {
+func (poller *LockPoller) withPreview(ctx context.Context, dep *appsv1.Deployment, ev contract.LockfileEvent) error {
+	p := &protectedRollout{LockPoller: poller}
 	if dep.Spec.Selector == nil || len(dep.Spec.Selector.MatchLabels) < 2 || len(dep.Spec.Selector.MatchExpressions) > 0 || dep.Spec.Selector.MatchLabels[laneLabel] != primaryLane ||
 		dep.Spec.Template.Labels[laneLabel] != primaryLane || dep.Spec.Replicas == nil || dep.UID == "" {
 		return errors.New("protected rollout requires a primary lane selector")
@@ -162,6 +210,12 @@ func (p *LockPoller) withPreview(ctx context.Context, dep *appsv1.Deployment, ev
 	if exists && (!metav1.IsControlledBy(&preview, dep) || preview.Spec.Selector == nil ||
 		!maps.Equal(preview.Spec.Selector.MatchLabels, laneSelector(dep, previewLane)) || preview.Annotations[previewVersion] == "" || preview.DeletionTimestamp != nil) {
 		return errors.New("foreign or deleting preview deployment")
+	}
+	if exists {
+		p.expectedIdentity = preview.Annotations[previewIdentity]
+		if !contract.ValidDigest(p.expectedIdentity) {
+			return errors.New("missing primary identity on preview")
+		}
 	}
 	if svc.Spec.Selector[laneLabel] == previewLane && !exists {
 		return errors.New("preview route has no deployment")
@@ -192,13 +246,13 @@ func (p *LockPoller) withPreview(ctx context.Context, dep *appsv1.Deployment, ev
 		return nil
 	}
 	if !exists {
-		if _, err := p.replicas(ctx, dep); err != nil {
+		if _, err := p.accepting(ctx, dep); err != nil {
 			return err
 		}
 		ref := metav1.NewControllerRef(dep, appsv1.SchemeGroupVersion.WithKind("Deployment"))
 		ref.BlockOwnerDeletion = nil
 		preview = appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: key.Name, Namespace: key.Namespace,
-			Annotations:     map[string]string{previewVersion: version},
+			Annotations:     map[string]string{previewVersion: version, previewIdentity: p.expectedIdentity},
 			OwnerReferences: []metav1.OwnerReference{*ref}},
 			Spec: *candidate.Spec.DeepCopy()}
 		preview.Spec.Selector.MatchLabels[laneLabel] = previewLane
@@ -254,6 +308,11 @@ func (p *LockPoller) withPreview(ctx context.Context, dep *appsv1.Deployment, ev
 	if primary.UID != dep.UID || primary.Generation != dep.Generation || primary.DeletionTimestamp != nil {
 		return errors.New("primary changed before cutover")
 	}
+	if svc.Spec.Selector[laneLabel] == primaryLane {
+		if _, err := p.accepting(ctx, dep); err != nil {
+			return err
+		}
+	}
 	candidate.ResourceVersion = primary.ResourceVersion
 	if err := p.switchLane(ctx, dep, previewLane); err != nil {
 		return err
@@ -281,7 +340,7 @@ func (p *LockPoller) withPreview(ctx context.Context, dep *appsv1.Deployment, ev
 	return p.retirePreview(ctx, &fresh, &preview)
 }
 
-func (p *LockPoller) retirePreview(ctx context.Context, dep, preview *appsv1.Deployment) error {
+func (p *protectedRollout) retirePreview(ctx context.Context, dep, preview *appsv1.Deployment) error {
 	if _, err := p.accepting(ctx, dep); err != nil {
 		return err
 	}

@@ -36,6 +36,7 @@ const hostStateLineageId = randomUUID();
 const token = randomUUID();
 const drainToken = randomUUID();
 const records = { downloads: 0, hydrations: 0, models: [], callbacks: [] };
+let blockedModel;
 let receipt;
 const legacyRevision = randomUUID();
 let legacyStatus = 404;
@@ -67,6 +68,7 @@ const platform = createServer(async (req, res) => {
   if (req.url.endsWith("/chat/completions")) {
     const { messages } = body;
     records.models.push(messages);
+    await blockedModel;
     const hasResult = messages.at(-1).role === "tool";
     const delta = hasResult ? { role: "assistant", content: "verified" } : {
       role: "assistant", tool_calls: [{ index: 0, id: "call" + records.models.length, type: "function",
@@ -176,6 +178,14 @@ try {
   const admit = () => a.post("admission", { ...binding, schemaVersion: 1, runtimeReleaseDigest, compositionId,
     artifactDocumentCanonical: canonicalJson(doc), policy: { timeoutMs: 20000, maxOutputTokens: 1024 }, expectedHostStateLineageId: hostStateLineageId,
     requestDigest: "sha256:" + "e".repeat(64) });
+  let resumeAdmission;
+  blockedDownload = new Promise(resolve => { resumeAdmission = resolve; });
+  const pendingAdmission = admit();
+  await waitFor(() => records.downloads === 1);
+  await rm(approvals);
+  resumeAdmission();
+  assert.equal((await pendingAdmission).status, 503);
+  await writeFile(approvals, codeArtifact.digest);
   for (const fault of ["unavailable", "invalid"]) {
     receiptFailure = fault;
     assert.equal((await admit()).status, 503, fault);
@@ -227,7 +237,14 @@ try {
   const drain = (host, action, id = owner) =>
     host.post("rollout-drain", { runtimeId: binding.runtimeId, owner: id, action }, drainToken);
   assert.equal((await a.post("rollout-drain", {})).status, 403);
-  assert.equal((await (await drain(a, "status")).json()).accepting, true);
+  const status = await (await drain(a, "status")).json();
+  assert.equal(status.accepting, true);
+  assert.equal(status.hostStateLineageId, hostStateLineageId);
+  assert.equal(status.runtimeReleaseDigest, runtimeReleaseDigest);
+  assert.equal(status.compositionId, compositionId);
+  assert.equal(status.approvalDigest, digestOf([codeArtifact.digest]));
+  assert.equal(status.codeArtifactTarget.harnessVersion, codeArtifact.harnessVersion);
+  assert.equal(status.codeArtifactTarget.platform, codeArtifact.platform);
   assert.equal((await (await drain(a, "hold")).json()).busy, false);
   assert.equal((await drain(a, "status")).status, 503);
   assert.equal((await drain(a, "release", randomUUID())).status, 409);
@@ -258,17 +275,38 @@ try {
   assert.deepEqual(evidence.map(x => x.payload.digest), [codeArtifact.digest, codeArtifact.digest]);
   await b.stop();
   const c = await start("C");
-  let unblock;
-  blockedDownload = new Promise(resolve => { unblock = resolve; });
-  const id = await submit(c, "cancel during load");
-  await waitFor(() => records.downloads === 3);
-  assert.equal((await (await drain(c, "hold")).json()).busy, true);
-  const cancelled = await c.post("runs/" + id + "/cancel", {});
-  unblock();
-  assert.equal(cancelled.status, 202);
-  assert.equal((await result(id)).outcome, "cancelled");
+  const d = await start("D");
+  for (const [holder, receiver] of [[c, d], [d, c]]) {
+    let unblock;
+    blockedDownload = new Promise(resolve => { unblock = resolve; });
+    const before = records.downloads;
+    const id = await submit(holder, "cancel during load");
+    await waitFor(() => records.downloads > before);
+    assert.equal((await (await drain(holder, "hold")).json()).busy, true);
+    const cancelled = await receiver.post("runs/" + id + "/cancel", {});
+    assert.equal(cancelled.status, 202);
+    unblock();
+    assert.equal((await result(id)).outcome, "cancelled");
+    assert.equal((await drain(holder, "release")).status, 200);
+  }
   assert.equal(records.models.length, 4);
-  console.log(JSON.stringify({ ok: true, crossReplica: true, originalDigest: codeArtifact.digest,
+  for (const [holder, receiver] of [[c, d], [d, c]]) {
+    let resume;
+    blockedModel = new Promise(resolve => { resume = resolve; });
+    const before = records.models.length;
+    const id = await submit(holder, "cancel during generation");
+    await waitFor(() => records.models.length > before);
+    assert.equal((await (await drain(holder, "hold")).json()).busy, true);
+    assert.equal((await receiver.post("runs/" + id + "/cancel", {})).status, 202);
+    try {
+      assert.equal((await result(id)).outcome, "cancelled");
+      assert.equal(records.models.length, before + 1);
+    } finally {
+      resume();
+    }
+    assert.equal((await drain(holder, "release")).status, 200);
+  }
+  console.log(JSON.stringify({ ok: true, crossReplica: true, cancelDuringGeneration: true, originalDigest: codeArtifact.digest,
     loadMs: evidence.map(x => x.payload.loadMs), cancelWhileLoading: true }));
 } finally {
   for (const child of children) child.kill("SIGKILL");

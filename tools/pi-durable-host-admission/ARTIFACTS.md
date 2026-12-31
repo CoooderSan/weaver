@@ -48,3 +48,11 @@ docker build -f tools/pi-durable-host-admission/container/Dockerfile.artifacts -
 先通过审批文件授权摘要，再读取 catalog 并登记。平台在 codeArtifact 文档内冻结下载对象与清单摘要。Host 在准入时实际加载扩展，回执增加 codeArtifactDigest。派发在 agent.documentCanonical 旁提供相同的 agent.codeArtifactDigest，避免旧副本静默忽略扩展。扩展仅允许导出工具工厂，工具名须同时出现在组合与 Agent 文档；不允许覆盖 codemode 或 mcp__ 前缀。执行记录 agent.artifact.loaded 事件包含实际制品和运行基座标识、加载毫秒数及缓存统计。
 
 本地缓存与远程制品保留独立。缓存丢失不改变发布绑定。隔离工作区文件、保证数据库持久化和保留历史依赖仍由部署方负责。计划滚动时应先在调度层保护不可恢复任务，再终止 Pod。进程级退出预算超时返回 DRAIN_TIMEOUT 并异常退出，不能阻止 Kubernetes 删除已经终止的 Pod。
+
+## 共享副本切流与取消
+
+受管 Host 启动时等待平台返回有效的 lineage。部署时先确保平台的 host-lineage 接口可达，配置足够的启动探针预算。平台暂时不可达时 Host 退避重试，期间不会接单。
+
+启用保护切流前，两个池的所有 Host 都要先升级到支持共享取消的版本，使用相同的 runtimeId 和 PostgreSQL Journal。数据库账号需要建表和读写权限。首次访问时自动创建 weaver_run_cancellations。取消请求到达其他副本后，以 runtimeId 和 runId 幂等写入。202 表示已接收请求，最终结果以执行副本的回调为准。数据库写失败时返回 503。单机模式保持本地取消。
+
+持有 Run 的 Host 每 200 毫秒批量查询一次，并在恢复、提交和结算时检查。取消不能撤销已完成的外部操作。正常结束后删除请求，晚到的孤立请求在同一 Runtime 后续写入时清理超过 30 天的记录。此机制不负责接管崩溃副本的执行。
