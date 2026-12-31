@@ -1,5 +1,6 @@
 package io.ecochain.weaver.platform.application.runtime;
 
+import java.time.Instant;
 import java.util.UUID;
 import java.util.Optional;
 
@@ -38,6 +39,11 @@ public interface RuntimeAdmissionGate {
     /** Settles only outcomes proven not to require recovery. Unknown outcomes remain durable. */
     default void settle(Capability capability, Settlement settlement) {
         throw new UnsupportedOperationException("durable runtime admission settlement is required");
+    }
+
+    /** Atomically fail the fenced Run and release its capability only with complete non-acceptance proof. */
+    default boolean rejectBeforeAcceptance(Capability capability, String owner, long expectedVersion, Instant now) {
+        return false;
     }
 
     default boolean isOpen(UUID runtimeId) {

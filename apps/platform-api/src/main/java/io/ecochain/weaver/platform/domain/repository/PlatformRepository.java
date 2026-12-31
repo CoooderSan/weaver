@@ -45,7 +45,6 @@ public interface PlatformRepository {
      * persisted callback evidence.
      */
     boolean bindCallbackAccepted(UUID runId, UUID runtimeId, String sessionId, Instant now);
-    boolean rejectFirstDispatch(UUID runId, String leaseOwner, long fencingToken, long expectedVersion, Instant now);
     /**
      * Atomically settles a cancellation when the runtime confirms execution never started.
      *
