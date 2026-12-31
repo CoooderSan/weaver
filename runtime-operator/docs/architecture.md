@@ -55,6 +55,6 @@ Operator 读取 latest 核对状态，不保存或转发 lock 正文。Builder �
 
 ## 现状
 
-已落地：选主轮询 events（失败退避到 1min；Weaver TRUNCATE 后若当前 max id 小于游标则归零）；`lock.changed` 起 Job；builder 拉 `/internal/v1/lockfiles/latest`、写 Dockerfile、`buildctl` push、`POST /internal/v1/lockfiles/builds`；`lock.updated` 钉镜像。builder 镜像基于 `moby/buildkit:v0.34.2-rootless`。Dockerfile 不拉 docker.io frontend；`corepack pnpm` frozen install（先清基础镜像里的 `node_modules`，`dangerouslyAllowAllBuilds`，`minimumReleaseAge=0`）；`NPM_REGISTRY` 给国内源。builder 镜像在部署里钉 digest。
+已落地：选主轮询 events（失败退避到 1min；Weaver TRUNCATE 后若当前 max id 小于游标则归零）；`lock.changed` 起 Job；builder 拉 `/internal/v1/lockfiles/latest`、写 Dockerfile、`buildctl` push、`POST /internal/v1/lockfiles/builds`；`lock.updated` 钉镜像。builder 镜像基于 `moby/buildkit:v0.34.2-rootless`。Dockerfile 不拉 docker.io frontend；`corepack pnpm` frozen install（用 `node` 在可写目录安装，最终镜像只替换 `node_modules` 并以 `node` 启动，`dangerouslyAllowAllBuilds`，`minimumReleaseAge=0`）；`NPM_REGISTRY` 给国内源。builder 镜像在部署里钉 digest。
 
 仍未覆盖手工删除和 HPA 缩容时的排空保护。未做：operator 创建 Deployment；独立 CRD；token 改 Secret；BuildKit 跨 Job 缓存（现在是 Job 内 emptyDir）；digest GC；events cursor 持久化（重启从 `after=0` 重放）。基础镜像要有运行时代码和 `package.json`；pnpm 走 corepack，不要求 `/usr/bin/pnpm`。

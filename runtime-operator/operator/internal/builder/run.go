@@ -9,7 +9,6 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
-	"path"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -275,22 +274,29 @@ func (b *runner) writeDockerConfig() error {
 }
 
 func runtimeDockerfile(base, workdir, npmRegistry string) string {
-	nodeModules := path.Join(workdir, "node_modules")
+	// The Host runs as node with a root-owned application. Only the scratch
+	// manifest is mutable; no dependency lifecycle scripts execute as root.
 	reg := "ENV COREPACK_HOME=/tmp/corepack\nENV COREPACK_ENABLE_DOWNLOAD_PROMPT=0\n"
 	if npmRegistry != "" {
 		reg += fmt.Sprintf("ENV npm_config_registry=%s\nENV COREPACK_NPM_REGISTRY=%s\n", npmRegistry, npmRegistry)
 	}
 	return fmt.Sprintf(`FROM %s AS install
+USER root
 WORKDIR %s
-COPY pnpm-lock.yaml weaver-dependencies.json ./
+RUN mkdir /tmp/weaver-install && cp package.json /tmp/weaver-install/ && chown node:node /tmp/weaver-install /tmp/weaver-install/package.json
+USER node
+WORKDIR /tmp/weaver-install
+COPY --chown=node:node pnpm-lock.yaml weaver-dependencies.json ./
 %sRUN node -e '%s'
-RUN rm -rf node_modules && corepack pnpm install --frozen-lockfile --config.package-import-method=copy --config.dangerouslyAllowAllBuilds=true --config.ignore-scripts=false --config.minimumReleaseAge=0
+RUN corepack pnpm install --frozen-lockfile --config.package-import-method=copy --config.dangerouslyAllowAllBuilds=true --config.ignore-scripts=false --config.minimumReleaseAge=0
 
 FROM %s
+USER root
 WORKDIR %s
 RUN rm -rf node_modules
-COPY --from=install %s ./node_modules
-`, base, workdir, reg, projectManifest, base, workdir, nodeModules)
+COPY --from=install --chown=root:root /tmp/weaver-install/node_modules ./node_modules
+USER node
+`, base, workdir, reg, projectManifest, base, workdir)
 }
 
 func getenv(key, fallback string) string {

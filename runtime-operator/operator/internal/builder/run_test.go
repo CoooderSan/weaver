@@ -82,7 +82,11 @@ func runBuildAndReport(t *testing.T, attempt int) {
 	if strings.Contains(string(df), "syntax=docker/dockerfile") {
 		t.Fatalf("dockerfile must not pull docker.io frontend:\n%s", df)
 	}
-	if !strings.Contains(string(df), "FROM registry.example/base:dev AS install") || !strings.Contains(string(df), "rm -rf node_modules") || !strings.Contains(string(df), "corepack pnpm install --frozen-lockfile") {
+	install, final, ok := strings.Cut(string(df), "\nFROM registry.example/base:dev\n")
+	if !ok || !strings.Contains(install, "USER node\nWORKDIR /tmp/weaver-install") ||
+		!strings.Contains(install, "corepack pnpm install --frozen-lockfile") ||
+		!strings.Contains(final, "USER root\nWORKDIR /app\nRUN rm -rf node_modules") ||
+		!strings.HasSuffix(final, "/tmp/weaver-install/node_modules ./node_modules\nUSER node\n") {
 		t.Fatalf("dockerfile:\n%s", df)
 	}
 	if !strings.Contains(string(df), "--config.dangerouslyAllowAllBuilds=true") || !strings.Contains(string(df), "--config.minimumReleaseAge=0") {
