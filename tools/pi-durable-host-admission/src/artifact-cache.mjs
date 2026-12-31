@@ -6,6 +6,19 @@ import { createHash } from "node:crypto";
 
 export class ArtifactError extends Error {}
 
+/**
+ * 保留明确的制品错误，避免将缓存目录消失或磁盘资源不足误判为永久拒收
+ * @param {unknown} error 捕获的异常，可为空
+ * @param {string} fallback 非系统错误的默认错误码，不能为空
+ * @returns {ArtifactError} 可供准入接口分类的异常
+ */
+export function artifactFailure(error, fallback) {
+  if (error instanceof ArtifactError) return error;
+  const temporary = ["ENOSPC", "EDQUOT", "ENOENT", "EIO", "EMFILE", "ENFILE", "EBUSY",
+    "ESTALE", "EROFS", "ETIMEDOUT", "EAGAIN"].includes(error?.code);
+  return new ArtifactError(temporary ? "artifact-unavailable" : fallback);
+}
+
 function positive(value, defaultValue) {
   const n = Number(value ?? defaultValue);
   if (!Number.isSafeInteger(n) || n < 1) throw new ArtifactError("artifact-config-invalid");
@@ -173,6 +186,7 @@ export function artifactCache(env, sdk, now = Date.now) {
     }
   }
 
+  /** 按非空制品描述 descriptor 和策略 policy 获取快照，返回路径及释放函数，失败抛出制品或系统异常 */
   async function acquire(descriptor, policy) {
     const key = descriptor.digest.slice(7) + "-" + descriptor.manifestDigest.slice(7);
     if (!/^[a-f0-9]{64}-[a-f0-9]{64}$/.test(key)) throw new ArtifactError("artifact-descriptor-invalid");
@@ -209,7 +223,7 @@ export function artifactCache(env, sdk, now = Date.now) {
     } catch (error) {
       release();
       counts.failures++;
-      throw error instanceof ArtifactError ? error : new ArtifactError("artifact-verification-failed");
+      throw artifactFailure(error, "artifact-verification-failed");
     }
   }
   return { acquire, stats: () => ({ ...counts, bytes: bytes(), active: active.size, entries: copies.size }) };

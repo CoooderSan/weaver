@@ -16,6 +16,9 @@ spec:
       containers:
         - name: host
           env:
+            # 只通过 Service 派发，避免回切后会话继续直连已删除的预览 Pod
+            - name: WEAVER_POD_IP
+              $patch: delete
             - name: WEAVER_RUNTIME_RELEASE_DIGEST
               valueFrom:
                 configMapKeyRef:

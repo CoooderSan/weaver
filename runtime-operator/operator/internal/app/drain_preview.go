@@ -340,6 +340,53 @@ func (poller *LockPoller) withPreview(ctx context.Context, dep *appsv1.Deploymen
 	return p.retirePreview(ctx, &fresh, &preview)
 }
 
+// recoverPreview 在换主或空闲时收回遗留流量；ctx 随领导权取消，安全完成或无需处理返回 nil，否则返回错误供重试
+func (poller *LockPoller) recoverPreview(ctx context.Context) error {
+	if poller.Server == nil || poller.cfg.DrainToken == "" {
+		return nil
+	}
+	p := &protectedRollout{LockPoller: poller}
+	var dep, preview appsv1.Deployment
+	key := types.NamespacedName{Namespace: p.cfg.Namespace, Name: p.cfg.RuntimeDeployment}
+	if err := p.kube.Get(ctx, key, &dep); err != nil {
+		return err
+	}
+	if dep.Spec.Selector == nil || len(dep.Spec.Selector.MatchLabels) < 2 || len(dep.Spec.Selector.MatchExpressions) != 0 ||
+		dep.Spec.Selector.MatchLabels[laneLabel] != primaryLane || dep.Spec.Template.Labels[laneLabel] != primaryLane || dep.UID == "" {
+		return errors.New("invalid primary lane")
+	}
+	svc, err := p.route(ctx, &dep)
+	if err != nil {
+		return err
+	}
+	key.Name += "-preview"
+	if err := p.kube.Get(ctx, key, &preview); err != nil {
+		if !apierrors.IsNotFound(err) {
+			return err
+		}
+		if svc.Spec.Selector[laneLabel] == primaryLane {
+			return nil
+		}
+		// 预览已消失时仍需确认主池全部副本健康且身份一致
+		if _, err := p.accepting(ctx, &dep); err != nil {
+			return err
+		}
+		return p.switchLane(ctx, &dep, primaryLane)
+	}
+	// 不接管同名外部资源，且必须沿用切流前记录的主池身份
+	p.expectedIdentity = preview.Annotations[previewIdentity]
+	if !metav1.IsControlledBy(&preview, &dep) || preview.Spec.Selector == nil ||
+		!maps.Equal(preview.Spec.Selector.MatchLabels, laneSelector(&dep, previewLane)) ||
+		len(preview.Spec.Selector.MatchExpressions) != 0 || preview.DeletionTimestamp != nil ||
+		preview.Annotations[previewVersion] == "" || !contract.ValidDigest(p.expectedIdentity) {
+		return errors.New("invalid preview during recovery")
+	}
+	if svc.Spec.Selector[laneLabel] == primaryLane && preview.Annotations[previewRouted] == "" && p.noPreviewPods(ctx, &preview) {
+		return p.deletePreview(ctx, &preview)
+	}
+	return p.retirePreview(ctx, &dep, &preview)
+}
+
 func (p *protectedRollout) retirePreview(ctx context.Context, dep, preview *appsv1.Deployment) error {
 	if _, err := p.accepting(ctx, dep); err != nil {
 		return err

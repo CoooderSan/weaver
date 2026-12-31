@@ -4,6 +4,8 @@
 
 ## 启用条件
 
+- 迁移前暂停派发并等待在途请求结束。补丁移除 `WEAVER_POD_IP`，确认主池及预览池均不再返回 `replicaEndpoint`、平台默认地址为 Service 后，按已核实的会话和旧 Pod 地址逐条执行[旧映射清理脚本](../deploy/clear-protected-sticky.sql)，核对返回的会话 ID 后再恢复派发。脚本不自动运行；不得清除 UNKNOWN 或重派结果未明的请求。
+- 换主首次轮询及后续空闲轮询都会核对 Service 和预览池，无需等待新镜像就绪。主池稳定且身份检查通过后回切，确认主池实际承接流量后再排空预览池。
 - 仅在独立、受信的 Runtime 命名空间启用。需要临时容纳一整组预览副本和主 Deployment 的 maxSurge。Operator 需要创建 Deployment 和切换 Service，权限见 [可选 RBAC](../deploy/protected-rollout.yaml)。使用非默认名称时同步修改 Role 的 resourceNames。授权创建 Deployment 的主体能指定 Pod 工作负载，请勿将无关服务或敏感凭据放在该命名空间。
 - 同名 Deployment 和 Service 必须使用一致的 matchLabels，包含独占的应用标签和 `weaver-runtime.github.io/lane: primary`。禁用 publishNotReadyAddresses。确保平台经此 Service 提交新工作，停用粘滞直连和其他绕开 Service 的路由，并在 GitOps 中排除对 Service 的 lane 字段的持续回写。首次安装时对两个资源使用 [Kustomize 补丁](../deploy/protected-lanes.patch.yaml)。已有 Deployment 的 selector 不可更改，应先在独立命名空间按新选择器并行部署，验证并显式迁移流量，保留旧部署直到安全排空。不得直接删除在用 Deployment 来修改 selector。默认未启用保护的路径不需要该标签。
 - 在 ConfigMap `pi-durable-host` 中提供 `runtimeReleaseDigest`，格式为 `sha256:` 加 64 位小写十六进制，取当前部署回执使用的 Runtime Release 摘要。锁文件的状态摘要和镜像摘要各有用途，不得代填。保护模式只支持同一个兼容目标内更新依赖。变更 Runtime Release、Harness 版本、Node 版本、ABI、平台、composition 或代码制品审批集合时，应先独立迁移并重新验证已有部署。

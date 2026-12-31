@@ -57,9 +57,15 @@ func nextPollDelay(err error, cur, min, max time.Duration) time.Duration {
 
 func (p *LockPoller) NeedLeaderElection() bool { return true }
 
+// poll 使用非空领导权上下文 ctx 处理事件并恢复遗留路由，返回轮询或恢复错误供退避重试
 func (p *LockPoller) poll(ctx context.Context) error {
 	if p.Client == nil {
 		return nil
+	}
+	// 恢复失败不能阻止就绪事件修复不健康的主池，也不能中断构建跟踪
+	var recoveryErr error
+	if p.after == 0 {
+		recoveryErr = p.recoverPreview(ctx)
 	}
 	events, err := p.Client.Events(ctx, p.after)
 	if err != nil {
@@ -79,8 +85,13 @@ func (p *LockPoller) poll(ctx context.Context) error {
 			return p.poll(ctx)
 		}
 	}
+	if len(events) == 0 && p.after > 0 {
+		recoveryErr = p.recoverPreview(ctx)
+	}
 	if len(events) == 0 && p.watch != nil {
-		return p.checkBuild(ctx)
+		if err := p.checkBuild(ctx); err != nil {
+			return err
+		}
 	}
 	for _, ev := range events {
 		if ev.Event != contract.EventLockChanged && ev.Event != contract.EventLockUpdated {
@@ -98,7 +109,7 @@ func (p *LockPoller) poll(ctx context.Context) error {
 	if len(events) != 0 {
 		p.after = maxEventID(events)
 	}
-	return nil
+	return recoveryErr
 }
 
 // Events are wakeups. One authoritative lookup per page fences stale results

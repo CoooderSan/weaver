@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs";
 import { Worker } from "node:worker_threads";
 import { URL } from "node:url";
 import { defineExtension, defineTool } from "@earendil-works/pi-durable";
-import { artifactCache, ArtifactError } from "./artifact-cache.mjs";
+import { artifactCache, ArtifactError, artifactFailure } from "./artifact-cache.mjs";
 
 export const target = {
   format: "weaver-node-v1",
@@ -78,6 +78,10 @@ function startWorker(path) {
 
 let cache;
 
+/**
+ * 将 agent 的已批准工具安装到 registry，按 allowedTools 限制权限，signal 可选用于取消
+ * @returns {Promise<object>} 可释放的安装句柄，加载或校验失败抛出制品异常
+ */
 export async function installCode(registry, agent, allowedTools, signal) {
   function checkApproval() {
     if (signal?.aborted) throw new ArtifactError("artifact-cancelled");
@@ -129,6 +133,6 @@ export async function installCode(registry, agent, allowedTools, signal) {
     };
   } catch (error) {
     await release();
-    throw error instanceof ArtifactError ? error : new ArtifactError("artifact-load-failed");
+    throw artifactFailure(error, "artifact-load-failed");
   }
 }

@@ -335,6 +335,7 @@ function metadataPath(runId) {
   return `${RUNS_DIR}/${runId}.json`;
 }
 
+/** 持久化恢复点；入参为已分配 ID 的 Run，无返回值，写入失败向调用方抛出 */
 function persist(run) {
   const target = metadataPath(run.runId);
   const temp = target + ".tmp";
@@ -350,6 +351,9 @@ function persist(run) {
     artifactDigest: run.artifactDigest ?? null,
     deploymentRevisionId: run.deploymentRevisionId ?? null,
     resultSent: run.resultSent === true,
+    ...(run.candidate ? {
+      pendingCheck: { candidate: run.candidate, events: run.events, flushed: run.flushed },
+    } : {}),
     completed: run.status === "succeeded" || run.status === "failed" || run.status === "cancelled",
     ...(run.result && !run.resultSent ? {
       pendingDelivery: { events: run.events, flushed: run.flushed, result: run.result },
@@ -785,11 +789,41 @@ async function cancelLocal(id) {
 const cancellations = STORAGE_URL && RUNTIME_ID
   ? sharedCancellation(STORAGE_URL, RUNTIME_ID, inFlight, cancelLocal) : null;
 
+/**
+ * 先保存候选结果，再核对跨副本取消；故障期间保持在途，避免排空或重复执行工具
+ * @param {object} run 已产生候选结果的非空执行记录
+ * @returns {Promise<void>} 临时故障内部重试，确认取消时抛出取消异常交由执行入口收尾
+ */
+async function reconcileResult(run) {
+  for (;;) {
+    try {
+      persist(run);
+      await cancellations?.check([run.runId]);
+      break;
+    } catch {
+      console.error(JSON.stringify({ runId: run.runId, code: "RESULT_CHECK_UNAVAILABLE" }));
+      await new Promise(resolve => setTimeout(resolve, 1000));
+    }
+  }
+  const result = run.candidate;
+  delete run.candidate;
+  requireActive(run);
+  run.result = result;
+  run.status = result.outcome;
+  appendEvent(run, run.status === "succeeded" ? "run.completed" : "run.failed", { status: run.status });
+}
+
+/** 执行或恢复非空 Run；返回 Promise<void>，执行异常转换为终态回调 */
 async function execute(run) {
   inFlight.add(run.runId);
   run.cancellation = new AbortController();
   let codeHandle;
   try {
+    // 已结算的模型不再提交，重启后只恢复取消核对
+    if (run.candidate) {
+      await reconcileResult(run);
+      return;
+    }
     await cancellations?.check([run.runId]);
     requireActive(run);
     // Conversation-scoped storage is what makes turn N+1 see turn N.
@@ -947,20 +981,17 @@ async function execute(run) {
     const output = settled.status === "done" ? answerText(answerEntry) : undefined;
     // Usage is per Run: pi-durable keeps it on the assistant entry it settled with.
     const usage = usageOf(answerEntry);
-    await cancellations?.check([run.runId]);
     requireActive(run);
-    run.status = settled.status === "done" ? "succeeded" : "failed";
     // A model can echo a credential from its context or a tool result; redact before the
     // output leaves the host, and say so rather than silently rewriting it.
     const scanned = redactCredentials(output ?? "");
     if (scanned.redacted > 0) {
       console.error(JSON.stringify({ runId: run.runId, redactedCredentials: scanned.redacted }));
     }
-    run.output = scanned.text;
-    run.result = {
+    run.candidate = {
       runId: run.runId,
       sessionId: run.executionId,
-      outcome: run.status === "succeeded" ? "succeeded" : "failed",
+      outcome: settled.status === "done" ? "succeeded" : "failed",
       completedAt: new Date().toISOString(),
       summary: settled.status === "done"
         ? (scanned.redacted > 0 ? "pi-durable submission done (redacted credentials)" : "pi-durable submission done")
@@ -969,7 +1000,7 @@ async function execute(run) {
       ...(usage ? { usage } : {}),
       artifacts: collectArtifacts(workspace),
     };
-    appendEvent(run, run.status === "succeeded" ? "run.completed" : "run.failed", { status: run.status });
+    await reconcileResult(run);
   } catch (failure) {
     if (run.status === "cancelled") {
       run.result = { runId: run.runId, sessionId: run.executionId, outcome: "cancelled",
@@ -1073,6 +1104,7 @@ const RUNTIME_INSTANCE_ID = process.env.WEAVER_RUNTIME_INSTANCE_ID ?? `${RUNTIME
 const CAPABILITIES = ["pi-runtime"];
 let stopHeartbeat = () => {};
 
+/** 处理运行时 HTTP 请求 req，通过 res 返回响应；返回 Promise<void>，异常转为错误响应 */
 const server = http.createServer(async (req, res) => {
   try {
     const url = new URL(req.url ?? "/", "http://localhost");
@@ -1137,8 +1169,13 @@ const server = http.createServer(async (req, res) => {
         events: [],
         flushed: 0,
       };
+      // 同步落盘成功后才允许重复提交命中，防止未调度的幽灵 Run 阻塞排空
+      try {
+        persist(run);
+      } catch {
+        return rejectBeforeAccept(res, body, { code: "run-storage-unavailable" });
+      }
       runs.set(run.runId, run);
-      persist(run);
       send(res, 202, acceptBody(run.runId, run.executionId));
       // Enable scheduling before the run leaves the request, so a crash still has a live task.
       queueMicrotask(() => execute(run));
@@ -1338,9 +1375,8 @@ function listConversations() {
 }
 
 /**
- * Restart recovery: reopen every Run that was accepted but never delivered its
- * terminal result. pi-durable resumes the storage checkpoint, so the submission
- * continues instead of restarting from zero.
+ * 无参恢复未送达的执行记录，按持久化阶段续跑；目录读取失败时抛出异常
+ * @returns {Promise<number>} 恢复的记录数
  */
 async function recover() {
   const pending = [];
@@ -1372,6 +1408,12 @@ async function recover() {
       resumed: true,
     };
     runs.set(run.runId, run);
+    if (meta.pendingCheck) {
+      const { candidate, events, flushed } = meta.pendingCheck;
+      Object.assign(run, { candidate, events, flushed, status: meta.cancelled ? "cancelled" : "running" });
+      void execute(run);
+      continue;
+    }
     if (meta.pendingDelivery) {
       const { result, events, flushed } = meta.pendingDelivery;
       Object.assign(run, { result, events, flushed, status: result.outcome });
