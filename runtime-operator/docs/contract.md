@@ -109,3 +109,9 @@ Builder 开工前遇到过期、已 ready 或重试耗尽的摘要会跳过安�
 新 Job 的环境变量 `WEAVER_BUILD_ATTEMPT` 取创建时的 buildAttempts（自动尝试为 0、1、2，人工尝试从 3 开始）。失败回报可带同值的 `expectedAttempts`。控制面持有 lock 互斥锁时检查当前摘要和计数，旧尝试的重复失败不会消耗下一次预算。旧客户端省略该字段的失败回报仅在自动尝试期间有效，没有相同的去重保证。
 
 每个 Job 的 activeDeadlineSeconds 为 3600。Leader 在空闲轮询中检查当前 Job，完成或消失且控制面仍无结果时补报一次带计数的 BUILD_FAILED。重新选主会从事件重建观察状态。先保存结果再丢失 HTTP 确认时，以控制面为准。若 Job 和 Operator 同时消失且无回报，重放可按同一尝试名重建 Job。切换到已构建过的目标时复用其历史版本，无需重复发号。
+
+## V45 共享准入回执升级
+
+升级前暂停派发和准入 Worker，等待在途请求完成，停止旧 Host。先完成控制面迁移，再启动新版 Host 和准入 Worker。V45 将缺少平台共享回执的 READY Pi 修订版改为 PENDING，并递增任务令牌。已有共享回执的修订版保持原状态。Worker 使用冻结的准入请求核对当前运行时身份和策略，缺少回执时重新执行准入。确认目标版本恢复 READY 后再恢复派发。若版本进入 UNKNOWN 或 REJECTED，检查运行时身份、制品审批和平台连接后重试准入。
+
+保护发布期间，主 Deployment 的 `weaver-runtime.github.io/primary-seal` 标签记录预览池 UID 和主池代次。换主清理过期预览时，控制器通过 resourceVersion 条件更新进入恢复阶段，阻止旧镜像更新迟到。原副本解封且验活成功后才能回切。不要手工清除此标签。

@@ -25,7 +25,7 @@ import (
 )
 
 func TestProtectedPreview(t *testing.T) {
-	for _, scenario := range []string{"not scheduled", "not accepting", "mixed replicas", "wrong lineage", "wrong release", "wrong target", "missing target", "wrong approval", "wrong replacement", "stale endpoint", "busy primary", "busy preview", "restart cleanup", "success"} {
+	for _, scenario := range []string{"not scheduled", "not accepting", "mixed replicas", "wrong lineage", "wrong release", "wrong target", "missing target", "wrong approval", "wrong replacement", "stale endpoint", "busy primary", "busy preview", "restart cleanup", "sealed stale", "success"} {
 		t.Run(scenario, func(t *testing.T) {
 			ctx := t.Context()
 			identity := rolloutIdentity{HostStateLineageID: "ff8a9ce5-32b0-4b0e-97ed-70d2ceb90145", RuntimeReleaseDigest: digest, CompositionID: "pi-durable-standard", ApprovalDigest: digest}
@@ -65,6 +65,10 @@ func TestProtectedPreview(t *testing.T) {
 			primary.Spec.Template.Labels = laneSelector(primary, primaryLane)
 			zero := intstr.FromInt32(0)
 			primary.Spec.Strategy = appsv1.DeploymentStrategy{Type: appsv1.RollingUpdateDeploymentStrategyType, RollingUpdate: &appsv1.RollingUpdateDeployment{MaxUnavailable: &zero}}
+			stale := scenario == "sealed stale"
+			if stale {
+				primary.Labels = map[string]string{primarySeal: "preview-1"}
+			}
 			wrongReplacement := scenario == "wrong replacement"
 			cleanup := scenario == "restart cleanup" || scenario == "busy preview" || wrongReplacement
 			if cleanup {
@@ -95,11 +99,14 @@ func TestProtectedPreview(t *testing.T) {
 			setContainerImage(preview, s.cfg.RuntimeContainer, image)
 			lane := primaryLane
 			endpoint := preview.UID + "-pod"
-			if cleanup {
+			if stale {
+				preview.Annotations[previewVersion] = "old"
+			}
+			if cleanup || stale {
 				preview.Annotations[previewRouted] = "true"
 				lane = previewLane
 			}
-			if cleanup || scenario == "stale endpoint" {
+			if cleanup || stale || scenario == "stale endpoint" {
 				endpoint = primary.UID + "-pod"
 			}
 			if scenario == "mixed replicas" {
@@ -131,7 +138,7 @@ func TestProtectedPreview(t *testing.T) {
 					},
 					Update: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.UpdateOption) error {
 						must(c.Update(ctx, obj, opts...))
-						if obj.GetUID() == primary.UID {
+						if obj.GetUID() == primary.UID && obj.GetLabels()[primarySeal] == "" {
 							var pod corev1.Pod
 							must(c.Get(ctx, types.NamespacedName{Name: primary.Name + "-pod", Namespace: key.Namespace}, &pod))
 							must(c.Delete(ctx, &pod))
@@ -161,11 +168,17 @@ func TestProtectedPreview(t *testing.T) {
 					held = true
 					order = append(order, r.URL.Hostname())
 					must(k.Get(ctx, key, svc))
-					if (!success && isPrimary == cleanup) || (svc.Spec.Selector[laneLabel] == primaryLane) == isPrimary {
+					if (!success && isPrimary == (cleanup || stale)) || (svc.Spec.Selector[laneLabel] == primaryLane) == isPrimary {
 						t.Fatal("hold on serving lane")
 					}
 				}
 				if body["action"] == "release" {
+					if stale {
+						must(k.Get(ctx, key, primary))
+						if primary.Labels[primarySeal] != "recover-preview-1" || body["owner"] != "preview" || !isPrimary {
+							t.Fatal("unfenced release")
+						}
+					}
 					released = true
 				}
 				busy := strings.HasPrefix(scenario, "busy")
@@ -204,7 +217,7 @@ func TestProtectedPreview(t *testing.T) {
 			if (err == nil) != (success || scenario == "restart cleanup") {
 				t.Fatalf("unexpected result %v", err)
 			}
-			if held != (success || cleanup && !wrongReplacement || scenario == "busy primary") || released != strings.HasPrefix(scenario, "busy") {
+			if held != (success || stale || cleanup && !wrongReplacement || scenario == "busy primary") || released != (stale || strings.HasPrefix(scenario, "busy")) {
 				t.Fatalf("held=%v released=%v err=%v", held, released, err)
 			}
 			must(k.Get(ctx, key, svc))
@@ -217,7 +230,7 @@ func TestProtectedPreview(t *testing.T) {
 				t.Fatalf("unsafe primary or route: %v", err)
 			}
 			err = k.Get(ctx, client.ObjectKeyFromObject(preview), preview)
-			if apierrors.IsNotFound(err) != (success || scenario == "restart cleanup" || scenario == "not scheduled") {
+			if apierrors.IsNotFound(err) != (success || stale || scenario == "restart cleanup" || scenario == "not scheduled") {
 				t.Fatalf("preview cleanup %v", err)
 			}
 		})

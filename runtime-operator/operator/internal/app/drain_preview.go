@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"maps"
 	"regexp"
+	"strings"
 	"time"
 
 	appsv1 "k8s.io/api/apps/v1"
@@ -25,6 +26,7 @@ import (
 
 const laneLabel = "weaver-runtime.github.io/lane"
 const previewVersion = "weaver-runtime.github.io/preview-version"
+const primarySeal = "weaver-runtime.github.io/primary-seal"
 const previewRouted = "weaver-runtime.github.io/preview-routed"
 const previewIdentity = "weaver-runtime.github.io/preview-identity"
 const primaryLane = "primary"
@@ -233,7 +235,7 @@ func (poller *LockPoller) withPreview(ctx context.Context, dep *appsv1.Deploymen
 		return p.kube.Update(ctx, candidate)
 	}
 	version := fmt.Sprintf("%d/%s", *ev.LockVersion, ev.StateDigest)
-	if exists && (unchanged || preview.Annotations[previewVersion] != version) {
+	if exists && (unchanged || preview.Annotations[previewVersion] != version || strings.HasPrefix(dep.Labels[primarySeal], "recover-")) {
 		if preview.Annotations[previewRouted] == "" && svc.Spec.Selector[laneLabel] == primaryLane && p.noPreviewPods(ctx, &preview) {
 			return errors.Join(errors.New("retiring unused preview"), p.deletePreview(ctx, &preview))
 		}
@@ -316,7 +318,7 @@ func (poller *LockPoller) withPreview(ctx context.Context, dep *appsv1.Deploymen
 			return err
 		}
 	}
-	candidate.ResourceVersion = primary.ResourceVersion
+
 	if err := p.switchLane(ctx, dep, previewLane); err != nil {
 		return err
 	}
@@ -327,6 +329,22 @@ func (poller *LockPoller) withPreview(ctx context.Context, dep *appsv1.Deploymen
 		}
 		return err
 	}
+	// A metadata label leaves the Pod template and Deployment generation intact.
+	// The image update consumes the marker atomically with the resourceVersion.
+	marker := fmt.Sprintf("%s-%d", preview.UID, primary.Generation)
+	if existing := primary.Labels[primarySeal]; existing != "" && existing != marker {
+		return errors.New("another primary seal is active")
+	}
+	if primary.Labels == nil {
+		primary.Labels = map[string]string{}
+	}
+	primary.Labels[primarySeal] = marker
+	if err := p.kube.Update(ctx, &primary); err != nil {
+		return err
+	}
+	candidate.ResourceVersion = primary.ResourceVersion
+	candidate.Labels = maps.Clone(primary.Labels)
+	delete(candidate.Labels, primarySeal)
 	// A successor can resume a sealed drain using the same preview UID.
 	if err := p.replacePrimary(ctx, *candidate, ev, string(preview.UID), serving); err != nil {
 		if errors.Is(err, errPrimaryPending) {
@@ -395,6 +413,32 @@ func (poller *LockPoller) recoverPreview(ctx context.Context) error {
 }
 
 func (p *protectedRollout) retirePreview(ctx context.Context, dep, preview *appsv1.Deployment) error {
+	if phase := dep.Labels[primarySeal]; phase != "" {
+		marker := fmt.Sprintf("%s-%d", preview.UID, dep.Generation)
+		if dep.DeletionTimestamp != nil || preview.UID == "" || (phase != marker && phase != "recover-"+marker) {
+			return errors.New("primary seal identity changed")
+		}
+		// CAS invalidates every outstanding image update using the sealed version.
+		// If the image update won, this conflicts and we never release its old Pods.
+		if phase == marker {
+			dep.Labels[primarySeal] = "recover-" + marker
+			if err := p.kube.Update(ctx, dep); err != nil {
+				return err
+			}
+		}
+		pods, err := p.replicas(ctx, dep)
+		if err != nil {
+			return err
+		}
+		p.releaseBarrier(pods, string(preview.UID))
+		if _, err := p.accepting(ctx, dep); err != nil {
+			return err
+		}
+		delete(dep.Labels, primarySeal)
+		if err := p.kube.Update(ctx, dep); err != nil {
+			return err
+		}
+	}
 	if _, err := p.accepting(ctx, dep); err != nil {
 		return err
 	}

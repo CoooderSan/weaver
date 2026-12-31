@@ -160,6 +160,28 @@ class DeploymentAdmissionIntegrationTest {
         assertNoRunSideEffects(ready, 503);
     }
 
+    @Test void missingSharedReceiptRequeuesOnlyUnconfirmedPiRevisions() throws Exception {
+        var missing = deploy("missing-shared");
+        worker.tick();
+        var confirmed = deploy("confirmed-shared");
+        worker.tick();
+        var revision = UUID.fromString(confirmed.path("activeRevisionId").asText());
+        jdbc.update("INSERT INTO runtime_host_lineage VALUES (?, ?, now())", runtimeId, binding.lineageId());
+        jdbc.update("""
+                INSERT INTO runtime_host_admission_receipt
+                SELECT ?, revision_id, receipt_canonical, now(), now()
+                FROM deployment_admission_job WHERE revision_id=?
+                """, runtimeId, revision);
+        var migration = new org.springframework.core.io.ClassPathResource(
+                "db/migration/V45__reconcile_missing_pi_receipts.sql");
+        jdbc.execute(migration.getContentAsString(java.nio.charset.StandardCharsets.UTF_8));
+        assertThat(admissions.view(id(confirmed)).status()).isEqualTo("ready");
+        assertThat(admissions.view(id(missing)).status()).isEqualTo("pending");
+        assertNoRunSideEffects(id(missing),409);
+        worker.tick();
+        assertThat(admissions.view(id(missing)).status()).isEqualTo("ready");
+    }
+
     @Test void pendingReadyAndRunGateKeepExactIdentityAndReplayAfterUnknown() throws Exception {
         JsonNode deployed=deploy("ready"); UUID id=id(deployed),revision=UUID.fromString(deployed.path("activeRevisionId").asText());
         assertThat(admissions.view(id).status()).isEqualTo("pending");

@@ -18,7 +18,7 @@ async function until(predicate) {
   assert.fail("callback did not arrive");
 }
 
-async function setup(t, budget, failures, failEvents = false) {
+async function setup(t, budget, failures, failEvents = false, crashOnCancel = false) {
   const dir = await mkdtemp(join(tmpdir(), "weaver-terminal-"));
   const runtimeId = randomUUID(), runId = randomUUID();
   const seen = { failures, terminalEvents: [], events: [], results: [], requests: 0, logs: "" };
@@ -28,6 +28,7 @@ async function setup(t, budget, failures, failEvents = false) {
     const text = Buffer.concat(chunks).toString();
     if (req.url === "/v1/chat/completions") {
       seen.requests++;
+      if (crashOnCancel) return;
       res.writeHead(200, { "content-type": "text/event-stream" });
       for (const [delta, finish_reason] of [[{ role: "assistant", content: "original" }, null], [{}, "stop"]]) {
         const frame = { id: "fixture", object: "chat.completion.chunk", model: "loopback-1", created: 1,
@@ -37,7 +38,8 @@ async function setup(t, budget, failures, failEvents = false) {
       return res.end("data: [DONE]\n\n");
     }
     if (req.url.endsWith("/events")) {
-      const events = JSON.parse(text).events.map(e => e.type);
+      seen.lastBatch = JSON.parse(text).events;
+      const events = seen.lastBatch.map(e => e.type);
       if (events.includes("run.completed") && failEvents) {
         seen.terminalEvents.push(text);
         if (seen.terminalEvents.length <= 5) return res.writeHead(503).end();
@@ -63,7 +65,18 @@ async function setup(t, budget, failures, failEvents = false) {
     await rm(dir, { recursive: true, force: true });
   });
   async function start() {
-    const child = spawn(process.execPath, [fileURLToPath(new URL("src/host.mjs", import.meta.url))], {
+    // Exit the first process immediately after atomic cancellation persistence.
+    const hook = `import fs from "node:fs";
+      import { syncBuiltinESMExports } from "node:module";
+      const rename = fs.renameSync;
+      fs.renameSync = (from, to) => {
+        rename(from, to);
+        if (String(to).endsWith("/${runId}.json") &&
+            JSON.parse(fs.readFileSync(to, "utf8")).pendingCancellation) process.exit(86);
+      };
+      syncBuiltinESMExports();`;
+    const args = crashOnCancel && !children.length ? ["--import", "data:text/javascript," + encodeURIComponent(hook)] : [];
+    const child = spawn(process.execPath, [...args, fileURLToPath(new URL("src/host.mjs", import.meta.url))], {
       env: { PORT: "0", WEAVER_RUNTIME_ID: runtimeId, WEAVER_DATA_DIR: dir, WEAVER_PLATFORM_TOKEN: "fixture",
         WEAVER_HOST_DRAIN_MS: String(budget), WEAVER_MODEL_MODE: "loopback", WEAVER_LOOPBACK_BASE_URL: origin + "/v1" },
       stdio: ["ignore", "pipe", "pipe"],
@@ -73,7 +86,7 @@ async function setup(t, budget, failures, failEvents = false) {
     child.stderr.on("data", data => { seen.logs += data; });
     const [first] = await Promise.race([once(child.stdout, "data"), exit]);
     const url = "http://127.0.0.1:" + JSON.parse(String(first)).listening + "/runtime/v1/runs";
-    return { url, stop: () => { child.kill("SIGTERM"); return exit; } };
+    return { url, exit, stop: () => { child.kill("SIGTERM"); return exit; } };
   }
   const host = await start();
   const digest = "sha256:" + "a".repeat(64);
@@ -85,7 +98,7 @@ async function setup(t, budget, failures, failEvents = false) {
   });
   assert.equal(response.status, 202);
   const metadata = async () => JSON.parse(await readFile(join(dir, "runs", runId + ".json"), "utf8"));
-  return { seen, host, start, metadata, dir };
+  return { seen, host, start, metadata, dir, runId };
 }
 
 test("after exhausted retries drain delivers the exact successful result without replay", { timeout: 25000 }, async t => {
@@ -137,4 +150,23 @@ test("pending completion events must be acknowledged before the result", { timeo
   assert.equal(seen.results.length, 1);
   assert.equal(JSON.parse(seen.results[0]).output, "original");
   assert.equal(seen.requests, 1);
+});
+
+test("cancel intent survives a crash after the platform acknowledged run.started", async t => {
+  const { seen, host, start, metadata, runId } = await setup(t, 2000, 0, false, true);
+  await until(() => seen.requests === 1);
+  await globalThis.fetch(host.url + "/" + runId + "/cancel", {
+    method: "POST", headers: { authorization: "Bearer fixture" },
+  }).catch(() => {});
+  assert.deepEqual(await host.exit, [86, null]);
+  assert.equal((await metadata()).pendingCancellation.flushed, 1);
+  assert.deepEqual(seen.events, ["run.started"]);
+  assert.equal(seen.results.length, 0);
+  const next = await start();
+  await until(() => seen.results.length === 1);
+  assert.deepEqual(seen.events, ["run.started", "run.cancelled"]);
+  assert.equal(seen.lastBatch[0].cursor, 1);
+  assert.equal(JSON.parse(seen.results[0]).outcome, "cancelled");
+  assert.equal(seen.requests, 1);
+  assert.deepEqual(await next.stop(), [0, null]);
 });

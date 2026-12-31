@@ -352,6 +352,9 @@ function persist(run) {
     conversationId: run.conversationId ?? null,
     mcpServers: run.mcpServers,
     cancelled: run.status === "cancelled",
+    ...(run.status === "cancelled" && !run.result ? {
+      pendingCancellation: { events: run.events, flushed: run.flushed ?? 0 },
+    } : {}),
     agent: run.agent ?? null,
     agentVersionId: run.agentVersionId ?? null,
     artifactDigest: run.artifactDigest ?? null,
@@ -1427,6 +1430,15 @@ async function recover() {
       resumed: true,
     };
     runs.set(run.runId, run);
+    if (meta.cancelled && meta.pendingCancellation && !meta.pendingDelivery) {
+      // Preserve exact event bytes and cursors, including any unacknowledged suffix.
+      Object.assign(run, meta.pendingCancellation);
+      run.result = { runId: run.runId, sessionId: run.executionId, outcome: "cancelled",
+        completedAt: new Date().toISOString(), summary: "run-cancelled", artifacts: [] };
+      appendEvent(run, "run.cancelled", { status: run.status });
+      void deliverTerminal(run);
+      continue;
+    }
     if (meta.pendingCheck) {
       const { candidate, events, flushed } = meta.pendingCheck;
       Object.assign(run, { candidate, events, flushed, status: meta.cancelled ? "cancelled" : "running" });
