@@ -64,3 +64,5 @@ docker build -f tools/pi-durable-host-admission/container/Dockerfile.artifacts -
 启用扩展的 Host 在就绪和切流前验证 SDK 导入与 Worker 启动。扩展必须实际导出组合中所有非 MCP 必选工具，执行前再检查含 MCP 的注册表。批准另一制品后，可直接用原版本新建部署，平台会按当前目录重新检查原制品与工具、策略及兼容性。
 
 共享 PostgreSQL 下，会话沿用 c_ 前缀。没有顶层 conversationId 的受管独立调用使用 r_ 加 Run UUID，业务输入不能选择其他会话。升级前先排空旧进程，核对旧全局 Journal 中未完成的独立调用，避免在新命名空间重新执行。已完成的独立 Journal 仍保留以支持同一 Run 重试，清理前须确认不再需要恢复。
+
+缓存预算按文件系统分配块、逻辑字节和每项至少 4 KiB 中的最大值计入目录和文件。冷安装在解包前核对可用块与 inode，优先清退空闲快照。容器卷配额可能小于文件系统报告的剩余空间，仍须为两份解包数据和目录项预留容量。

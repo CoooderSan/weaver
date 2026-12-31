@@ -61,7 +61,7 @@ export async function packCodeArtifact(options: PackCodeArtifactOptions): Promis
 
 /** Caller provides the independently approved descriptor and an exclusive fresh destination. */
 export async function unpackCodeArtifact(bytes: Buffer, destination: string, expected: CodeArtifact,
-  policy: RuntimePolicy): Promise<ReleaseManifest> {
+  policy: RuntimePolicy, reserve?: (manifest: ReleaseManifest) => Promise<void>): Promise<ReleaseManifest> {
   const code = normalizeCodeArtifact(expected);
   requireCondition(bytes.length <= MAX_BUNDLE_BYTES, 'bundle-limit');
   requireCondition(sha256(bytes) === code.digest, 'bundle-digest-mismatch');
@@ -76,6 +76,7 @@ export async function unpackCodeArtifact(bytes: Buffer, destination: string, exp
     && code.platform === `${process.platform}-${process.arch}`, 'incompatible-runtime');
   const files = object(bundle.files, manifest.files.map(file => file.path));
   requireCondition(Object.hasOwn(files, 'host.mjs') && Object.hasOwn(files, 'closure.json'), 'invalid-code-bundle');
+  await reserve?.(manifest);
   const staging = await mkdtemp(join(dirname(destination), '.weaver-unpack-'));
   try {
     for (const file of manifest.files) {

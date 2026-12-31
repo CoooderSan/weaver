@@ -15,6 +15,9 @@ export function sharedCancellation(url, runtime, active, cancel) {
       await client.query(`CREATE TABLE IF NOT EXISTS weaver_run_cancellations (
         runtime_id text NOT NULL, run_id text NOT NULL, requested_at timestamptz NOT NULL DEFAULT now(),
         PRIMARY KEY(runtime_id, run_id))`);
+      await client.query(`CREATE TABLE IF NOT EXISTS weaver_run_callbacks (
+        runtime_id text NOT NULL, run_id text NOT NULL, payload text NOT NULL,
+        delivered boolean NOT NULL DEFAULT false, PRIMARY KEY(runtime_id, run_id))`);
       await client.query("COMMIT");
     } catch (error) {
       await client.query("ROLLBACK").catch(() => {});
@@ -23,10 +26,10 @@ export function sharedCancellation(url, runtime, active, cancel) {
       client.release();
     }
   }
-  async function query(sql, ids) {
+  async function query(sql, ids, ...values) {
     initialized ??= init().catch(error => { initialized = undefined; throw error; });
     await initialized;
-    return pool.query(sql, [runtime, ids]);
+    return pool.query(sql, [runtime, ids, ...values]);
   }
   async function check(ids) {
     const result = await query("SELECT run_id FROM weaver_run_cancellations WHERE runtime_id=$1 AND run_id=ANY($2::text[])", ids);
@@ -46,6 +49,23 @@ export function sharedCancellation(url, runtime, active, cancel) {
   void poll();
   return {
     check,
+    async completion(id) {
+      const { rows } = await query("SELECT payload,delivered FROM weaver_run_callbacks WHERE runtime_id=$1 AND run_id=$2", id);
+      if (!rows.length) return null;
+      return { ...JSON.parse(rows[0].payload), resultSent: rows[0].delivered };
+    },
+    async checkpoint(run) {
+      // Preserve the first terminal envelope even across a lost HTTP or database ACK.
+      const payload = JSON.stringify({ callbackBaseUrl: run.callbackBaseUrl, events: run.events, flushed: run.flushed, result: run.result });
+      const { rows } = await query(`INSERT INTO weaver_run_callbacks AS old(runtime_id,run_id,payload)
+        VALUES ($1,$2,$3) ON CONFLICT(runtime_id,run_id) DO UPDATE SET payload=EXCLUDED.payload
+        WHERE NOT (old.payload::jsonb ? 'result') RETURNING run_id`, run.runId, payload);
+      if (!rows.length) return this.completion(run.runId);
+      return null;
+    },
+    async delivered(id) {
+      await query("UPDATE weaver_run_callbacks SET delivered=true WHERE runtime_id=$1 AND run_id=$2", id);
+    },
     async request(id) {
       // Late retries can arrive after terminal cleanup. Expire orphan requests
       // on subsequent writes, without sweeping other runtimes.

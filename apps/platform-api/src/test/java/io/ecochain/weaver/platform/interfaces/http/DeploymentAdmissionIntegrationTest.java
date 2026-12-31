@@ -163,6 +163,17 @@ class DeploymentAdmissionIntegrationTest {
         assertNoRunSideEffects(ready, 503);
     }
 
+    @Test void unrelatedApprovalDoesNotInvalidateDeclarativeVersion() throws Exception {
+        UUID agent = id(postJson("/api/v1/agents", json.createObjectNode().put("name",UUID.randomUUID().toString())
+                .put("owner","offline"), null, 201));
+        versionId = id(postJson("/api/v1/agents/"+agent+"/publications", PublicationFixtures.request(catalog,"v1","ordinary"),
+                UUID.randomUUID().toString(),201));
+        PublicationFixtures.withCodeArtifact(catalog);
+        var deployment = deploy("still-approved");
+        worker.tick();
+        assertThat(admissions.view(id(deployment)).status()).isEqualTo("ready");
+    }
+
     @Test void declarativeReadmissionRejectsReducedOutputLimit() throws Exception {
         when(authority.authority(runtimeId)).thenAnswer(call -> new ManagedRuntimeAuthority.Binding(
                 binding.endpoint(), binding.lineageId(), binding.codeDigests(), WeaverCanonicalJson.serialize(catalog)));

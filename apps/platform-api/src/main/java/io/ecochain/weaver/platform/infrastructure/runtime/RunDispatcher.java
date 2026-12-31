@@ -114,7 +114,7 @@ public class RunDispatcher {
         requireClaimedSnapshot(request, snapshot.status(), claimed);
         // Acquire a durable capability immediately before the remote side effect. Cancellation
         // intentionally bypasses this gate so an operator can drain active work.
-        var acquisition = runtimeAdmission.acquire(claimed.runtimeId(), claimed.id(), request.fencingToken())
+        var acquisition = runtimeAdmission.acquireClaimed(claimed.runtimeId(), claimed.id(), request.fencingToken(), owner, Instant.now(clock))
                 .orElse(null);
         if (acquisition == null || !acquisition.dispatchPermitted()) {
             throw new IllegalStateException("runtime admission is closed");

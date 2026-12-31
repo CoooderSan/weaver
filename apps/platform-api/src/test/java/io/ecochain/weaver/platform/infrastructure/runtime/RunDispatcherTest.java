@@ -62,8 +62,8 @@ class RunDispatcherTest {
         when(sticky.applySticky(org.mockito.ArgumentMatchers.any())).thenAnswer(invocation -> invocation.getArgument(0));
         dispatcher = new RunDispatcher(runs, outbox, platform, snapshots, runtime, new ObjectMapper(),
                 Clock.fixed(NOW, ZoneOffset.UTC), admission, sticky, LEASE, TIMEOUT, 10);
-        when(admission.acquire(org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any(),
-                org.mockito.ArgumentMatchers.anyLong())).thenAnswer(invocation -> {
+        when(admission.acquireClaimed(org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any(),
+                org.mockito.ArgumentMatchers.anyLong(), org.mockito.ArgumentMatchers.anyString(), org.mockito.ArgumentMatchers.any())).thenAnswer(invocation -> {
             UUID runtimeId = invocation.getArgument(0);
             UUID runId = invocation.getArgument(1);
             long fence = invocation.getArgument(2);
@@ -110,7 +110,7 @@ class RunDispatcherTest {
         DispatchFixture data = dispatchData(claimed, 3);
         when(runs.claimDispatchable(runId, owner, LEASE, NOW)).thenReturn(Optional.of(claimed));
         when(snapshots.load(runId)).thenReturn(Optional.of(snapshot(data)));
-        when(admission.acquire(claimed.runtimeId(), runId, 3)).thenReturn(Optional.of(
+        when(admission.acquireClaimed(claimed.runtimeId(), runId, 3, owner, NOW)).thenReturn(Optional.of(
                 new RuntimeAdmissionGate.Acquisition(
                         new RuntimeAdmissionGate.Capability(claimed.runtimeId(), runId, 3, 8), false)));
 
@@ -247,8 +247,8 @@ class RunDispatcherTest {
 
         verify(snapshots).load(runId);
         verify(runtime).cancel(cancellation(data, requestedAt, "operator request"), TIMEOUT);
-        verify(admission, never()).acquire(org.mockito.ArgumentMatchers.any(),
-                org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.anyLong());
+        verify(admission, never()).acquireClaimed(org.mockito.ArgumentMatchers.any(),
+                org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.anyLong(), org.mockito.ArgumentMatchers.anyString(), org.mockito.ArgumentMatchers.any());
         verify(outbox).publish(eventId, owner, 11, NOW);
     }
 

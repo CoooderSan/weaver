@@ -318,3 +318,18 @@ test("concurrent cold acquisitions share one staging slot", async t => {
   handles.forEach(handle => handle.release());
   assert.equal(peak, 1);
 });
+
+test("tiny files consume blocks and an oversized cold snapshot is refused before unpack", async t => {
+  const { env, a } = await fixture(t);
+  const root = env.WEAVER_ARTIFACT_CACHE_DIR;
+  const snapshot = join(root, "a".repeat(64) + "-" + "b".repeat(64));
+  await mkdir(snapshot, { recursive: true });
+  for (let i = 0; i < 128; i++) await writeFile(join(snapshot, String(i)), "x");
+  const cache = artifactCache({ ...env, WEAVER_ARTIFACT_CACHE_BYTES: 128 * 1024 }, sdk);
+  (await cache.acquire(a, policy)).release();
+  assert.equal(cache.stats().evictions, 1);
+  assert.ok(cache.stats().bytes >= 4096);
+  const tiny = artifactCache({ ...env, WEAVER_ARTIFACT_CACHE_BYTES: 4096 }, sdk);
+  await assert.rejects(tiny.acquire(a, policy), /artifact-cache-full/);
+  assert.deepEqual(await readdir(root), []);
+});

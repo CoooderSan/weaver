@@ -394,6 +394,7 @@ function persist(run) {
     artifactDigest: run.artifactDigest ?? null,
     deploymentRevisionId: run.deploymentRevisionId ?? null,
     resultSent: run.resultSent === true,
+    ...(!run.result && run.events.length ? { callbackProgress: { events: run.events, flushed: run.flushed } } : {}),
     ...(run.candidate ? {
       pendingCheck: { candidate: run.candidate, events: run.events, flushed: run.flushed },
     } : {}),
@@ -832,7 +833,7 @@ function requireActive(run) {
 
 async function cancelLocal(id) {
   const run = runs.get(id);
-  if (!run || (run.result && run.status !== "cancelled")) return;
+  if (!run || run.resultSent || (run.result && run.status !== "cancelled")) return;
   run.status = "cancelled";
   run.cancellation?.abort();
   let writeError;
@@ -939,6 +940,16 @@ async function execute(run) {
     const prefix = run.conversationId ? conversationPrefix(run.conversationId)
       : "r_" + run.runId.replaceAll("-", "").toLowerCase();
     if (STORAGE_URL) run.releaseTurn = await acquireTurnLease(prefix, policy?.timeoutMs);
+    const saved = await cancellations?.completion(run.runId);
+    if (saved?.result) {
+      Object.assign(run, saved, { status: saved.result.outcome });
+      return;
+    }
+    if (saved?.events?.length) {
+      run.callbackBaseUrl = saved.callbackBaseUrl;
+      run.events = saved.events;
+      run.flushed = saved.flushed;
+    }
     requireActive(run);
     const storage = STORAGE_URL
       ? await openPgStorage(STORAGE_URL, { prefix, pin: true })
@@ -1088,7 +1099,7 @@ async function execute(run) {
     appendEvent(run, "run.failed", { status: "failed" });
   } finally {
     // Delivery errors must never change a settled execution into a failed Run.
-    if (run.result) void deliverTerminal(run);
+    if (run.result) await deliverTerminal(run);
     if (codeHandle) await codeHandle.release().catch(() => {});
     // The next turn of this conversation, on this replica or another, waits for this release.
     if (run.releaseStorage) await run.releaseStorage().catch(() => {});
@@ -1147,17 +1158,32 @@ async function flush(run) {
  */
 async function drainCallbacks(run) {
   if (!run.callbackBaseUrl) return;
-  const base = run.callbackBaseUrl.replace(/\/$/, "");
+  if (run.resultSent) return;
+  let base;
   for (;;) {
+    if (cancellations) {
+      const terminal = run.result;
+      const count = run.events.length;
+      const stored = await cancellations.checkpoint(run);
+      if (!stored && (terminal !== run.result || count !== run.events.length)) continue;
+      if (stored?.result) {
+        Object.assign(run, stored, { status: stored.result.outcome });
+        if (run.resultSent) return;
+      }
+    }
+    base = run.callbackBaseUrl.replace(/\/$/, "");
+    persist(run);
     const from = run.flushed ?? 0;
     const pending = run.events.slice(from);
     if (pending.length === 0) break;
     await postJson(`${base}/internal/v1/runs/${run.runId}/events`, { events: pending });
     run.flushed = from + pending.length;
-    if (run.result) persist(run);
+    persist(run);
+    if (run.flushed === run.events.length) break;
   }
   if (run.result && !run.resultSent) {
     await postJson(`${base}/internal/v1/runs/${run.runId}/result`, run.result);
+    await cancellations?.delivered(run.runId);
     run.resultSent = true;
   }
 }
@@ -1204,7 +1230,14 @@ const server = http.createServer(async (req, res) => {
       if (invalid) return send(res, 422, { code: "invalid-run-submit", field: invalid });
       const existing = runs.get(body.runId);
       if (existing) return send(res, 202, acceptBody(existing.runId, existing.executionId));
-      if (body.agent?.codeArtifactDigest) {
+      let saved;
+      if (cancellations) {
+        try { saved = await cancellations.completion(body.runId); }
+        catch { return rejectBeforeAccept(res, body, { code: "run-storage-unavailable" }); }
+        if (saved?.resultSent || runs.has(body.runId)) return send(res, 202, acceptBody(body.runId, executionId(body.runId)));
+        if (admissionBlocked()) return rejectBeforeAccept(res, body, { code: "runtime-not-ready" });
+      }
+      if (!saved?.result && body.agent?.codeArtifactDigest) {
         const doc = JSON.parse(body.agent.documentCanonical);
         let catalog;
         try { catalog = codeCatalog(process.env, true); } catch {
@@ -1232,6 +1265,7 @@ const server = http.createServer(async (req, res) => {
         events: [],
         flushed: 0,
       };
+      if (saved?.result) Object.assign(run, saved, { status: saved.result.outcome });
       // 同步落盘成功后才允许重复提交命中，防止未调度的幽灵 Run 阻塞排空
       try {
         persist(run);
@@ -1241,7 +1275,7 @@ const server = http.createServer(async (req, res) => {
       runs.set(run.runId, run);
       send(res, 202, acceptBody(run.runId, run.executionId));
       // Enable scheduling before the run leaves the request, so a crash still has a live task.
-      queueMicrotask(() => execute(run));
+      queueMicrotask(() => run.result ? deliverTerminal(run) : execute(run));
       return;
     }
     if (req.method === "POST" && url.pathname === "/runtime/v1/admission") {
@@ -1444,6 +1478,8 @@ async function recover() {
     // Finish the entire scan before dispatching anything so retries cannot replay work.
     const meta = JSON.parse(readFileSync(`${RUNS_DIR}/${name}`, "utf8"));
     if (meta.resultSent !== true) pending.push(meta);
+    else runs.set(meta.runId, { runId: meta.runId, executionId: executionId(meta.runId),
+      status: meta.cancelled ? "cancelled" : "delivered", resultSent: true, events: [] });
   }
   for (const meta of pending) {
     const run = {
@@ -1484,6 +1520,7 @@ async function recover() {
       void deliverTerminal(run);
       continue;
     }
+    if (meta.callbackProgress) Object.assign(run, meta.callbackProgress);
     appendEvent(run, "run.resumed", { status: "queued" });
     void execute(run);
   }

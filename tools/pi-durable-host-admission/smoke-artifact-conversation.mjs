@@ -337,9 +337,10 @@ try {
   const restarted = await start("restarted");
   const previous = records.callbacks.filter(x => x.runId === independent && x.outcome).length;
   await standalone(restarted, independent, binding, doc, "ONLY-A");
-  await waitFor(() => records.callbacks.filter(x => x.runId === independent && x.outcome).length > previous);
-  assert.equal(records.models.length, 8, "reopened run must reuse the committed answer");
   await restarted.stop();
+  assert.equal(records.callbacks.filter(x => x.runId === independent && x.outcome).length, previous);
+  assert.equal(records.callbacks.flatMap(x => x.events ?? []).filter(x => x.runId === independent && x.type === "run.started").length, 1);
+  assert.equal(records.models.length, 8, "reopened run must reuse the committed answer");
   const c = await start("C");
   const d = await start("D");
   for (const [holder, receiver] of [[c, d], [d, c]]) {

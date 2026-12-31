@@ -67,7 +67,19 @@ class PiAgentHostGatewayTest {
         reply("/runtime/v1/catalog", 500, "{}");
         assertThatThrownBy(() -> gateway.catalog(runtimeId))
                 .isInstanceOf(AgentAdmissionException.class)
-                .hasMessageContaining("INVALID_RESPONSE");
+                .hasMessageContaining("UNAVAILABLE");
+    }
+
+    @Test
+    void classifiesBadGatewayAsTemporary() {
+        reply("/runtime/v1/catalog", 502, "{}");
+        assertThatThrownBy(() -> gateway.catalog(runtimeId)).hasMessageContaining("UNAVAILABLE");
+    }
+
+    @Test
+    void classifiesGatewayTimeoutAsTemporary() {
+        reply("/runtime/v1/catalog", 504, "{}");
+        assertThatThrownBy(() -> gateway.catalog(runtimeId)).hasMessageContaining("UNAVAILABLE");
     }
 
     @Test

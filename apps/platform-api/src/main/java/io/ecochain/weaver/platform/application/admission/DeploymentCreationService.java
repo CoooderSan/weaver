@@ -159,10 +159,8 @@ public class DeploymentCreationService {
             if(!source.lineageId().equals(binding.lineageId())) throw new DeploymentAdmissionException(SOURCE_MISMATCH);
             JsonNode catalog=AgentAdmissionProtocol.catalog(hosts.catalog(admission.runtimeId()),admission.runtimeId(),
                     binding.lineageId(),binding.codeDigests());
-            // A code release can be reauthorized in place. The full live descriptor, tools,
-            // policy and lineage are checked below without mutating publication history.
-            if(!source.catalogDigest().equals(catalog.path("catalogDigest").asText())
-                    && !WeaverCanonicalJson.parse(source.canonical()).has("codeArtifact"))
+            // Only declarative documents can be revalidated independently of prebuilt inventory.
+            if (!"declarative".equals(source.sourceKind()) && !source.catalogDigest().equals(catalog.path("catalogDigest").asText()))
                 throw new DeploymentAdmissionException(CATALOG_STALE);
             JsonNode approval=findApproval(catalog,admission.manifest());
             AgentAdmissionProtocol.approvedArtifact(artifact,source.canonical(),approval);

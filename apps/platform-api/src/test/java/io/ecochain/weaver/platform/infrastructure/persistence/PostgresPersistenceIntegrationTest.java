@@ -189,8 +189,8 @@ class PostgresPersistenceIntegrationTest {
         Instant now = Instant.parse("2026-09-04T00:00:00Z");
         Run run = new Run(UUID.randomUUID(), revisionId, versionId, runtimeId, "{}", now);
         runs.createIdempotently(run, "principal:test", "rejected-key");
-        var capability = gate.acquire(runtimeId, run.id(), 1).orElseThrow().capability();
         Run claimed = runs.claimDispatchable(run.id(), "worker", Duration.ofSeconds(30), now).orElseThrow();
+        var capability = gate.acquire(runtimeId, run.id(), 1).orElseThrow().capability();
         assertThat(gate.rejectBeforeAcceptance(capability, "other", claimed.stateVersion(), now)).isFalse();
         assertThat(gate.rejectBeforeAcceptance(new RuntimeAdmissionGate.Capability(runtimeId, run.id(), 2, 0),
                 "worker", claimed.stateVersion(), now)).isFalse();
@@ -232,12 +232,28 @@ class PostgresPersistenceIntegrationTest {
     }
 
     @Test
+    void expiredUnsentClaimCannotSubmitAndDoesNotBlockRejection() {
+        Instant now = Instant.parse("2026-09-04T00:00:00Z");
+        Run run = new Run(UUID.randomUUID(), revisionId, versionId, runtimeId, "{}", now);
+        runs.createIdempotently(run, "principal:test", "crash-before-acquire");
+        runs.claimDispatchable(run.id(), "old", Duration.ofSeconds(30), now).orElseThrow();
+        Instant later = now.plusSeconds(31);
+        assertThat(gate.acquireClaimed(runtimeId, run.id(), 1, "old", later)).isEmpty();
+        Run second = runs.claimDispatchable(run.id(), "new", Duration.ofSeconds(30), later).orElseThrow();
+        assertThat(gate.acquireClaimed(runtimeId, run.id(), 1, "old", later)).isEmpty();
+        assertThat(gate.acquireClaimed(runtimeId, run.id(), 2, "old", later)).isEmpty();
+        var cap = gate.acquireClaimed(runtimeId, run.id(), 2, "new", later).orElseThrow().capability();
+        assertThat(gate.rejectBeforeAcceptance(cap, "new", second.stateVersion(), later)).isTrue();
+    }
+
+    @Test
     void missingOrAcceptedPriorFenceCannotAuthorizeAnotherRejection() {
         Instant now = Instant.parse("2026-09-04T00:00:00Z");
         for (boolean missing : List.of(true, false)) {
             Run run = new Run(UUID.randomUUID(), revisionId, versionId, runtimeId, "{}", now);
             runs.createIdempotently(run, "principal:test", "uncertain-" + missing);
             runs.claimDispatchable(run.id(), "worker", Duration.ofSeconds(30), now).orElseThrow();
+            if (missing) jdbc.update("DELETE FROM runtime_unsent_claim WHERE run_id=?", run.id());
             if (!missing) {
                 var first = gate.acquire(runtimeId, run.id(), 1).orElseThrow().capability();
                 gate.settle(first, RuntimeAdmissionGate.Settlement.ACCEPTED);
@@ -256,8 +272,8 @@ class PostgresPersistenceIntegrationTest {
         Instant now = Instant.parse("2026-09-04T00:00:00Z");
         Run run = new Run(UUID.randomUUID(), revisionId, versionId, runtimeId, "{}", now);
         runs.createIdempotently(run, "principal:test", "ambiguous-key");
-        var capability = gate.acquire(runtimeId, run.id(), 1).orElseThrow().capability();
         Run first = runs.claimDispatchable(run.id(), "worker", Duration.ofSeconds(30), now).orElseThrow();
+        var capability = gate.acquire(runtimeId, run.id(), 1).orElseThrow().capability();
         Run second = runs.claimDispatchable(run.id(), "worker", Duration.ofSeconds(30), now.plusSeconds(31)).orElseThrow();
         assertThat(gate.rejectBeforeAcceptance(capability, "worker", first.stateVersion(), now.plusSeconds(32))).isFalse();
         assertThat(gate.rejectBeforeAcceptance(new RuntimeAdmissionGate.Capability(runtimeId, run.id(), 2, 0),
@@ -272,8 +288,8 @@ class PostgresPersistenceIntegrationTest {
         Instant now = Instant.parse("2026-09-04T00:00:00Z");
         Run run = new Run(UUID.randomUUID(), revisionId, versionId, runtimeId, "{}", now);
         runs.createIdempotently(run, "principal:test", "callback-rejection-race");
-        var capability = gate.acquire(runtimeId, run.id(), 1).orElseThrow().capability();
         Run claimed = runs.claimDispatchable(run.id(), "worker", Duration.ofSeconds(30), now).orElseThrow();
+        var capability = gate.acquire(runtimeId, run.id(), 1).orElseThrow().capability();
         TransactionTemplate transaction = new TransactionTemplate(transactionManager);
         CountDownLatch callbackLocked = new CountDownLatch(1), releaseCallback = new CountDownLatch(1);
         ExecutorService executor = Executors.newFixedThreadPool(2);

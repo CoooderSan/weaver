@@ -36,6 +36,10 @@ public interface RuntimeAdmissionGate {
         return Optional.empty();
     }
 
+    default Optional<Acquisition> acquireClaimed(UUID runtimeId, UUID runId, long fence, String owner, Instant now) {
+        return acquire(runtimeId, runId, fence);
+    }
+
     /** Settles only outcomes proven not to require recovery. Unknown outcomes remain durable. */
     default void settle(Capability capability, Settlement settlement) {
         throw new UnsupportedOperationException("durable runtime admission settlement is required");

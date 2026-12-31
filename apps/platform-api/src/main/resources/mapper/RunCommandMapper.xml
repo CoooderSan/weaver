@@ -74,6 +74,7 @@
       FOR UPDATE SKIP LOCKED
       LIMIT #{limit}
     )
+    , taken AS (
     UPDATE platform_run AS claimed
     SET status = 'DISPATCHING',
         state_version = claimed.state_version + 1,
@@ -84,9 +85,15 @@
     FROM candidates
     WHERE claimed.id = candidates.id
     RETURNING claimed.*
+    ), proof AS (
+      INSERT INTO runtime_unsent_claim(run_id,run_fencing_token)
+      SELECT id,fencing_token FROM taken
+    )
+    SELECT * FROM taken
   </select>
 
   <select id="claimDispatchableById" resultMap="runResultMap">
+    WITH taken AS (
     UPDATE platform_run
     SET status = 'DISPATCHING', state_version = state_version + 1,
         lease_owner = #{leaseOwner}, fencing_token = fencing_token + 1,
@@ -102,6 +109,11 @@
           AND admission.admission_state &lt;&gt; 'OPEN'
       )
     RETURNING *
+    ), proof AS (
+      INSERT INTO runtime_unsent_claim(run_id,run_fencing_token)
+      SELECT id,fencing_token FROM taken
+    )
+    SELECT * FROM taken
   </select>
 
   <update id="renewLease">

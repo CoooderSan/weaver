@@ -82,7 +82,7 @@ async function port() {
 function start(command, args, cwd, env) {
   const child = spawn(command, args, { cwd, env: { ...local, ...env }, stdio: ['ignore', 'inherit', 'inherit'] });
   children.add(child);
-  if (cwd === host) observeHost(child);
+  if (cwd === host && !sampling) observeHost(child);
   child.once('error', err => { failure = err; });
   child.once('exit', code => {
     children.delete(child);
@@ -123,6 +123,7 @@ async function startApi() {
     WEAVER_DISPATCHER_ENABLED: 'true', WEAVER_DISPATCHER_FIXED_DELAY: '100', WEAVER_PLATFORM_PUBLIC_BASE_URL: api,
   });
   await until(() => fetch(api + '/actuator/health').then(r => r.ok).catch(() => false), 'API');
+  return 'postgresql://weaver:' + password + '@' + address + '/weaver';
 }
 
 async function call(method, path, body, key = randomUUID(), extra = {}) {
@@ -194,7 +195,7 @@ async function main() {
   }));
   const mcpUrl = origin(await listen(mcp));
   const modelUrl = origin(await listen(model));
-  await startApi();
+  const journal = await startApi();
   const hostPort = await port();
   const endpoint = 'http://127.0.0.1:' + hostPort;
   const { id: runtimeId } = await call('POST', '/runtimes', {
@@ -202,14 +203,16 @@ async function main() {
     studio: { enabled: false, baseUrl: api, sessionDeepLink: 'none', navigationVersion: 'v1' },
   });
   const tools = ['color_count', 'mcp__smoke__lookup'];
-  start(process.execPath, ['src/host.mjs'], host, {
+  const hostEnv = {
+    WEAVER_STORAGE_URL: journal,
     PORT: hostPort, WEAVER_BIND_HOST: '127.0.0.1', WEAVER_PLATFORM_TOKEN: token, WEAVER_PLATFORM_URL: api,
     WEAVER_RUNTIME_ID: runtimeId, WEAVER_MODEL_MODE: 'loopback', WEAVER_LOOPBACK_BASE_URL: modelUrl + '/v1',
     WEAVER_DATA_DIR: join(work, 'data'), WEAVER_RUNTIME_RELEASE_DIGEST: release, WEAVER_COMPOSITION_ID: compositionId,
     WEAVER_POLICY_ID: policyId, WEAVER_COMPOSITION_TOOLS: tools.join(','), WEAVER_MCP_SEND_RUN_ID: 'smoke=' + mcpUrl,
     WEAVER_ARTIFACT_BASE_URL: store + '/', WEAVER_ARTIFACT_APPROVALS: approvals,
     WEAVER_ARTIFACT_CACHE_DIR: join(work, 'cache'), WEAVER_ARTIFACT_IDLE_MS: cold ? '1' : '86400000',
-  });
+  };
+  start(process.execPath, ['src/host.mjs'], host, hostEnv);
   await until(async () => (await call('GET', '/runtimes')).items.some(r => r.id === runtimeId && r.health === 'healthy'), 'heartbeat');
   const { catalogDigest } = await (await fetch(endpoint + '/runtime/v1/catalog',
     { headers: { Authorization: 'Bearer ' + token } })).json();
@@ -231,11 +234,21 @@ async function main() {
     });
     const { size: packageBytes } = await stat(join(work, 'artifacts', artifact.digest.slice(7) + '.json'));
     const started = performance.now();
-    const deployment = await call('POST', '/deployments', {
+    const spec = {
       name: 'color-' + index, agentVersionId: pub.id, runtimeId,
       configuration: { policyId, policyVersion: 1, timeoutMs: 60000, maxOutputTokens: 1024 },
       mcpServers: [{ id: 'smoke', transport: 'streamable-http', url: mcpUrl, auth: { mode: 'none' }, toolAllowlist: ['lookup'] }],
-    });
+    };
+    if (index === 0) {
+      const denied = await call('POST', '/deployments', { ...spec, name: 'empty-allowlist',
+        mcpServers: [{ ...spec.mcpServers[0], toolAllowlist: [] }] });
+      await until(async () => {
+        const item = await call('GET', '/deployments/' + denied.id + '/admission');
+        if (item.status === 'ready') throw new Error('missing MCP provider admitted');
+        return item.status === 'rejected';
+      }, 'missing MCP rejection');
+    }
+    const deployment = await call('POST', '/deployments', spec);
     await until(async () => {
       const item = await call('GET', '/deployments/' + deployment.id + '/admission');
       if (item.status === 'rejected') throw new Error('admission rejected');
@@ -284,6 +297,29 @@ async function main() {
         firstMs, timeToResultMs, loadMs, cacheSnapshot: cache }));
     }));
   }
+  // A fresh replica must acknowledge a completed Run without replaying cursor zero.
+  const replayId = [...ids][0];
+  const metadata = join(work, 'data', 'runs', replayId + '.json');
+  const readMeta = async () => JSON.parse(await readFile(metadata, 'utf8'));
+  await until(async () => (await readMeta()).resultSent, 'terminal acknowledgement');
+  const meta = await readMeta();
+  const replicaPort = await port();
+  const replica = 'http://127.0.0.1:' + replicaPort;
+  const drainToken = randomUUID();
+  start(process.execPath, ['src/host.mjs'], host, { ...hostEnv, PORT: replicaPort,
+    RUNTIME_DRAIN_TOKEN: drainToken, WEAVER_DATA_DIR: join(work, 'replica'),
+    WEAVER_ARTIFACT_CACHE_DIR: join(work, 'replica-cache') });
+  await until(() => fetch(replica + '/health').then(r => r.ok).catch(() => false), 'replica');
+  const replay = await fetch(replica + '/runtime/v1/runs', { method: 'POST',
+    headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ ...meta, conversationId: undefined, runtimeId, artifact: { digest: meta.artifactDigest,
+      uri: 'weaver-agent-data:' + meta.artifactDigest, manifest: {} } }) });
+  assert.equal(replay.status, 202);
+  assert.equal((await replay.json()).executionId, 'pi-durable-' + replayId);
+  const drain = await fetch(replica + '/runtime/v1/rollout-drain', { method: 'POST',
+    headers: { Authorization: 'Bearer ' + drainToken, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ runtimeId, owner: randomUUID(), action: 'hold' }) });
+  assert.equal((await drain.json()).busy, false);
   assert.equal(mcpRuns.length, samples * calls.length);
   assert.equal(downloads - initialDownloads, cold ? samples * calls.length : 0);
   assert.equal(firstChunks.size, ids.size);

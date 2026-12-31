@@ -1,5 +1,5 @@
 /** Per-Host cache. Only the platform owns the digest, retention and registry configuration. */
-import { chmod, lstat, mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, utimes } from "node:fs/promises";
+import { chmod, lstat, statfs, mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, utimes } from "node:fs/promises";
 import { join } from "node:path";
 import { URL } from "node:url";
 import { createHash } from "node:crypto";
@@ -69,9 +69,10 @@ async function download(repository, hex, tokenFile, limit) {
 // SDK snapshots contain read-only directories. Never follow a link during cleanup.
 async function treeBytes(path, unlock = false) {
   const stat = await lstat(path);
-  if (!stat.isDirectory()) return stat.size;
+  const allocated = Math.max(4096, stat.size, (stat.blocks ?? 0) * 512);
+  if (!stat.isDirectory()) return allocated;
   if (unlock) await chmod(path, 0o700);
-  let bytes = 0;
+  let bytes = allocated;
   for (const file of await readdir(path)) bytes += await treeBytes(join(path, file), unlock);
   return bytes;
 }
@@ -146,6 +147,38 @@ export function artifactCache(env, sdk, now = Date.now) {
     if (total > limit) throw new ArtifactError("artifact-cache-full");
   }
 
+  async function reserve(manifest) {
+    const dirs = new Set();
+    const fs = await statfs(root);
+    const block = Math.max(fs.bsize, 4096);
+    const rounded = size => Math.ceil(size / block) * block;
+    let dataBytes = 0;
+    for (const file of manifest.files) {
+      dataBytes += rounded(file.size);
+      for (let i = file.path.indexOf("/"); i >= 0; i = file.path.indexOf("/", i + 1)) {
+        dirs.add(file.path.slice(0, i));
+      }
+    }
+    const entries = manifest.files.length + dirs.size + 2;
+    const snapshot = dataBytes + (dirs.size + 2) * block + rounded(Buffer.byteLength(sdk.canonicalManifest(manifest)));
+    // Charge retained snapshots against the logical cache cap. Scratch space
+    // and the new snapshot must also coexist on the underlying filesystem.
+    if (snapshot > limit) throw new ArtifactError("artifact-cache-full");
+    await prune(snapshot);
+    const enough = async () => {
+      const free = await statfs(root);
+      return free.bavail * free.bsize >= 2 * snapshot && (!free.files || free.ffree >= 2 * entries);
+    };
+    for (const [key, item] of [...copies].sort((a, b) => a[1].last - b[1].last)) {
+      if (await enough()) return;
+      if (active.has(key)) continue;
+      await discard(item.path);
+      copies.delete(key);
+      counts.evictions++;
+    }
+    if (!await enough()) throw new ArtifactError("artifact-cache-full");
+  }
+
   async function prepare(key, descriptor, policy) {
     const cached = copies.get(key);
     if (cached) {
@@ -178,8 +211,8 @@ export function artifactCache(env, sdk, now = Date.now) {
     const stage = await mkdtemp(join(root, ".incoming-"));
     try {
       const ready = join(stage, "snapshot");
-      const manifest = await sdk.unpackCodeArtifact(data, ready, descriptor, policy);
-      const size = await treeBytes(ready);
+      const manifest = await sdk.unpackCodeArtifact(data, ready, descriptor, policy, value => exclusive(() => reserve(value)));
+      const size = await treeBytes(stage);
       if (size > limit) throw new ArtifactError("artifact-cache-full");
       return await exclusive(async () => {
         await prune(size);

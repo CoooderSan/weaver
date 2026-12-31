@@ -62,7 +62,7 @@ public final class PiAgentHostGateway implements AgentHostGatewayProvider {
                     .GET()
                     .build();
             var response = http.send(request, HttpResponse.BodyHandlers.ofString());
-            if (response.statusCode() == 503) {
+            if (response.statusCode() >= 500 || response.statusCode() == 408 || response.statusCode() == 429) {
                 throw new AgentAdmissionException(AgentAdmissionException.Kind.UNAVAILABLE, true);
             }
             if (response.statusCode() == 401 || response.statusCode() == 403) {
@@ -104,7 +104,7 @@ public final class PiAgentHostGateway implements AgentHostGatewayProvider {
             if (response.statusCode() == 409) {
                 throw new AgentAdmissionException(AgentAdmissionException.Kind.CONFLICT, false);
             }
-            if (response.statusCode() == 503) {
+            if (response.statusCode() >= 500 || response.statusCode() == 408 || response.statusCode() == 429) {
                 // Transient artifact store/cache failure. Reconcile by receipt on retry.
                 throw new AgentAdmissionException(AgentAdmissionException.Kind.UNAVAILABLE, true);
             }

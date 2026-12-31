@@ -90,15 +90,16 @@ async function setup(t, budget, failures, failEvents = false, crashOnCancel = fa
   }
   const host = await start();
   const digest = "sha256:" + "a".repeat(64);
-  const response = await globalThis.fetch(host.url, {
+  const request = {
     method: "POST", headers: { authorization: "Bearer fixture", "content-type": "application/json" },
     body: JSON.stringify({ runId, runtimeId, agentVersionId: randomUUID(), deploymentRevisionId: randomUUID(),
       input: { message: "hello" }, artifact: { digest, uri: "weaver-agent-data:" + digest, manifest: {} },
       callbackBaseUrl: origin }),
-  });
+  };
+  const response = await globalThis.fetch(host.url, request);
   assert.equal(response.status, 202);
   const metadata = async () => JSON.parse(await readFile(join(dir, "runs", runId + ".json"), "utf8"));
-  return { seen, host, start, metadata, dir, runId };
+  return { seen, host, start, metadata, dir, runId, request };
 }
 
 test("after exhausted retries drain delivers the exact successful result without replay", { timeout: 25000 }, async t => {
@@ -177,4 +178,18 @@ test("408 retries identical terminal bytes without rerunning the model", async t
   assert.equal(seen.results[0], seen.results[1]);
   assert.equal(seen.requests, 1);
   assert.deepEqual(await host.stop(), [0, null]);
+});
+
+test("completed local run remains idempotent across same-volume restart", async t => {
+  const { seen, host, start, request, runId } = await setup(t, 5000, 0);
+  await until(() => seen.results.length === 1);
+  assert.deepEqual(await host.stop(), [0, null]);
+  const next = await start();
+  const replay = await globalThis.fetch(next.url, request);
+  assert.equal(replay.status, 202);
+  assert.equal((await replay.json()).executionId, "pi-durable-" + runId);
+  assert.deepEqual(await next.stop(), [0, null]);
+  assert.equal(seen.requests, 1);
+  assert.equal(seen.results.length, 1);
+  assert.deepEqual(seen.events, ["run.started", "run.completed"]);
 });

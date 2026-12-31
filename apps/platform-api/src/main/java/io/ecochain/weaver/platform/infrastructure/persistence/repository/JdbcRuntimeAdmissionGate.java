@@ -57,7 +57,20 @@ public class JdbcRuntimeAdmissionGate implements RuntimeAdmissionGate {
     @Override
     @Transactional
     public Optional<Acquisition> acquire(UUID runtimeId, UUID runId, long runFencingToken) {
+        return acquireClaimed(runtimeId, runId, runFencingToken, null, null);
+    }
+
+    @Override
+    @Transactional
+    public Optional<Acquisition> acquireClaimed(UUID runtimeId, UUID runId, long runFencingToken, String owner, Instant now) {
         if (runtimeId == null || runId == null || runFencingToken < 1) return Optional.empty();
+        var claim = jdbc.query("""
+                SELECT lease_owner,lease_expires_at FROM platform_run
+                WHERE id=? AND runtime_id=? AND fencing_token=? AND status='DISPATCHING' FOR UPDATE
+                """, (rs,i) -> owner == null || (owner.equals(rs.getString(1))
+                        && rs.getTimestamp(2) != null && rs.getTimestamp(2).toInstant().isAfter(now)),
+                runId, runtimeId, runFencingToken);
+        if (claim.isEmpty() || !claim.getFirst()) return Optional.empty();
         var runtimeRows = jdbc.query("SELECT id FROM runtime_registration WHERE id=? FOR UPDATE",
                 (rs, ignored) -> rs.getObject(1), runtimeId);
         if (runtimeRows.isEmpty()) return Optional.empty();
@@ -147,7 +160,13 @@ public class JdbcRuntimeAdmissionGate implements RuntimeAdmissionGate {
                 ORDER BY run_fencing_token FOR UPDATE
                 """, (rs, ignored) -> new ExistingCapability(rs.getLong(1), rs.getLong(2), rs.getLong(3),
                 rs.getString(4)), capability.runtimeId(), capability.runId());
-        if (attempts.isEmpty() || attempts.size() != capability.runFencingToken()) return false;
+        long unsent = jdbc.queryForObject("""
+                SELECT count(*) FROM runtime_unsent_claim u
+                WHERE run_id=? AND run_fencing_token BETWEEN 1 AND ? - 1
+                  AND NOT EXISTS (SELECT 1 FROM runtime_dispatch_capability c WHERE c.run_id=u.run_id
+                    AND c.run_fencing_token=u.run_fencing_token)
+                """, Long.class, capability.runId(), capability.runFencingToken());
+        if (attempts.isEmpty() || attempts.size() + unsent != capability.runFencingToken()) return false;
         for (int i = 0; i < attempts.size() - 1; i++) {
             if (!"RELEASED".equals(attempts.get(i).state())) return false;
         }
