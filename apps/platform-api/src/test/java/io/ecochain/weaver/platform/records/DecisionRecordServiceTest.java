@@ -100,6 +100,27 @@ class DecisionRecordServiceTest {
     }
 
     @Test
+    void rejectsLineAndParagraphSeparatorsInRecordId() throws Exception {
+        var api = new DecisionRecordService(new InMemoryDecisionRecords(), "S");
+        assertThrows(IllegalArgumentException.class, () -> api.create(Map.of("id", "A\u2028B", "input", "x")));
+        assertThrows(IllegalArgumentException.class, () -> api.create(Map.of("id", "A\u2029B", "input", "x")));
+        assertTrue(api.create(Map.of("id", "A-B._~", "input", "x")).id().equals("A-B._~"));
+    }
+
+    @Test
+    void createReservesIndexSpaceForEventAndCandidateKeys() throws Exception {
+        var api = new DecisionRecordService(new InMemoryDecisionRecords(), "S");
+        String max = "A".repeat(2497);
+        api.create(Map.of("id", max, "input", "x"));
+        var report = event("k", "report", Map.of("calculationId", "c", "modelVersion", "v",
+                "source", Map.of("content", "original"), "candidates", List.of(candidate("x", false))));
+        assertTrue(api.append(max, report).appended());
+        assertTrue(api.read(max).events().size() == 1);
+        assertThrows(IllegalArgumentException.class, () -> api.create(Map.of("id", "A".repeat(2498), "input", "x")));
+        assertThrows(IllegalArgumentException.class, () -> api.create(Map.of("id", "A".repeat(2499), "input", "x")));
+    }
+
+    @Test
     void invalidRequestsLeaveNoEvidence() throws Exception {
         var api = new DecisionRecordService(new InMemoryDecisionRecords(), "S");
         var created = api.create(CREATE);

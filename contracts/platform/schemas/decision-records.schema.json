@@ -3,7 +3,7 @@
   "title": "Decision Record",
   "$ref": "#/$defs/DecisionRecord",
   "$defs": {
-    "RecordId": { "type": "string", "$ref": "#/$defs/Text", "pattern": "^[ A-Za-z0-9._~\\u00A0-\\uD7FF\\uE000-\\u{10FFFF}-]+$", "not": { "enum": [".", ".."] } },
+    "RecordId": { "type": "string", "$ref": "#/$defs/Text", "pattern": "^[ A-Za-z0-9._~\\u00A0-\\u2027\\u202A-\\uD7FF\\uE000-\\u{10FFFF}-]+$", "not": { "enum": [".", ".."] } },
     "Text": { "type": "string", "pattern": "\\S" },
     "OptionalText": { "type": ["string", "null"], "pattern": "\\S" },
     "CreateDecisionRecord": {

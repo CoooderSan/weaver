@@ -62,6 +62,9 @@ describe('decision record contract', () => {
     expect(valid('CreateDecisionRecord', input)).toBe(true);
     expect(valid('CreateDecisionRecord', { ...input, businessSystemId: 'other' })).toBe(false);
     expect(valid('CreateDecisionRecord', { ...input, id: '' })).toBe(false);
+    expect(valid('CreateDecisionRecord', { ...input, id: 'A\u2028B' })).toBe(false);
+    expect(valid('CreateDecisionRecord', { ...input, id: 'A\u2029B' })).toBe(false);
+    expect(valid('CreateDecisionRecord', { ...input, id: 'A-B._~' })).toBe(true);
     expect(valid('DecisionRecord', { ...input, events: [], selectionStatus: 'NONE',
       effectiveSelectionId: null, candidatesWithoutOriginal: [] })).toBe(true);
     expect(valid('DecisionRecord', { ...input, events: [], selectionStatus: 'CONFLICT',

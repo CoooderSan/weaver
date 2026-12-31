@@ -24,11 +24,13 @@ public record DecisionRecord(String businessSystemId, String id, String input, S
     public DecisionRecord {
         requireText(businessSystemId, "businessSystemId");
         requireText(id, "id");
-        // 保留可编码的空格与 Unicode，排除路径分隔符、二次解码和相对路径
-        if (!id.matches("[ A-Za-z0-9._~\\x{A0}-\\x{D7FF}\\x{E000}-\\x{10FFFF}-]+") || id.equals(".") || id.equals("..")) {
+        // 保留可编码的空格与 Unicode；排除路径分隔符、二次解码、相对路径和防火墙拒绝的行/段分隔符
+        if (!id.matches("[ A-Za-z0-9._~\\x{A0}-\\x{2027}\\x{202A}-\\x{D7FF}\\x{E000}-\\x{10FFFF}-]+")
+                || id.equals(".") || id.equals("..")) {
             throw new IllegalArgumentException("Invalid record id");
         }
-        requireIndexSize(businessSystemId, id);
+        // 预留最短非空事件键和候选键，避免创建后任何追加都超过复合索引预算
+        requireIndexSize(businessSystemId, id, MIN_INDEX_KEY, MIN_INDEX_KEY);
         requireText(input, "input");
         if (runId != null) requireText(runId, "runId");
         events = List.copyOf(events);
@@ -102,6 +104,9 @@ public record DecisionRecord(String businessSystemId, String id, String input, S
             return filter.matches(ref, candidate.recommended(), ref.equals(selected));
         }));
     }
+
+    /** 最短非空 ASCII 键。创建时为事件键和候选键各预留 1 个 UTF-8 字节。 */
+    private static final String MIN_INDEX_KEY = "x";
 
     /**
      * 为默认 8 KiB PostgreSQL 页的 B-tree 元组预留头部、对齐和定长列空间

@@ -3,6 +3,7 @@ package io.ecochain.weaver.platform.interfaces.http;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import io.ecochain.weaver.platform.support.PostgresTestSupport;
+import org.flywaydb.core.Flyway;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIf;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -51,13 +52,34 @@ class DecisionRecordHttpIntegrationTest {
     private final HttpClient http = HttpClient.newHttpClient();
 
     private JsonNode call(String path, Object body, int status) throws Exception {
-        var req = HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + path))
+        return call(URI.create("http://127.0.0.1:" + port + path), body, status);
+    }
+
+    private JsonNode call(URI uri, Object body, int status) throws Exception {
+        var reply = send(uri, body);
+        assertEquals(status, reply.statusCode(), "unexpected status on " + uri);
+        return reply.body().isEmpty() ? json.nullNode() : json.readTree(reply.body());
+    }
+
+    private HttpResponse<String> send(URI uri, Object body) throws Exception {
+        var req = HttpRequest.newBuilder(uri)
                 .timeout(Duration.ofSeconds(10)).header("Authorization", "Bearer " + USER);
         if (body != null) req.header("Content-Type", "application/json")
                 .POST(HttpRequest.BodyPublishers.ofString(json.writeValueAsString(body)));
-        var reply = http.send(req.build(), HttpResponse.BodyHandlers.ofString());
-        assertEquals(status, reply.statusCode(), "unexpected status on " + path);
-        return reply.body().isEmpty() ? json.nullNode() : json.readTree(reply.body());
+        return http.send(req.build(), HttpResponse.BodyHandlers.ofString());
+    }
+
+    private void assertRejectedByFirewall(URI uri, Object body) throws Exception {
+        int code = send(uri, body).statusCode();
+        assertTrue(code == 400 || code == 403, "firewall should reject " + uri + ", got " + code);
+    }
+
+    private URI item(String id) throws Exception {
+        return new URI("http", null, "127.0.0.1", port, ROOT + "/" + id, null, null);
+    }
+
+    private URI events(String id) throws Exception {
+        return new URI("http", null, "127.0.0.1", port, ROOT + "/" + id + "/events", null, null);
     }
 
     private static Object event(String key, String kind, Object payload) {
@@ -116,5 +138,54 @@ class DecisionRecordHttpIntegrationTest {
         call(ROOT, Map.of("id", id, "input", "demo", "businessSystemId", "other"), 400);
         call(ROOT + "?candidateId=B&candidateId=C", null, 400);
         assertTrue(call("/api/v1/runs?limit=1", null, 200).isObject());
+    }
+
+    @Test
+    void rejectsLineAndParagraphSeparatorsOnCreateReadAndAppend() throws Exception {
+        call(ROOT, Map.of("id", "A\u2028B", "input", "demo"), 400);
+        call(ROOT, Map.of("id", "A\u2029B", "input", "demo"), 400);
+        var evidence = event("k", "evidence", Map.of("content", "note"));
+        assertRejectedByFirewall(item("A\u2028B"), null);
+        assertRejectedByFirewall(events("A\u2028B"), evidence);
+        assertRejectedByFirewall(item("A\u2029B"), null);
+        assertRejectedByFirewall(events("A\u2029B"), evidence);
+        String id = "A-._~" + UUID.randomUUID();
+        assertEquals(id, call(ROOT, Map.of("id", id, "input", "demo"), 201).path("id").asText());
+        assertEquals("NONE", call(item(id), null, 200).path("selectionStatus").asText());
+        assertTrue(call(events(id), evidence, 200).path("appended").asBoolean());
+        assertEquals(1, call(item(id), null, 200).path("events").size());
+    }
+
+    @Test
+    void createLeavesRoomForAOneByteEventAndCandidateKey() throws Exception {
+        // sample-system is 13 UTF-8 bytes; 2500 - 13 - 1 - 1 = 2485
+        String max = "A".repeat(2485);
+        String over = "A".repeat(2486);
+        call(ROOT, Map.of("id", over, "input", "demo"), 400);
+        assertEquals(max, call(ROOT, Map.of("id", max, "input", "demo"), 201).path("id").asText());
+        var report = event("k", "report", Map.of(
+                "calculationId", "c", "modelVersion", "v", "source", Map.of("content", "original"),
+                "candidates", List.of(Map.of("candidateId", "x", "prediction", "p", "recommended", false))));
+        assertTrue(call(events(max), report, 200).path("appended").asBoolean());
+        assertEquals(1, call(item(max), null, 200).path("events").size());
+        assertEquals(max, call(item(max), null, 200).path("id").asText());
+    }
+
+    @Test
+    void flywayAppliesDecisionRecordsAfterV39Baseline() {
+        String schema = "dsp_" + UUID.randomUUID().toString().replace("-", "");
+        var dataSource = jdbc.getDataSource();
+        assertNotNull(dataSource);
+        Flyway.configure().dataSource(dataSource).schemas(schema).locations("classpath:db/migration")
+                .target("39").load().migrate();
+        var applied = Flyway.configure().dataSource(dataSource).schemas(schema)
+                .locations("classpath:db/migration").load().migrate();
+        assertEquals(1, applied.migrationsExecuted);
+        assertEquals("42", jdbc.queryForObject(
+                "select version from " + schema + ".flyway_schema_history order by installed_rank desc limit 1",
+                String.class));
+        assertEquals(1, jdbc.queryForObject(
+                "select count(*) from information_schema.tables where table_schema=? and table_name='dsp_record'",
+                Integer.class, schema));
     }
 }
