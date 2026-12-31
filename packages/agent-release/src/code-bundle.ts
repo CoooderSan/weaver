@@ -76,7 +76,7 @@ export async function unpackCodeArtifact(bytes: Buffer, destination: string, exp
     && code.platform === `${process.platform}-${process.arch}`, 'incompatible-runtime');
   const files = object(bundle.files, manifest.files.map(file => file.path));
   requireCondition(Object.hasOwn(files, 'host.mjs') && Object.hasOwn(files, 'closure.json'), 'invalid-code-bundle');
-  const staging = await mkdtemp(join(tmpdir(), 'weaver-unpack-'));
+  const staging = await mkdtemp(join(dirname(destination), '.weaver-unpack-'));
   try {
     for (const file of manifest.files) {
       const text = files[file.path];

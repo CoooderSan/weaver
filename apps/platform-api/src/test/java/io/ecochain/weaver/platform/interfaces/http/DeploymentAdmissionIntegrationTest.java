@@ -110,13 +110,15 @@ class DeploymentAdmissionIntegrationTest {
         UUID ready = id(deploy("code-ready"));
         UUID lostResponse = id(deploy("code-lost-response"));
         // A pending deployment recovers against the frozen bundle, even after another
-        // extension is approved. Fresh deployments still require a matching catalog.
+        // extension is approved. Fresh deployments recheck the original artifact against live approvals.
         ((com.fasterxml.jackson.databind.node.ArrayNode) catalog.path("compositions").get(0)
                 .get("approvedCodeArtifactDigests")).add("sha256:" + "f".repeat(64));
         catalog.remove("catalogDigest");
         catalog.put("catalogDigest", WeaverCanonicalJson.digest(catalog));
         worker.tick();
         assertThat(admissions.view(ready).status()).isEqualTo("ready");
+        var renewed = deploy("code-renewed");
+        assertThat(admissions.view(id(renewed)).status()).isEqualTo("pending");
         ObjectNode body = json.createObjectNode().put("deploymentId", ready.toString());
         body.putObject("input");
         UUID runId = id(postJson("/api/v1/runs", body, UUID.randomUUID().toString(), 201));
@@ -146,6 +148,7 @@ class DeploymentAdmissionIntegrationTest {
         catalog.put("catalogDigest", WeaverCanonicalJson.digest(catalog));
         worker.tick();
         assertThat(admissions.view(lostResponse).status()).isEqualTo("rejected");
+        postJson("/api/v1/deployments",request("revoked"),UUID.randomUUID().toString(),400);
         assertThat(admissions.view(lostResponse).reasonCode()).isEqualTo("host-not-approved");
         assertNoRunSideEffects(ready, 409);
 

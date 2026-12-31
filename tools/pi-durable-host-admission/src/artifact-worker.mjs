@@ -8,6 +8,12 @@ import { parentPort, workerData } from "node:worker_threads";
 import { defineExtension, defineTool } from "@earendil-works/pi-durable";
 import { createClosureRouting } from "../../../packages/agent-release/lib/index.js";
 
+// A probe must load the same Pi and SDK modules as a real tool worker.
+if (workerData === null) {
+  parentPort.postMessage({ id: 0, result: typeof createClosureRouting === "function" && typeof registerHooks === "function" });
+  process.exit(0);
+}
+
 const root = workerData;
 const routing = createClosureRouting(root, readFileSync(join(root, "closure.json"), "utf8"));
 const entry = pathToFileURL(join(root, "host.mjs")).href;

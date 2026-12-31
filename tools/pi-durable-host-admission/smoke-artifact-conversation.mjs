@@ -31,6 +31,15 @@ const binding = {
   artifact: { uri: "weaver-agent-data:" + digestOf(doc), digest: digestOf(doc),
     manifest: { schemaVersion: 1, kind: doc.kind, runtimeReleaseDigest, compositionId } },
 };
+const sourceB = join(source, "../agent-b");
+const versionB = await packCodeArtifact({
+  sourceRoot: sourceB, rootPackage: sourceB, entrypoint: "index.mjs", compositionId,
+  lockfile: join(sourceB, "pnpm-lock.yaml"), workspacePackages: [{ directory: sourceB, include: ["package.json", "index.mjs"] }],
+});
+const docB = { ...doc, codeArtifact: versionB.codeArtifact };
+const bindingB = { ...binding, deploymentRevisionId: randomUUID(), agentVersionId: randomUUID(),
+  artifact: { ...binding.artifact, digest: digestOf(docB), uri: "weaver-agent-data:" + digestOf(docB) } };
+let receiptB;
 const conversationId = randomUUID();
 const hostStateLineageId = randomUUID();
 const token = randomUUID();
@@ -51,6 +60,11 @@ const platform = createServer(async (req, res) => {
     records.downloads++;
     await blockedDownload;
     return res.writeHead(200).end(bytes);
+  }
+  if (req.url === "/" + versionB.codeArtifact.digest.slice(7) + ".json") return res.writeHead(200).end(versionB.bytes);
+  if (req.url.endsWith("/admission-receipts/" + bindingB.deploymentRevisionId)) {
+    if (req.method === "POST") receiptB ??= body;
+    return receiptB ? send(receiptB) : res.writeHead(404).end();
   }
   if (req.url.endsWith("/host-lineage")) return send({ hostStateLineageId });
   if (req.url.endsWith("/admission-receipts/" + legacyRevision)) return res.writeHead(legacyStatus).end();
@@ -297,7 +311,35 @@ try {
   }
   const evidence = records.callbacks.flatMap(x => x.events ?? []).filter(x => x.type === "agent.artifact.loaded");
   assert.deepEqual(evidence.map(x => x.payload.digest), [codeArtifact.digest, codeArtifact.digest]);
+  await writeFile(approvals, [codeArtifact.digest, versionB.codeArtifact.digest].join("\n"));
+  const admissionB = await b.post("admission", { ...bindingB, schemaVersion: 1, runtimeReleaseDigest, compositionId,
+    artifactDocumentCanonical: canonicalJson(docB), policy: { policyId: "pi-durable-standard", policyVersion: 1,
+      timeoutMs: 20000, maxOutputTokens: 1024 }, expectedHostStateLineageId: hostStateLineageId,
+    requestDigest: "sha256:" + "c".repeat(64) });
+  assert.equal(admissionB.status, 200);
+  const standalone = async (host, runId, version, document, text) => {
+    const accepted = await host.post("runs", { ...version, runId, input: { text, conversationId },
+      callbackBaseUrl: base, agent: { documentCanonical: canonicalJson(document), codeArtifactDigest: document.codeArtifact.digest } });
+    assert.equal(accepted.status, 202);
+    const outcome = await result(runId);
+    assert.equal(outcome.outcome, "succeeded", outcome.summary);
+  };
+  const independent = randomUUID();
+  await Promise.all([standalone(b, independent, binding, doc, "ONLY-A"),
+    standalone(b, randomUUID(), bindingB, docB, "ONLY-B")]);
+  for (const [tag, other, length] of [["ONLY-A", "ONLY-B", 169], ["ONLY-B", "ONLY-A", 158]]) {
+    const calls = records.models.slice(4).filter(messages => JSON.stringify(messages).includes(tag));
+    assert.equal(calls.length, 2);
+    assert.doesNotMatch(JSON.stringify(calls), new RegExp(other + "|ALPHA-314|BRAVO-315"));
+    assert.match(JSON.stringify(calls[1].at(-1)), new RegExp("patternLength.{1,5}" + length));
+  }
   await b.stop();
+  const restarted = await start("restarted");
+  const previous = records.callbacks.filter(x => x.runId === independent && x.outcome).length;
+  await standalone(restarted, independent, binding, doc, "ONLY-A");
+  await waitFor(() => records.callbacks.filter(x => x.runId === independent && x.outcome).length > previous);
+  assert.equal(records.models.length, 8, "reopened run must reuse the committed answer");
+  await restarted.stop();
   const c = await start("C");
   const d = await start("D");
   for (const [holder, receiver] of [[c, d], [d, c]]) {
@@ -313,7 +355,7 @@ try {
     assert.equal((await result(id)).outcome, "cancelled");
     assert.equal((await drain(holder, "release")).status, 200);
   }
-  assert.equal(records.models.length, 4);
+  assert.equal(records.models.length, 8);
   for (const [holder, receiver] of [[c, d], [d, c]]) {
     let resume;
     blockedModel = new Promise(resolve => { resume = resolve; });

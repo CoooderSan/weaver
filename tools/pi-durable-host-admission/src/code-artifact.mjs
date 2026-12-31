@@ -76,6 +76,19 @@ function startWorker(path) {
   return { stop, call };
 }
 
+let probe;
+export function artifactReady() {
+  probe ??= (async () => {
+    const sdk = await import("../../../packages/agent-release/lib/index.js");
+    if (["normalizeCodeArtifact", "verifySnapshot", "unpackCodeArtifact"].some(key => typeof sdk[key] !== "function")) {
+      throw new ArtifactError("artifact-sdk-unavailable");
+    }
+    const worker = startWorker(null);
+    try { return await worker.call() === true; } finally { await worker.stop(); }
+  })().catch(() => { probe = undefined; return false; });
+  return probe;
+}
+
 let cache;
 
 /**
@@ -125,6 +138,10 @@ export async function installCode(registry, agent, allowedTools, signal) {
         },
       });
     });
+    const provided = new Set(definitions.map(tool => tool.name));
+    if (provided.size !== definitions.length || allowedTools.some(name => !name.startsWith("mcp__") && !provided.has(name))) {
+      throw new ArtifactError("artifact-tool-missing");
+    }
     registry.install(defineExtension({ name: "weaver-code-" + code.digest.slice(7), tools }));
     return {
       release,

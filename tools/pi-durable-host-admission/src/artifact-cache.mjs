@@ -100,6 +100,7 @@ export function artifactCache(env, sdk, now = Date.now) {
   const counts = { hits: 0, misses: 0, evictions: 0, repairs: 0, failures: 0 };
   let root;
   let tail = Promise.resolve();
+  let cold = Promise.resolve();
 
   // Serialize metadata and eviction only. Never block a warm hit on another download.
   function exclusive(fn) {
@@ -164,6 +165,14 @@ export function artifactCache(env, sdk, now = Date.now) {
       }
     }
     counts.misses++;
+    // Bound in-memory JSON, unpack scratch and the pending snapshot together.
+    // Metadata and warm hits remain independent of the cold-install queue.
+    const task = cold.then(() => install(key, descriptor, policy));
+    cold = task.catch(() => {});
+    return task;
+  }
+
+  async function install(key, descriptor, policy) {
     const data = await download(env.WEAVER_ARTIFACT_BASE_URL, descriptor.digest.slice(7),
       env.WEAVER_ARTIFACT_TOKEN_FILE, sdk.MAX_BUNDLE_BYTES);
     const stage = await mkdtemp(join(root, ".incoming-"));

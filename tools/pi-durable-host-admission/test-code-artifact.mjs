@@ -9,7 +9,7 @@ import { dirname, join } from "node:path";
 import { createRegistry } from "@earendil-works/pi-durable";
 import * as sdk from "../../packages/agent-release/lib/index.js";
 import { artifactCache } from "./src/artifact-cache.mjs";
-import { installCode, codeCatalog } from "./src/code-artifact.mjs";
+import { installCode, codeCatalog, artifactReady } from "./src/code-artifact.mjs";
 
 const policy = { compositions: ["fixture/v1"], capabilities: [] };
 async function unlock(dir) {
@@ -150,10 +150,11 @@ test("independent workers use the correct version and respect admission and tool
     }
   });
   assert.deepEqual(codeCatalog().approvedCodeArtifactDigests, [a.digest, b.digest].sort());
-  const install = async (descriptor, allowed = ["probe"]) => {
+  assert.equal(await artifactReady(), true);
+  const install = async (descriptor, allowed = ["probe"], declared = ["probe"]) => {
     const registry = createRegistry();
     const handle = await installCode(registry, {
-      tools: ["probe"], codeArtifact: descriptor,
+      tools: declared, codeArtifact: descriptor,
       runtimeReleaseDigest: env.WEAVER_RUNTIME_RELEASE_DIGEST, compositionId: "fixture/v1",
     }, allowed);
     t.after(handle.release);
@@ -173,6 +174,7 @@ test("independent workers use the correct version and respect admission and tool
   await assert.rejects(firstAttempt, /not-approved/);
   await writeFile(env.WEAVER_ARTIFACT_APPROVALS, [a.digest, b.digest].join("\n"));
   await assert.rejects(install(a, []), /artifact-tool-not-approved/);
+  await assert.rejects(install(a, ["probe", "bar"], ["probe", "bar"]), /artifact-tool-missing/);
   const [one, two] = await Promise.all([install(a), install(b)]);
   assert.equal((await one.run()).output[0].text, "1.0.0");
   await one.release();
@@ -278,4 +280,41 @@ test("recreate an empty cache root without replacing an active worker, and check
   assert.equal(requests.length, 2);
   (await cache.acquire(a, policy)).release();
   assert.equal(requests.length, 3);
+});
+
+test("readiness requires the SDK and a working artifact worker", async t => {
+  const { cp, symlink } = await import("node:fs/promises");
+  const { pathToFileURL } = await import("node:url");
+  const root = await mkdtemp(join(tmpdir(), "weaver-image-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const app = join(root, "tools", "host");
+  await mkdir(join(app, "src"), { recursive: true });
+  await symlink(fileURLToPath(new URL("node_modules", import.meta.url)), join(app, "node_modules"));
+  for (const name of ["code-artifact.mjs", "artifact-cache.mjs"]) {
+    await cp(new URL("src/" + name, import.meta.url), join(app, "src", name));
+  }
+  const module = pathToFileURL(join(app, "src", "code-artifact.mjs")).href;
+  assert.equal(await (await import(module)).artifactReady(), false);
+  await mkdir(join(root, "packages"));
+  await symlink(fileURLToPath(new URL("../../packages/agent-release", import.meta.url)), join(root, "packages/agent-release"));
+  const image = await import(module + "?sdk");
+  assert.equal(await image.artifactReady(), false);
+  await cp(new URL("src/artifact-worker.mjs", import.meta.url), join(app, "src/artifact-worker.mjs"));
+  assert.equal(await image.artifactReady(), true);
+});
+
+test("concurrent cold acquisitions share one staging slot", async t => {
+  const { env, a, b } = await fixture(t);
+  let pending = 0;
+  let peak = 0;
+  const cache = artifactCache(env, { ...sdk, async unpackCodeArtifact(...args) {
+    peak = Math.max(peak, ++pending);
+    try {
+      await new Promise(resolve => globalThis.setTimeout(resolve, 50));
+      return await sdk.unpackCodeArtifact(...args);
+    } finally { pending--; }
+  } });
+  const handles = await Promise.all([cache.acquire(a, policy), cache.acquire(b, policy)]);
+  handles.forEach(handle => handle.release());
+  assert.equal(peak, 1);
 });

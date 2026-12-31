@@ -27,7 +27,7 @@ import { openTurnLease } from "./turn-lease.mjs";
 import { startHeartbeat } from "./heartbeat.mjs";
 import { createStubModels, createTranscriptFaux } from "./model.mjs";
 import { admittedAgent, canonicalJson, digestOf } from "./agent.mjs";
-import { codeCatalog, installCode, target as codeArtifactTarget } from "./code-artifact.mjs";
+import { artifactReady, codeCatalog, installCode, target as codeArtifactTarget } from "./code-artifact.mjs";
 import { ArtifactError } from "./artifact-cache.mjs";
 import { collectArtifacts } from "./artifacts.mjs";
 import { validate } from "./schema-lite.mjs";
@@ -577,7 +577,7 @@ function validateSubmit(body) {
   }
   if (body.input === undefined || body.input === null) return "input";
   // conversationId selects a storage file, so it must be a UUID and never a path.
-  for (const candidate of [body.conversationId, body.input?.conversationId]) {
+  for (const candidate of [body.conversationId, STORAGE_URL || body.agent ? undefined : body.input?.conversationId]) {
     if (candidate !== undefined && (typeof candidate !== "string" || !UUID.test(candidate))) {
       return "conversationId";
     }
@@ -692,14 +692,19 @@ function answerText(entry) {
  * long turn is not stolen mid-flight; a replica that dies leaves an expiry behind instead of a
  * permanent lock.
  */
-async function acquireTurnLease(conversationId, timeoutMs) {
+async function acquireTurnLease(prefix, timeoutMs) {
   const lease = await openTurnLease(STORAGE_URL);
   const budgetMs = Number(timeoutMs) > 0 ? Number(timeoutMs) : 300_000;
   // The lease is refreshed while the turn runs, so the expiry only has to cover a dead replica,
   // not the longest possible turn. A surviving replica then takes over within one expiry.
-  const release = await lease.acquire(`c_${String(conversationId).replaceAll("-", "").toLowerCase()}`, HOST_ID,
-    { waitMs: Math.max(5_000, budgetMs), ttlMs: 45_000, heartbeatMs: 15_000 });
-  return async () => { await release(); await lease.close(); };
+  try {
+    const release = await lease.acquire(prefix, HOST_ID,
+      { waitMs: Math.max(5_000, budgetMs), ttlMs: 45_000, heartbeatMs: 15_000 });
+    return async () => { try { await release(); } finally { await lease.close(); } };
+  } catch (error) {
+    await lease.close();
+    throw error;
+  }
 }
 
 function conversationPrefix(conversationId) {
@@ -794,7 +799,7 @@ async function rolloutDrain(req, res) {
     const reachable = STORAGE_URL && await pgReachable(STORAGE_URL);
     const catalog = codeCatalog();
     const accepting = Boolean(PLATFORM_URL && reachable && !admissionBlocked() &&
-      DIGEST.test(RELEASE_DIGEST ?? "") && (!process.env.WEAVER_ARTIFACT_APPROVALS || catalog.codeArtifactTarget));
+      DIGEST.test(RELEASE_DIGEST ?? "") && (!process.env.WEAVER_ARTIFACT_APPROVALS || (catalog.codeArtifactTarget && await artifactReady())));
     return send(res, accepting ? 200 : 503, {
       runtimeId: RUNTIME_ID, accepting, hostStateLineageId: HOST_LINEAGE,
       runtimeReleaseDigest: RELEASE_DIGEST, codeArtifactTarget,
@@ -931,18 +936,17 @@ async function execute(run) {
     // A conversation runs one turn at a time across replicas; different conversations stay
     // parallel. The lease has to be taken before the journal is opened, otherwise two replicas
     // could both start writing before either notices.
-    const turnLease = STORAGE_URL && run.conversationId
-      ? await acquireTurnLease(run.conversationId, policy?.timeoutMs)
-      : null;
-    if (turnLease) run.releaseTurn = turnLease;
-    // The conversation id selects a namespace inside the shared database, so any replica that is
-    // asked to continue this conversation opens the same transcript without a mapping table.
-    // 进程级句柄缓存按 conversationId（prefix）复用；同 pid 多轮不得每轮 open Pool + 迁移锁
+    const prefix = run.conversationId ? conversationPrefix(run.conversationId)
+      : "r_" + run.runId.replaceAll("-", "").toLowerCase();
+    if (STORAGE_URL) run.releaseTurn = await acquireTurnLease(prefix, policy?.timeoutMs);
+    requireActive(run);
     const storage = STORAGE_URL
-      ? await openPgStorage(STORAGE_URL, run.conversationId ? { prefix: conversationPrefix(run.conversationId) } : {})
+      ? await openPgStorage(STORAGE_URL, { prefix, pin: true })
       : await openNodeSqliteStorage(storagePath);
-    if (STORAGE_URL && run.conversationId) {
-      run.releaseStorage = () => releasePgStorage(STORAGE_URL, { prefix: conversationPrefix(run.conversationId) });
+    if (STORAGE_URL) {
+      run.releaseStorage = () => releasePgStorage(STORAGE_URL, {
+        prefix, keep: Boolean(run.conversationId) && process.env.WEAVER_STORAGE_RELEASE_ON_TURN !== "1",
+      });
     }
     // The agent's tool list bounds what the model can reach; an empty list means none.
     // 只传 { runId }；是否发送由 WEAVER_MCP_SEND_RUN_ID 的 id=url 绑定决定。
@@ -973,6 +977,10 @@ async function execute(run) {
         flush(run).catch(() => {});
       },
     });
+    if (codeHandle) {
+      const registered = new Set(registry.snapshot().tools().map(entry => entry.tool.name));
+      if (installedAgentTools().some(name => !registered.has(name))) throw new ArtifactError("artifact-tool-missing");
+    }
     // 查找接缝只消费结构化 toolCall 名；无权工具仍不注册、不进入 ALL_TOOLS
     installWeaverLookupAdmission(registry, run, lookupAdmission);
     requireActive(run);
@@ -1083,11 +1091,8 @@ async function execute(run) {
     if (run.result) void deliverTerminal(run);
     if (codeHandle) await codeHandle.release().catch(() => {});
     // The next turn of this conversation, on this replica or another, waits for this release.
+    if (run.releaseStorage) await run.releaseStorage().catch(() => {});
     if (run.releaseTurn) await run.releaseTurn().catch(() => {});
-    // R3：默认靠 LRU/idle TTL 复用句柄；仅当显式 WEAVER_STORAGE_RELEASE_ON_TURN=1 时每轮释放
-    if (process.env.WEAVER_STORAGE_RELEASE_ON_TURN === "1" && run.releaseStorage) {
-      await run.releaseStorage().catch(() => {});
-    }
     inFlight.delete(run.runId);
     await cancellations?.finish(run.runId).catch(() => console.error("cancel-cleanup-unavailable"));
   }
@@ -1173,7 +1178,7 @@ const server = http.createServer(async (req, res) => {
       // Ready means "can serve a turn": a replica that cannot reach the shared journal must be
       // taken out of the Service instead of accepting work it cannot finish.
       const storage = STORAGE_URL ? await pgReachable(STORAGE_URL) : true;
-      const release = !process.env.WEAVER_ARTIFACT_APPROVALS || DIGEST.test(RELEASE_DIGEST ?? "");
+      const release = !process.env.WEAVER_ARTIFACT_APPROVALS || (DIGEST.test(RELEASE_DIGEST ?? "") && await artifactReady());
       const ready = readiness === "ready" && storage && release;
       return send(res, ready ? 200 : 503, {
         status: !release ? "release-unavailable" : (storage ? readiness : "storage-unavailable"),
@@ -1217,7 +1222,7 @@ const server = http.createServer(async (req, res) => {
         executionId: executionId(body.runId),
         callbackBaseUrl: body.callbackBaseUrl,
         input: body.input,
-        conversationId: body.conversationId ?? body.input?.conversationId ?? null,
+        conversationId: body.conversationId ?? (STORAGE_URL || body.agent ? null : body.input?.conversationId) ?? null,
         mcpServers: body.mcpServers ?? [],
         agent: body.agent ?? null,
         agentVersionId: body.agentVersionId,
@@ -1307,6 +1312,7 @@ const server = http.createServer(async (req, res) => {
       try { catalog = codeCatalog(process.env, true); } catch {
         return send(res, 503, { code: "artifact-approval-unavailable" });
       }
+      if (catalog.codeArtifactTarget && !await artifactReady()) return send(res, 503, { code: "artifact-unavailable" });
       const payload = {
         schemaVersion: 1,
         runtimeId: RUNTIME_ID,

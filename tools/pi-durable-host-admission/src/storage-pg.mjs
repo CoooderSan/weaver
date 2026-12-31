@@ -262,13 +262,19 @@ export async function clearPgStorageHandleCache() {
  * 会话结束时显式释放某一 conversation 句柄（R3：会话结束释放）
  *
  * @param {string} connectionString PG 连接串；不可空
- * @param {{ prefix?: string }} [options] 与 open 时相同的 prefix
+ * @param {{ prefix?: string, keep?: boolean }} [options] keep 表示解除占用并保留空闲句柄
  * @returns {Promise<boolean>} 是否找到并释放
  */
 export async function releasePgStorage(connectionString, options = {}) {
   const key = cacheKey(connectionString, options.prefix);
   const entry = handleCache.get(key);
   if (!entry) return false;
+  if (options.keep) {
+    entry.pinned = false;
+    entry.lastUsed = Date.now();
+    await evictIfNeeded();
+    return true;
+  }
   handleCache.delete(key);
   try {
     if (entry.storage.__weaverForceClose) await entry.storage.__weaverForceClose();
@@ -288,7 +294,7 @@ async function evictIfNeeded() {
   const { max, idleTtlMs } = cacheLimits();
   const now = Date.now();
   for (const [key, entry] of [...handleCache.entries()]) {
-    if (now - entry.lastUsed <= idleTtlMs) continue;
+    if (entry.pinned || now - entry.lastUsed <= idleTtlMs) continue;
     handleCache.delete(key);
     try {
       if (entry.storage.__weaverForceClose) await entry.storage.__weaverForceClose();
@@ -298,7 +304,7 @@ async function evictIfNeeded() {
     }
   }
   while (handleCache.size > max) {
-    const oldest = handleCache.keys().next().value;
+    const oldest = [...handleCache].find(([, entry]) => !entry.pinned)?.[0];
     if (oldest === undefined) break;
     const entry = handleCache.get(oldest);
     handleCache.delete(oldest);
@@ -368,7 +374,7 @@ async function openPgStorageUncached(connectionString, options = {}) {
  * 同 pid、同 conversationId（prefix）第二次打开必须命中进程缓存，不得再 open Pool + advisory migrate。
  *
  * @param {string} connectionString PG 连接串；不可空
- * @param {{ prefix?: string, max?: number }} [options] prefix 按 conversation 分片；max 为 Pool 连接上限
+ * @param {{ prefix?: string, max?: number, pin?: boolean }} [options] prefix 按 conversation 分片；max 为 Pool 连接上限
  * @returns {Promise<object>} SqliteStorage 句柄（带 __weaverPool 供观测）
  */
 export async function openPgStorage(connectionString, options = {}) {
@@ -377,6 +383,7 @@ export async function openPgStorage(connectionString, options = {}) {
   const cached = handleCache.get(key);
   if (cached) {
     handleCache.delete(key);
+    if (options.pin) cached.pinned = true;
     cached.lastUsed = Date.now();
     cached.hits += 1;
     cacheHits += 1;
@@ -394,6 +401,7 @@ export async function openPgStorage(connectionString, options = {}) {
   const opened = await openPgStorageUncached(connectionString, options);
   cacheCreates += 1;
   const entry = {
+    pinned: Boolean(options.pin),
     storage: opened.storage,
     pool: opened.pool,
     lastUsed: Date.now(),
