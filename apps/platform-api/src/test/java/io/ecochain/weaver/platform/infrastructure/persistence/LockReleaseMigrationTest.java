@@ -24,7 +24,7 @@ class LockReleaseMigrationTest {
 
     private JdbcTemplate beforeUpgrade(String schema) {
         var ds = new DriverManagerDataSource(POSTGRES.getJdbcUrl(), POSTGRES.getUsername(), POSTGRES.getPassword());
-        Flyway.configure().dataSource(ds).schemas(schema).target("39").load().migrate();
+        Flyway.configure().dataSource(ds).schemas(schema).target("42").load().migrate();
         ds.setSchema(schema);
         var jdbc = new JdbcTemplate(ds);
         jdbc.update("""
@@ -35,7 +35,7 @@ class LockReleaseMigrationTest {
     }
 
     private void upgrade(JdbcTemplate jdbc, String schema) {
-        Flyway.configure().dataSource(jdbc.getDataSource()).schemas(schema).target("40").load().migrate();
+        Flyway.configure().dataSource(jdbc.getDataSource()).schemas(schema).target("44").load().migrate();
     }
 
     @Test

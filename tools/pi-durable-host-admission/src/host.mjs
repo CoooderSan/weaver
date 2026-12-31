@@ -167,8 +167,14 @@ function admissionPath(revisionId) {
  * @param {object} receipt
  */
 function persistAdmissionLocal(revisionId, receipt) {
-  mkdirSync(admissionDir, { recursive: true });
-  writeFileSync(admissionPath(revisionId), JSON.stringify(receipt));
+  try {
+    mkdirSync(admissionDir, { recursive: true });
+    writeFileSync(admissionPath(revisionId), JSON.stringify(receipt));
+    return true;
+  } catch {
+    console.error("admission-cache-unavailable");
+    return false;
+  }
 }
 
 // Only a successful platform round trip can populate the shared-mode cache.
@@ -240,7 +246,7 @@ async function hydrateAdmissionReceipt(revisionId) {
 async function persistAdmission(revisionId, receipt) {
   const canonical = await registerAdmissionReceipt(revisionId, receipt);
   if (!canonical) return null;
-  persistAdmissionLocal(revisionId, canonical);
+  if (!persistAdmissionLocal(revisionId, canonical) && !PLATFORM_URL) return null;
   return canonical;
 }
 
@@ -744,7 +750,7 @@ async function rolloutDrain(req, res) {
   }
   const body = await readJson(req, 1024).catch(() => null);
   if (body?.runtimeId !== RUNTIME_ID || !UUID.test(body?.owner ?? "") ||
-      !["hold", "release", "status"].includes(body?.action)) {
+      !["hold", "seal", "release", "status"].includes(body?.action)) {
     return send(res, 422, { code: "drain-invalid" });
   }
   if (body.action === "status") {
@@ -768,7 +774,11 @@ async function rolloutDrain(req, res) {
     return send(res, 200, { released: true });
   }
   if (readiness !== "ready" || !STORAGE_URL) return send(res, 503, { code: "drain-unavailable" });
-  barrier = { owner: body.owner, expires: now + 60_000 };
+  if (body.action === "seal" && (!barrier || barrier.expires <= now)) {
+    return send(res, 409, { code: "drain-expired" });
+  }
+  const sealed = body.action === "seal" || barrier?.expires === Infinity;
+  barrier = { owner: body.owner, expires: sealed ? Infinity : now + 60_000 };
   // Include queued work and undelivered terminal callbacks even after execute returns.
   const busy = hasPendingWork();
   return send(res, 200, { owner: barrier.owner, runtimeId: RUNTIME_ID, instance: HOST_ID, busy });
@@ -779,11 +789,22 @@ function requireActive(run) {
 
 async function cancelLocal(id) {
   const run = runs.get(id);
-  if (!run || run.result || run.status === "cancelled") return;
+  if (!run || (run.result && run.status !== "cancelled")) return;
   run.status = "cancelled";
   run.cancellation?.abort();
-  persist(run);
-  await run.submission?.abort(ctx).catch(() => {});
+  let writeError;
+  if (!run.cancelPersisted) {
+    try {
+      persist(run);
+      run.cancelPersisted = true;
+    } catch (error) { writeError = error; }
+  }
+  if (run.submission) {
+    run.abortAttempt ??= Promise.resolve().then(() => run.submission.abort(ctx))
+      .catch(error => { run.abortAttempt = undefined; throw error; });
+    await run.abortAttempt;
+  }
+  if (writeError) throw writeError;
 }
 
 const cancellations = STORAGE_URL && RUNTIME_ID
@@ -967,7 +988,7 @@ async function execute(run) {
     );
     run.submission = submission;
     if (run.status === "cancelled") {
-      await submission.abort(ctx).catch(() => {});
+      await cancelLocal(run.runId);
       requireActive(run);
     }
     const settled = await waitWithinBudget(submission, policy, ctx);
@@ -1036,7 +1057,7 @@ async function execute(run) {
 }
 
 function hasPendingWork() {
-  return inFlight.size > 0 || [...runs.values()].some(run => !run.resultSent);
+  return recoveryPending || inFlight.size > 0 || [...runs.values()].some(run => !run.resultSent);
 }
 
 // Only one terminal retry chain per Run. flush() also serializes this with
@@ -1279,7 +1300,9 @@ const server = http.createServer(async (req, res) => {
       const run = runs.get(match[1]);
       if (req.method === "POST" && match[2] === "/cancel" && UUID.test(match[1])) {
         if (run) {
-          await cancelLocal(run.runId);
+          try { await cancelLocal(run.runId); } catch {
+            return send(res, 503, { code: "cancel-unavailable" });
+          }
           return send(res, 202, { runId: run.runId, status: run.status });
         }
         if (cancellations) {
@@ -1382,13 +1405,9 @@ async function recover() {
   const pending = [];
   for (const name of readdirSync(RUNS_DIR)) {
     if (!name.endsWith(".json")) continue;
-    try {
-      const meta = JSON.parse(readFileSync(`${RUNS_DIR}/${name}`, "utf8"));
-      if (meta.resultSent === true) continue;
-      pending.push(meta);
-    } catch {
-      // A truncated metadata file is not a run; skip it.
-    }
+    // Finish the entire scan before dispatching anything so retries cannot replay work.
+    const meta = JSON.parse(readFileSync(`${RUNS_DIR}/${name}`, "utf8"));
+    if (meta.resultSent !== true) pending.push(meta);
   }
   for (const meta of pending) {
     const run = {
@@ -1432,8 +1451,19 @@ async function recover() {
 // 先 hydrate lineage 再监听，避免 catalog/admission 读到空 lineage
 const HOST_LINEAGE = await resolveHostLineage();
 
+let recoveryPending = true;
 server.listen(PORT, BIND_HOST, async () => {
-  const recovered = await recover();
+  let recovered;
+  while (readiness === "starting") {
+    try {
+      recovered = await recover();
+      recoveryPending = false;
+      break;
+    } catch {
+      console.error("run-recovery-unavailable");
+      await new Promise(resolve => setTimeout(resolve, 1000));
+    }
+  }
   if (readiness === "draining") return;
   readiness = "ready";
   // Tell the platform this runtime exists and is alive; without it every pi-durable runtime shows

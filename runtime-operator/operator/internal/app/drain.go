@@ -14,9 +14,11 @@ import (
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/equality"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
-	"k8s.io/apimachinery/pkg/util/uuid"
+
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/CoooderSan/weaver/runtime-operator/operator/internal/contract"
@@ -126,7 +128,7 @@ func (p *LockPoller) drainRequest(ctx context.Context, address, owner, action st
 }
 
 // On every pre-update failure release promptly. A lost acknowledgement or
-// leader crash cannot strand a Host: its barrier expires after 60s.
+// leader crash before sealing leaves only a 60s lease. Seals use the preview UID.
 func (p *LockPoller) releaseBarrier(pods map[types.UID]replica, owner string) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
@@ -159,16 +161,20 @@ func (p *LockPoller) rollout(ctx context.Context, ev contract.LockfileEvent) err
 	return p.withPreview(ctx, &dep, ev)
 }
 
+var errPrimaryPending = errors.New("primary replacement pending")
+
 // The caller has already moved the Service to a ready preview.
-func (p *LockPoller) replacePrimary(ctx context.Context, dep appsv1.Deployment, ev contract.LockfileEvent, serving func(context.Context) error) error {
+func (p *LockPoller) replacePrimary(ctx context.Context, dep appsv1.Deployment, ev contract.LockfileEvent, owner string, serving func(context.Context) error) error {
 	old, err := p.replicas(ctx, &dep)
 	if err != nil {
 		return err
 	}
-	owner := string(uuid.NewUUID())
-	committed := false
+	if owner == "" {
+		return errors.New("missing preview UID")
+	}
+	committed, attempted := false, false
 	defer func() {
-		if !committed {
+		if !attempted {
 			p.releaseBarrier(old, owner)
 		}
 	}()
@@ -189,11 +195,30 @@ func (p *LockPoller) replacePrimary(ctx context.Context, dep appsv1.Deployment, 
 		idle, err := p.quiesce(round, old, owner)
 		if err == nil && idle {
 			if err = serving(round); err == nil {
-				err = p.commitRollout(round, &dep, ev, old)
+				err = p.prepareRollout(round, &dep, ev, old, owner)
+				if err == nil {
+					attempted = true
+					err = p.kube.Update(round, &dep)
+					if err != nil {
+						// A timeout may hide a committed write. Keep traffic on preview.
+						var actual appsv1.Deployment
+						check, done := context.WithTimeout(ctx, 5*time.Second)
+						readErr := p.kube.Get(check, client.ObjectKeyFromObject(&dep), &actual)
+						done()
+						if readErr == nil && actual.UID == dep.UID && equality.Semantic.DeepEqual(actual.Spec.Template, dep.Spec.Template) {
+							dep, err = actual, nil
+						} else if apierrors.IsConflict(err) || apierrors.IsInvalid(err) || apierrors.IsForbidden(err) {
+							attempted = false
+						}
+					}
+				}
 			}
-			committed = err == nil
+			committed = attempted && err == nil
 		}
 		stop()
+		if attempted && err != nil {
+			return errors.Join(errPrimaryPending, err)
+		}
 		if deadline.Err() != nil && !committed {
 			return fmt.Errorf("%s: %w", contract.StatusDrainTimeout, deadline.Err())
 		}
@@ -209,11 +234,9 @@ func (p *LockPoller) replacePrimary(ctx context.Context, dep appsv1.Deployment, 
 		case <-time.After(2 * time.Second):
 		}
 	}
-	// If the Deployment cannot finish replacing Pods, let surviving old
-	// replicas serve again. Never write a rollback image on a watch error.
+	// A watch failure does not roll back a committed Deployment.
 	if err := p.watchReplacement(ctx, &dep, old, owner, serving); err != nil {
-		p.releaseBarrier(old, owner)
-		return fmt.Errorf("%s: %w", contract.StatusRollTimeout, err)
+		return errors.Join(errPrimaryPending, fmt.Errorf("%s: %w", contract.StatusRollTimeout, err))
 	}
 	return nil
 }
@@ -232,7 +255,7 @@ func (p *LockPoller) quiesce(ctx context.Context, pods map[types.UID]replica, ow
 	return idle, nil
 }
 
-func (p *LockPoller) commitRollout(ctx context.Context, dep *appsv1.Deployment, ev contract.LockfileEvent, old map[types.UID]replica) error {
+func (p *LockPoller) prepareRollout(ctx context.Context, dep *appsv1.Deployment, ev contract.LockfileEvent, old map[types.UID]replica, owner string) error {
 	current, err := p.replicas(ctx, dep)
 	if err != nil {
 		return err
@@ -251,7 +274,16 @@ func (p *LockPoller) commitRollout(ctx context.Context, dep *appsv1.Deployment, 
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	return p.kube.Update(ctx, dep)
+	for _, pod := range old {
+		ack, err := p.drainRequest(ctx, pod.address, owner, "seal")
+		if err != nil {
+			return err
+		}
+		if *ack.Busy {
+			return errors.New("runtime became busy before rollout")
+		}
+	}
+	return ctx.Err()
 }
 
 func (p *LockPoller) watchReplacement(ctx context.Context, dep *appsv1.Deployment, old map[types.UID]replica, owner string, serving func(context.Context) error) error {

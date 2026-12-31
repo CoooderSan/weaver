@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -26,7 +27,7 @@ type drainTransport func(*http.Request) (*http.Response, error)
 func (f drainTransport) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
 func TestRolloutGuard(t *testing.T) {
-	for _, scenario := range []string{"busy", "missing acknowledgement", "stale", "changed replicas", "idle"} {
+	for _, scenario := range []string{"busy", "missing acknowledgement", "stale", "changed replicas", "watch failure", "idle"} {
 		t.Run(scenario, func(t *testing.T) {
 			ctx := t.Context()
 			labels := map[string]string{"app": "runtime"}
@@ -69,7 +70,7 @@ func TestRolloutGuard(t *testing.T) {
 			p := &LockPoller{Server: s, Client: &weaver.Client{BaseURL: api.URL, HTTP: api.Client()}}
 			old := drainHTTP
 			t.Cleanup(func() { drainHTTP = old })
-			released := false
+			released, sealed := false, false
 			drainHTTP = &http.Client{Transport: drainTransport(func(r *http.Request) (*http.Response, error) {
 				if r.Header.Get("Authorization") != "Bearer separate" || r.URL.Host != "127.0.0.1:8092" {
 					t.Fatal("incorrect drain target")
@@ -77,6 +78,9 @@ func TestRolloutGuard(t *testing.T) {
 				var body map[string]string
 				if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 					t.Fatal(err)
+				}
+				if body["action"] == "seal" {
+					sealed = true
 				}
 				if body["action"] == "release" {
 					released = true
@@ -94,7 +98,20 @@ func TestRolloutGuard(t *testing.T) {
 				raw, _ := json.Marshal(reply)
 				return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(string(raw)))}, nil
 			})}
-			if scenario == "idle" {
+			if scenario == "watch failure" {
+				setContainerImage(dep, s.cfg.RuntimeContainer, image)
+				checks := 0
+				err := p.replacePrimary(ctx, *dep, ev, "preview-id", func(context.Context) error {
+					checks++
+					if checks == 3 {
+						return errors.New("preview unavailable")
+					}
+					return nil
+				})
+				if !errors.Is(err, errPrimaryPending) || released || !sealed {
+					t.Fatalf("unsafe barrier: %v sealed=%v released=%v", err, sealed, released)
+				}
+			} else if scenario == "idle" {
 				// Exercise the preflight and the optimistic write separately. A fake client
 				// does not create or delete ReplicaSets in response to the image change.
 				old, err := p.replicas(ctx, dep)
@@ -108,12 +125,15 @@ func TestRolloutGuard(t *testing.T) {
 				if !setContainerImage(dep, s.cfg.RuntimeContainer, image) {
 					t.Fatal("missing runtime")
 				}
-				if err = p.commitRollout(ctx, dep, ev, old); err != nil {
+				if err = p.prepareRollout(ctx, dep, ev, old, "test"); err != nil {
+					t.Fatal(err)
+				}
+				if err = k.Update(ctx, dep); err != nil {
 					t.Fatal(err)
 				}
 			} else {
 				setContainerImage(dep, s.cfg.RuntimeContainer, image)
-				err := p.replacePrimary(ctx, *dep, ev, func(context.Context) error { return nil })
+				err := p.replacePrimary(ctx, *dep, ev, "preview-id", func(context.Context) error { return nil })
 				if err == nil || released != (scenario != "changed replicas") {
 					t.Fatalf("unsafe update or missing release %v", err)
 				}
@@ -124,7 +144,7 @@ func TestRolloutGuard(t *testing.T) {
 			if err := k.Get(ctx, client.ObjectKeyFromObject(dep), dep); err != nil {
 				t.Fatal(err)
 			}
-			if (dep.Spec.Template.Spec.Containers[0].Image == image) != (scenario == "idle") {
+			if (dep.Spec.Template.Spec.Containers[0].Image == image) != (scenario == "idle" || scenario == "watch failure") {
 				t.Fatal("unexpected runtime image")
 			}
 		})

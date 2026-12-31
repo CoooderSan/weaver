@@ -7,7 +7,7 @@ import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
-import { chmod, mkdir, mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readdir, rename, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -67,6 +67,8 @@ const platform = createServer(async (req, res) => {
   }
   if (req.url.endsWith("/chat/completions")) {
     const { messages } = body;
+    res.writeHead(200, { "content-type": "text/event-stream" });
+    res.write(": stream open\n\n");
     records.models.push(messages);
     await blockedModel;
     const hasResult = messages.at(-1).role === "tool";
@@ -74,7 +76,6 @@ const platform = createServer(async (req, res) => {
       role: "assistant", tool_calls: [{ index: 0, id: "call" + records.models.length, type: "function",
         function: { name: "color_count", arguments: JSON.stringify({ text: "\u001b[31mred\u001b[0m" }) } }],
     };
-    res.writeHead(200, { "content-type": "text/event-stream" });
     for (const choice of [{ delta, finish_reason: null }, { delta: {}, finish_reason: hasResult ? "stop" : "tool_calls" }]) {
       res.write("data: " + JSON.stringify({ id: "1", object: "chat.completion.chunk", created: 1,
         model: "loopback-1", choices: [{ index: 0, ...choice }] }) + "\n\n");
@@ -210,7 +211,11 @@ try {
     assert.equal(receipt, undefined);
   }
   receiptFailure = null;
+  const cachePath = join(root, "A", "confirmed-admissions");
+  await writeFile(cachePath, "block cache directory");
   const admission = await admit();
+  assert.equal((await a.lookup()).status, 200);
+  await rm(cachePath);
   assert.equal(admission.status, 200);
   assert.equal((await admission.json()).codeArtifactDigest, codeArtifact.digest);
   for (const agent of [
@@ -263,6 +268,7 @@ try {
   assert.equal(status.codeArtifactTarget.harnessVersion, codeArtifact.harnessVersion);
   assert.equal(status.codeArtifactTarget.platform, codeArtifact.platform);
   assert.equal((await (await drain(a, "hold")).json()).busy, false);
+  assert.equal((await drain(a, "seal")).status, 200);
   assert.equal((await drain(a, "status")).status, 503);
   assert.equal((await drain(a, "release", randomUUID())).status, 409);
   const blocked = randomUUID();
@@ -323,6 +329,21 @@ try {
     }
     assert.equal((await drain(holder, "release")).status, 200);
   }
+  let unblock;
+  blockedModel = new Promise(resolve => { unblock = resolve; });
+  const beforeCancel = records.models.length;
+  const active = await submit(c, "cancel with failed persistence");
+  await waitFor(() => records.models.length > beforeCancel);
+  const dir = join(root, "C", "runs");
+  await rename(dir, dir + ".offline");
+  try {
+    assert.equal((await c.post("runs/" + active + "/cancel", {})).status, 503);
+  } finally {
+    await rename(dir + ".offline", dir);
+  }
+  assert.equal((await c.post("runs/" + active + "/cancel", {})).status, 202);
+  assert.equal((await result(active)).outcome, "cancelled");
+  unblock();
   console.log(JSON.stringify({ ok: true, crossReplica: true, cancelDuringGeneration: true, originalDigest: codeArtifact.digest,
     loadMs: evidence.map(x => x.payload.loadMs), cancelWhileLoading: true }));
 } finally {

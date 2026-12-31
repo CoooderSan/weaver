@@ -91,6 +91,9 @@ export async function unpackCodeArtifact(bytes: Buffer, destination: string, exp
     return await materializeSnapshot(staging, destination, manifest, code.manifestDigest, policy);
   } catch (error) {
     if (error instanceof ReleaseError) throw error;
+    const code = (error as NodeJS.ErrnoException)?.code;
+    if (code && ['ENOSPC', 'EDQUOT', 'ENOENT', 'EIO', 'EMFILE', 'ENFILE', 'EBUSY',
+      'ESTALE', 'EROFS', 'ETIMEDOUT', 'EAGAIN'].includes(code)) throw new ReleaseError(code);
     throw new ReleaseError('bundle-io-failure');
   } finally {
     await rm(staging, { recursive: true, force: true });

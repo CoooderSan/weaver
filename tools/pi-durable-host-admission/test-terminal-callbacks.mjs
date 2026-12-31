@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -85,7 +85,7 @@ async function setup(t, budget, failures, failEvents = false) {
   });
   assert.equal(response.status, 202);
   const metadata = async () => JSON.parse(await readFile(join(dir, "runs", runId + ".json"), "utf8"));
-  return { seen, host, start, metadata };
+  return { seen, host, start, metadata, dir };
 }
 
 test("after exhausted retries drain delivers the exact successful result without replay", { timeout: 25000 }, async t => {
@@ -102,7 +102,7 @@ test("after exhausted retries drain delivers the exact successful result without
 });
 
 test("drain times out nonzero and a same-directory restart only redelivers callbacks", { timeout: 25000 }, async t => {
-  const { seen, host, start, metadata } = await setup(t, 2000, Infinity);
+  const { seen, host, start, metadata, dir } = await setup(t, 2000, Infinity);
   await until(() => seen.logs.includes("CALLBACK_UNCONFIRMED"));
   assert.deepEqual(await host.stop(), [1, null]);
   assert.match(seen.logs, /"code":"DRAIN_TIMEOUT","inFlight":0,"unconfirmed":1/);
@@ -111,7 +111,13 @@ test("drain times out nonzero and a same-directory restart only redelivers callb
   assert.equal(JSON.stringify(record.pendingDelivery.result), seen.results[0]);
   const attempts = seen.results.length;
   seen.failures = 0;
-  const next = await start();
+  const unreadable = join(dir, "runs", "unreadable.json");
+  await mkdir(unreadable);
+  const restarting = start();
+  await until(() => seen.logs.includes("run-recovery-unavailable"));
+  assert.equal(seen.results.length, attempts);
+  await rm(unreadable, { recursive: true });
+  const next = await restarting;
   await until(() => seen.results.length > attempts);
   assert.deepEqual(await next.stop(), [0, null]);
   assert.equal(new Set(seen.results).size, 1);

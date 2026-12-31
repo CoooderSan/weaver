@@ -227,7 +227,10 @@ func (poller *LockPoller) withPreview(ctx context.Context, dep *appsv1.Deploymen
 		if unchanged {
 			return nil
 		}
-		return p.commitRollout(ctx, candidate, ev, map[types.UID]replica{})
+		if err := p.prepareRollout(ctx, candidate, ev, nil, ""); err != nil {
+			return err
+		}
+		return p.kube.Update(ctx, candidate)
 	}
 	version := fmt.Sprintf("%d/%s", *ev.LockVersion, ev.StateDigest)
 	if exists && (unchanged || preview.Annotations[previewVersion] != version) {
@@ -324,7 +327,11 @@ func (poller *LockPoller) withPreview(ctx context.Context, dep *appsv1.Deploymen
 		}
 		return err
 	}
-	if err := p.replacePrimary(ctx, *candidate, ev, serving); err != nil {
+	// A successor can resume a sealed drain using the same preview UID.
+	if err := p.replacePrimary(ctx, *candidate, ev, string(preview.UID), serving); err != nil {
+		if errors.Is(err, errPrimaryPending) {
+			return err
+		}
 		if _, check := p.accepting(ctx, dep); check == nil {
 			return errors.Join(err, p.switchLane(ctx, dep, primaryLane))
 		}

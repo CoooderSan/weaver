@@ -101,6 +101,8 @@ test('document digest binds the exact descriptor and never accepts a URL', async
 test('invalid content, compatibility, inventory or entrypoint fails closed', async t => {
   const { root, bytes, codeArtifact, options } = await fixture(t);
   const dest = join(root, 'rejected');
+  await assert.rejects(unpackCodeArtifact(bytes, join(root, 'missing-parent', 'snapshot'), codeArtifact, policy),
+    { code: 'ENOENT' });
   await assert.rejects(unpackCodeArtifact(Buffer.from('broken'), dest, codeArtifact, policy), { code: 'bundle-digest-mismatch' });
   await assert.rejects(unpackCodeArtifact(bytes, dest, { ...codeArtifact, manifestDigest: sha256('other') }, policy),
     { code: 'manifest-mismatch' });
