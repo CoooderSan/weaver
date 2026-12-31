@@ -929,6 +929,28 @@ async function execute(run) {
     }
     await cancellations?.check([run.runId]);
     requireActive(run);
+    // A conversation runs one turn at a time across replicas. Take the lease before hydrating a
+    // receipt or installing code, otherwise a waiter that fails preparation would freeze `failed`
+    // while the holder is still succeeding.
+    const prefix = run.conversationId ? conversationPrefix(run.conversationId)
+      : "r_" + run.runId.replaceAll("-", "").toLowerCase();
+    if (STORAGE_URL) {
+      ownedTurn = await takeTurnLease(run, prefix);
+      if (run.result) return;
+    } else {
+      ownedTurn = true;
+    }
+    const saved = await cancellations?.completion(run.runId);
+    if (saved?.result) {
+      applySavedCompletion(run, saved);
+      return;
+    }
+    if (saved?.events?.length) {
+      run.callbackBaseUrl = saved.callbackBaseUrl;
+      run.events = saved.events;
+      run.flushed = saved.flushed;
+    }
+    requireActive(run);
     // Conversation-scoped storage is what makes turn N+1 see turn N.
     const scope = run.conversationId ? `conversations/${run.conversationId}` : `runs/${run.runId}`;
     // Second line of defence: even a validated identifier must stay under the data root.
@@ -972,25 +994,6 @@ async function execute(run) {
     // A shared journal is what lets any replica continue a conversation. With a storage URL the
     // journal lives in PostgreSQL; without one the host keeps the single-file SQLite journal that
     // only the pod holding the volume can read.
-    // A conversation runs one turn at a time across replicas; different conversations stay
-    // parallel. The lease has to be taken before the journal is opened, otherwise two replicas
-    // could both start writing before either notices.
-    const prefix = run.conversationId ? conversationPrefix(run.conversationId)
-      : "r_" + run.runId.replaceAll("-", "").toLowerCase();
-    if (STORAGE_URL) {
-      ownedTurn = await takeTurnLease(run, prefix);
-      if (run.result) return;
-    }
-    const saved = await cancellations?.completion(run.runId);
-    if (saved?.result) {
-      applySavedCompletion(run, saved);
-      return;
-    }
-    if (saved?.events?.length) {
-      run.callbackBaseUrl = saved.callbackBaseUrl;
-      run.events = saved.events;
-      run.flushed = saved.flushed;
-    }
     requireActive(run);
     const storage = STORAGE_URL
       ? await openPgStorage(STORAGE_URL, { prefix, pin: true })
@@ -1126,6 +1129,10 @@ async function execute(run) {
         applySavedCompletion(run, saved);
         return;
       }
+      console.error(JSON.stringify({ runId: run.runId, failure: sanitize(failure?.message ?? failure) }));
+      await new Promise((resolve) => setTimeout(resolve, 1000));
+      queueMicrotask(() => { if (!run.result) void execute(run); });
+      return;
     }
     if (run.status === "cancelled") {
       run.result = { runId: run.runId, sessionId: run.executionId, outcome: "cancelled",

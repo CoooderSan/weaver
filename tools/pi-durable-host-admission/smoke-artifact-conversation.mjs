@@ -50,6 +50,8 @@ let receipt;
 const legacyRevision = randomUUID();
 let legacyStatus = 404;
 let receiptFailure = "unavailable";
+let getReceiptStatus = 200;
+let artifactStatus = 200;
 let blockedDownload;
 const platform = createServer(async (req, res) => {
   const chunks = [];
@@ -59,6 +61,7 @@ const platform = createServer(async (req, res) => {
   if (req.url === "/" + codeArtifact.digest.slice(7) + ".json") {
     records.downloads++;
     await blockedDownload;
+    if (artifactStatus !== 200) return res.writeHead(artifactStatus).end();
     return res.writeHead(200).end(bytes);
   }
   if (req.url === "/" + versionB.codeArtifact.digest.slice(7) + ".json") return res.writeHead(200).end(versionB.bytes);
@@ -74,6 +77,7 @@ const platform = createServer(async (req, res) => {
       if (receiptFailure === "invalid") return send({ receiptCanonical: "{}" });
       receipt ??= body;
     } else {
+      if (getReceiptStatus !== 200) return res.writeHead(getReceiptStatus).end();
       if (!receipt) return res.writeHead(404).end();
       records.hydrations++;
     }
@@ -438,8 +442,29 @@ try {
     await idle(c);
     await idle(d);
   }
+  const e = await start("E");
+  {
+    let resume;
+    blockedModel = new Promise(resolve => { resume = resolve; });
+    const before = records.models.length;
+    const runId = randomUUID();
+    assert.equal((await postRun(c, runId, "prep-fail")).status, 202);
+    await waitFor(() => records.models.length > before);
+    assert.equal((await (await drain(c, "hold")).json()).busy, true);
+    getReceiptStatus = 503;
+    artifactStatus = 503;
+    assert.equal((await postRun(e, runId, "prep-fail")).status, 202);
+    resume();
+    assert.equal((await result(runId)).outcome, "succeeded");
+    assert.equal(records.models.filter(messages => JSON.stringify(messages).includes("prep-fail")).length, 2);
+    assert.equal(await storedOutcome(runId), "succeeded");
+    await idle(c);
+    await idle(e);
+    getReceiptStatus = 200;
+    artifactStatus = 200;
+  }
   console.log(JSON.stringify({ ok: true, crossReplica: true, cancelDuringGeneration: true, originalDigest: codeArtifact.digest,
-    loadMs: evidence.map(x => x.payload.loadMs), cancelWhileLoading: true, holdReplay: true, dualSubmit: true }));
+    loadMs: evidence.map(x => x.payload.loadMs), cancelWhileLoading: true, holdReplay: true, dualSubmit: true, prepFail: true }));
 } finally {
   for (const child of children) child.kill("SIGKILL");
   platform.closeAllConnections();
