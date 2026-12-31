@@ -315,23 +315,105 @@ GET  /api/v1/conversations/{id}/events           会话事件流（SSE）
 
 ## 路线图
 
-大致按优先级排序。
+以下五个方向可以并行推进。每节先介绍已有能力，再列出后续计划。
 
-1. **生产加固**——从"实验性预览"走向生产：
-   - 生产级身份与租户（目前只有 `local` profile 有鉴权；非 `local` profile 拒绝所有请求）；
-   - 面向调用方的 webhook（SSE 和游标轮询已经提供）；
-   - 密钥管理以及真实的 provider / 租户隔离；
-   - Agent 制品的 registry 发布，以及 TTL / TOCTOU 加固；
-   - 把 Pi runtime 从钉死的 `pi-durable` 1.3.0 升级到 1.7.x：新版原生支持审批闸门（工具调用可以挂起，等人确认或等 webhook）、按会话限制轮数、成组提交。升级需要一个原生的 PostgreSQL 存储适配器（现有适配器靠翻译 SQLite SQL，覆盖不了新版存储核心）、一次不可回滚的数据迁移，以及重新出具准入证据。
+### 可靠执行
 
-2. **伸缩与运维**：
-   - 跨 runtime 路由（按 runtime 划分的 Kubernetes 运行池已经提供：暖副本、空闲缩到 0、会话粘滞，默认关闭）；
-   - Deployment revision 滚动升级；
-   - 能力组合与模板编辑。
+Weaver 通过适配器保留替换 Runtime 的能力，目前只交付了 Pi。多轮会话已经可以换一个副本
+继续下一轮。Deployment 仍显式绑定 Runtime，暂缓跨 Runtime 自动选路。
 
-3. **开源**：
-   - 把 `mcp-controller-starter` 发布到 Maven Central（模块和 Controller → MCP 示例已经在本仓库，且只使用公开依赖构建）；
-   - 更多业务 Agent 示例。
+- 升级 Pi Durable 时验证已有 Agent 的兼容性和 PostgreSQL 数据迁移 [#21]。以 Pi 为基线建立
+  通用适配器契约测试 [#38]，再接入第二种真实 Runtime，用同一份 Agent 定义验证执行框架可替换 [#68]。
+- 跟踪执行实例的资源占用与释放 [#58]。会话空闲到期后释放资源，下一轮从持久状态恢复 [#59]。
+  在同一 Runtime 池内验证按需扩容和安全缩容 [#60]。
+- 副本在执行中发生故障时，由另一副本接管原 Run，并拒绝旧副本的过期写入 [#54]。回传中断后
+  补投已保存的原始事件和结果，避免重跑工具 [#55]。
+- 取消或超时后及时释放在途 MCP 调用的连接，防止迟到的响应改变终态 [#56]。
+  业务动作的去重和补偿仍由业务系统负责。
+
+### 生产可用
+
+Invoker Key 已能标识调用方、限定可调用的 Deployment，调用链也会记录授权判断 [#22]。
+调用地址仍由 Deployment 的 invocation key 指定。
+
+- 在非 `local` 环境启用调用鉴权，按调用方权限控制结果访问 [#45]。按 Invoker Key 和 Deployment
+  限制并发、排队长度与调用频率 [#53]。Run 结束时通过带签名的 Webhook 通知调用方 [#47]。
+- 通过外部密钥引用，按 Deployment 隔离模型与 MCP 凭据，支持轮换和撤销 [#69]。
+- 外部系统负责存储和分发制品。Weaver 登记不可变版本，校验摘要和 Runtime 兼容性后部署 [#49]。
+- 首版只支持显式切换和回退 Revision。切换只影响新请求，已有会话和在途 Run 沿用原版本 [#40]。
+
+### Agent 能力
+
+控制台已支持 Agent 草稿、模板和多轮会话。
+
+- 按 Deployment 独立选择模型 [#39]。集中管理 MCP 连接，按 Deployment 选择工具 [#46]，
+  在 Run 详情中查看工具发现、过滤和注册结果 [#51]。
+- 在控制台找回会话、查看历史并续聊 [#43]，重试提交时复用原幂等键 [#44]，从已完成的轮次创建
+  检查点和独立分支 [#50]。
+- 工具执行前等待人工审批，再继续原轮次 [#42]。组合 Skill 和工具，编辑和复用模板 [#52]。
+  支持单层委派，由其他 Agent 执行子任务并返回子 Run 的结果 [#41]。
+
+### 评测与优化
+
+[回归评测 CLI](tools/agent-evals) 已能在测试 Deployment 上重复执行固定用例，逐条报告结果和
+执行证据 [#20]。计划在此基础上逐步实现递归自我改进（RSI）。
+
+- 分开记录执行状态、用户反馈和可核实的业务结果 [#61]。将获授权的执行轨迹脱敏，生成版本化评测集 [#62]。
+- 诊断失败和低效行为 [#63]，生成可审查的 Prompt 与 Skill 候选版本 [#64]，在相同条件下与基线
+  对照并报告退化 [#65]。
+- 多轮实验共用一份总预算，重试也计入其中。实验中断后可恢复，预算不重置 [#70]。
+- 发布前须经独立人工审批，发布后可回退 [#66]。跟踪线上质量、延迟、Token 用量和费用 [#71]，
+  对照每个 Agent 的优化实验与发布历史 [#72]。
+- 优化方法本身的迭代仅限受控的离线实验 [#67]。
+
+### 生态
+
+仓库已有可运行的 [Spring Controller → MCP → Weaver Agent 示例](examples/spring-controller-mcp)，
+只需公开依赖即可构建。
+
+- 公开发布 `mcp-controller-starter` 的 Maven 制品 [#19]。
+- 让外部 MCP 客户端按授权范围发现并调用 Deployment、查询结果和续聊 [#48]。
+
+通用评测控制台、高级 Run 检索和更多开源业务 Agent 示例目前仅作为候选方向。
+
+[#19]: https://github.com/CoooderSan/weaver/issues/19
+[#20]: https://github.com/CoooderSan/weaver/issues/20
+[#21]: https://github.com/CoooderSan/weaver/issues/21
+[#22]: https://github.com/CoooderSan/weaver/issues/22
+[#38]: https://github.com/CoooderSan/weaver/issues/38
+[#39]: https://github.com/CoooderSan/weaver/issues/39
+[#40]: https://github.com/CoooderSan/weaver/issues/40
+[#41]: https://github.com/CoooderSan/weaver/issues/41
+[#42]: https://github.com/CoooderSan/weaver/issues/42
+[#43]: https://github.com/CoooderSan/weaver/issues/43
+[#44]: https://github.com/CoooderSan/weaver/issues/44
+[#45]: https://github.com/CoooderSan/weaver/issues/45
+[#46]: https://github.com/CoooderSan/weaver/issues/46
+[#47]: https://github.com/CoooderSan/weaver/issues/47
+[#48]: https://github.com/CoooderSan/weaver/issues/48
+[#49]: https://github.com/CoooderSan/weaver/issues/49
+[#50]: https://github.com/CoooderSan/weaver/issues/50
+[#51]: https://github.com/CoooderSan/weaver/issues/51
+[#52]: https://github.com/CoooderSan/weaver/issues/52
+[#53]: https://github.com/CoooderSan/weaver/issues/53
+[#54]: https://github.com/CoooderSan/weaver/issues/54
+[#55]: https://github.com/CoooderSan/weaver/issues/55
+[#56]: https://github.com/CoooderSan/weaver/issues/56
+[#58]: https://github.com/CoooderSan/weaver/issues/58
+[#59]: https://github.com/CoooderSan/weaver/issues/59
+[#60]: https://github.com/CoooderSan/weaver/issues/60
+[#61]: https://github.com/CoooderSan/weaver/issues/61
+[#62]: https://github.com/CoooderSan/weaver/issues/62
+[#63]: https://github.com/CoooderSan/weaver/issues/63
+[#64]: https://github.com/CoooderSan/weaver/issues/64
+[#65]: https://github.com/CoooderSan/weaver/issues/65
+[#66]: https://github.com/CoooderSan/weaver/issues/66
+[#67]: https://github.com/CoooderSan/weaver/issues/67
+[#68]: https://github.com/CoooderSan/weaver/issues/68
+[#69]: https://github.com/CoooderSan/weaver/issues/69
+[#70]: https://github.com/CoooderSan/weaver/issues/70
+[#71]: https://github.com/CoooderSan/weaver/issues/71
+[#72]: https://github.com/CoooderSan/weaver/issues/72
 
 ## 许可证
 

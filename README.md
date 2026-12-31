@@ -360,30 +360,123 @@ GET  /api/v1/conversations/{id}/events           stream conversation events (SSE
 
 ## Roadmap
 
-Roughly in priority order.
+These five tracks can progress in parallel. Each section starts with what ships today.
+The bullets describe planned work.
 
-1. **Production hardening** — the path from "experimental preview" to production:
-   - production identity and tenancy (the `local` profile is the only auth today; a non-`local`
-     profile denies all requests);
-   - webhooks for callers (SSE and cursor polling already ship);
-   - secret management and real provider / tenant isolation;
-   - registry publication of agent artifacts plus TTL / TOCTOU hardening;
-   - upgrading the Pi runtime from the pinned `pi-durable` 1.3.0 to 1.7.x, which adds native
-     approval gates (a tool call can wait for a person or a webhook), per-conversation turn limits,
-     and group commit. This needs a native PostgreSQL storage adapter (the current one translates
-     SQLite SQL and does not cover the newer storage core), a one-way data migration, and fresh
-     admission evidence.
+### Reliable Execution
 
-2. **Scaling and operations**:
-   - routing across runtimes (a per-runtime Kubernetes pool with warm replicas, idle scale-to-zero,
-     and sticky conversations already ships, off by default);
-   - rolling deployment revisions and upgrades;
-   - capability composition and template editing.
+Weaver keeps the runtime replaceable through an adapter. Pi is the only runtime shipped today.
+A conversation can already continue on another replica between turns. Deployments bind to a
+runtime explicitly. Automatic routing across runtimes is deferred.
 
-3. **Open source**:
-   - publish `mcp-controller-starter` to Maven Central (the module and the Controller → MCP example
-     already live in this repo and build from public dependencies only);
-   - more business-agent examples.
+- Test agent compatibility and PostgreSQL migration for the Pi Durable upgrade [#21]. Use Pi as
+  the baseline for shared adapter contract tests [#38], then verify that a second real runtime
+  can run the same agent through that interface [#68].
+- Track resource use by execution instance [#58]. Release resources after an idle timeout and
+  restore the conversation from saved state on the next turn [#59]. Verify scaling up on demand
+  and scaling down safely within a single runtime pool [#60].
+- If a replica fails mid-turn, let another take over the original Run and reject stale writes
+  from the old replica [#54]. Redeliver stored events and results without rerunning tools [#55].
+- On cancellation or timeout, release in-flight MCP connections and prevent late responses
+  from changing the final status [#56]. Business systems still handle deduplication and
+  compensation for their own actions.
+
+### Production Readiness
+
+An Invoker Key identifies the caller and limits which deployments it can invoke. The call trace
+records authorization decisions [#22]. The invocation key is the deployment address.
+
+- Authenticate callers and restrict access to their results outside the `local` profile [#45].
+  Limit concurrency, queue depth and request rate per Invoker Key and deployment [#53].
+  Send signed webhooks when a Run ends [#47].
+- Isolate model and MCP credentials per deployment using references to external secrets that
+  can be rotated or revoked [#69].
+- Store and distribute artifacts externally. Weaver will register immutable versions and check
+  digests and runtime compatibility before deployment [#49].
+- Start with explicit revision switches and rollbacks for new requests. Existing conversations
+  and runs keep their original revision [#40].
+
+### Agent Capabilities
+
+The console already supports agent drafts, templates and multi-turn conversations.
+
+- Choose a model independently for each deployment [#39]. Manage shared MCP connections and
+  select tools per deployment [#46]. Show which tools each Run discovered, filtered and
+  registered [#51].
+- Find past conversations in the console, read their history and resume them [#43]. Reuse the
+  original idempotency key on retries [#44]. Create checkpoints and branch from completed
+  turns [#50].
+- Pause for human approval before a tool runs and resume the same turn [#42]. Combine skills
+  and tools in editable templates [#52]. Support one level of delegation to another agent and
+  return the result of the child Run [#41].
+
+### Evaluation & Optimization
+
+The [regression CLI](tools/agent-evals) already reruns the same suite against a test deployment
+and reports evidence per case [#20]. The plan for recursive self-improvement (RSI) builds on it.
+
+- Record execution status, user feedback and verified business outcomes separately [#61].
+  Turn authorized, redacted traces into versioned evaluation sets [#62].
+- Diagnose failures and inefficiencies [#63]. Propose prompt and skill changes for review [#64].
+  Compare candidates against the baseline under identical conditions and report regressions [#65].
+- Run multiple rounds under one total budget, including retries. Resume interrupted experiments
+  without resetting that budget [#70].
+- Require independent human approval before release and support rollback [#66]. Track production
+  quality, latency, token usage and cost [#71] alongside each agent's experiment and release
+  history [#72].
+- Limit changes to the optimization method itself to controlled offline experiments [#67].
+
+### Ecosystem
+
+You can already build and run the
+[Spring Controller → MCP → Weaver Agent example](examples/spring-controller-mcp/README.en.md)
+using only public dependencies.
+
+- Publish `mcp-controller-starter` as a public Maven artifact [#19].
+- Let external MCP clients discover and invoke authorized deployments, retrieve results and
+  continue conversations [#48].
+
+A general-purpose evaluation console, advanced Run search and more open-source business agent
+examples are still under consideration.
+
+[#19]: https://github.com/CoooderSan/weaver/issues/19
+[#20]: https://github.com/CoooderSan/weaver/issues/20
+[#21]: https://github.com/CoooderSan/weaver/issues/21
+[#22]: https://github.com/CoooderSan/weaver/issues/22
+[#38]: https://github.com/CoooderSan/weaver/issues/38
+[#39]: https://github.com/CoooderSan/weaver/issues/39
+[#40]: https://github.com/CoooderSan/weaver/issues/40
+[#41]: https://github.com/CoooderSan/weaver/issues/41
+[#42]: https://github.com/CoooderSan/weaver/issues/42
+[#43]: https://github.com/CoooderSan/weaver/issues/43
+[#44]: https://github.com/CoooderSan/weaver/issues/44
+[#45]: https://github.com/CoooderSan/weaver/issues/45
+[#46]: https://github.com/CoooderSan/weaver/issues/46
+[#47]: https://github.com/CoooderSan/weaver/issues/47
+[#48]: https://github.com/CoooderSan/weaver/issues/48
+[#49]: https://github.com/CoooderSan/weaver/issues/49
+[#50]: https://github.com/CoooderSan/weaver/issues/50
+[#51]: https://github.com/CoooderSan/weaver/issues/51
+[#52]: https://github.com/CoooderSan/weaver/issues/52
+[#53]: https://github.com/CoooderSan/weaver/issues/53
+[#54]: https://github.com/CoooderSan/weaver/issues/54
+[#55]: https://github.com/CoooderSan/weaver/issues/55
+[#56]: https://github.com/CoooderSan/weaver/issues/56
+[#58]: https://github.com/CoooderSan/weaver/issues/58
+[#59]: https://github.com/CoooderSan/weaver/issues/59
+[#60]: https://github.com/CoooderSan/weaver/issues/60
+[#61]: https://github.com/CoooderSan/weaver/issues/61
+[#62]: https://github.com/CoooderSan/weaver/issues/62
+[#63]: https://github.com/CoooderSan/weaver/issues/63
+[#64]: https://github.com/CoooderSan/weaver/issues/64
+[#65]: https://github.com/CoooderSan/weaver/issues/65
+[#66]: https://github.com/CoooderSan/weaver/issues/66
+[#67]: https://github.com/CoooderSan/weaver/issues/67
+[#68]: https://github.com/CoooderSan/weaver/issues/68
+[#69]: https://github.com/CoooderSan/weaver/issues/69
+[#70]: https://github.com/CoooderSan/weaver/issues/70
+[#71]: https://github.com/CoooderSan/weaver/issues/71
+[#72]: https://github.com/CoooderSan/weaver/issues/72
 
 ## License
 
