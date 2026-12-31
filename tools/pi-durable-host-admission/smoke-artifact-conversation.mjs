@@ -37,6 +37,7 @@ const token = randomUUID();
 const drainToken = randomUUID();
 const records = { downloads: 0, hydrations: 0, models: [], callbacks: [] };
 let receipt;
+let receiptFailure = "unavailable";
 let blockedDownload;
 const platform = createServer(async (req, res) => {
   const chunks = [];
@@ -50,8 +51,14 @@ const platform = createServer(async (req, res) => {
   }
   if (req.url.endsWith("/host-lineage")) return send({ hostStateLineageId });
   if (req.url.endsWith("/admission-receipts/" + binding.deploymentRevisionId)) {
-    if (req.method === "POST") receipt = body;
-    else records.hydrations++;
+    if (req.method === "POST") {
+      if (receiptFailure === "unavailable") return res.writeHead(503).end();
+      if (receiptFailure === "invalid") return send({ receiptCanonical: "{}" });
+      receipt ??= body;
+    } else {
+      if (!receipt) return res.writeHead(404).end();
+      records.hydrations++;
+    }
     return send(receipt);
   }
   if (req.url.endsWith("/chat/completions")) {
@@ -136,6 +143,8 @@ try {
     const port = JSON.parse(String(chunk)).listening;
     assert.ok(port);
     return {
+      lookup: () => globalThis.fetch("http://127.0.0.1:" + port + "/runtime/v1/admission/" + binding.deploymentRevisionId,
+        { headers: { authorization: "Bearer " + token } }),
       post: (action, data, auth = token) => globalThis.fetch("http://127.0.0.1:" + port + "/runtime/v1/" + action, {
         method: "POST", headers: { authorization: "Bearer " + auth, "content-type": "application/json" },
         body: JSON.stringify(data),
@@ -161,9 +170,17 @@ try {
     return find();
   };
   const a = await start("A");
-  const admission = await a.post("admission", { ...binding, schemaVersion: 1, runtimeReleaseDigest, compositionId,
+  const admit = () => a.post("admission", { ...binding, schemaVersion: 1, runtimeReleaseDigest, compositionId,
     artifactDocumentCanonical: canonicalJson(doc), policy: { timeoutMs: 20000 }, expectedHostStateLineageId: hostStateLineageId,
     requestDigest: "sha256:" + "e".repeat(64) });
+  for (const fault of ["unavailable", "invalid"]) {
+    receiptFailure = fault;
+    assert.equal((await admit()).status, 503, fault);
+    assert.equal((await a.lookup()).status, 404, "no false READY from a local-only receipt");
+    assert.equal(receipt, undefined);
+  }
+  receiptFailure = null;
+  const admission = await admit();
   assert.equal(admission.status, 200);
   assert.equal((await admission.json()).codeArtifactDigest, codeArtifact.digest);
   for (const agent of [

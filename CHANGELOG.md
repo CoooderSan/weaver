@@ -7,7 +7,9 @@
 
 ### Changed
 
-- **Shared Runtime compatibility** (#77, #78). The legacy Builder prepares the install manifest from the merged lock and checks existing platform pins. A late build stays in history. Only the Operator polling a matching current version can update the Runtime image. Upgrade the Operator before switching builders.
+- **Runtime recovery**. Shared admission requires a confirmed platform receipt. An explicit rejection after a proven pre-acceptance retry can settle the Run. Missing inactive snapshots are evicted. Host draining waits for outstanding terminal callbacks and can resend the original result on a restart with the same data directory.
+
+- **Shared Runtime compatibility** (#77, #78). The legacy Builder prepares the install manifest from the merged lock and checks existing platform pins. A late build stays in history. Only the Operator polling a matching current version can update the Runtime image. For Flyway V40, quiesce old writers and the old Operator first. Migrate the API, check the repaired target, then start the new Operator before the builders. See the [upgrade steps](runtime-operator/docs/contract.md#存量升级与-v40-修复).
 
 - **Key call history**: a Key detail lists its Runs newest first with time, target Deployment, and 成功 / 失败 / 无权限. The Run list and detail use the same stored authorization outcome, including before Runtime dispatch or when events are unavailable. Run detail shows the current Key alias and ID, then Weaver authorization followed by Runtime execution when allowed. A denied Run shows 鉴权拒绝、未派发 and folds the authorization-denied event for troubleshooting, omitting the synthetic start event. Missing or unknown credentials show 无权限 with an empty caller. Local profile only. Flyway `V38__invoker_run_history_index`.
 - **Runs list**: shows the same Key call outcome as Run detail, including 无权限 for an authorization denial. The status filter continues to use platform lifecycle status.

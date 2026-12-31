@@ -8,7 +8,7 @@
 /* global fetch, setTimeout, clearTimeout, AbortController, URL, queueMicrotask */
 import http from "node:http";
 import { performance } from "node:perf_hooks";
-import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { join, resolve, sep } from "node:path";
 import { randomUUID } from "node:crypto";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
@@ -184,8 +184,10 @@ function admissionReceipt(bundle) {
   return receipt;
 }
 
+const admissionDir = join(DATA_DIR, PLATFORM_URL || STORAGE_URL ? "confirmed-admissions" : "admissions");
+
 function admissionPath(revisionId) {
-  return join(DATA_DIR, "admissions", `${revisionId}.json`);
+  return join(admissionDir, `${revisionId}.json`);
 }
 
 /**
@@ -195,42 +197,37 @@ function admissionPath(revisionId) {
  * @param {object} receipt
  */
 function persistAdmissionLocal(revisionId, receipt) {
-  mkdirSync(join(DATA_DIR, "admissions"), { recursive: true });
+  mkdirSync(admissionDir, { recursive: true });
   writeFileSync(admissionPath(revisionId), JSON.stringify(receipt));
 }
 
-/**
- * 向平台登记准入回执；冲突时平台以既有为准，保证副本 B 可读副本 A 所写
- *
- * @param {string} revisionId
- * @param {object} receipt
- * @returns {Promise<object>} 平台权威回执（失败时退回本地 receipt）
- */
+// Only a successful platform round trip can populate the shared-mode cache.
+// Older "admissions" files may have been written after a failed registration.
 async function registerAdmissionReceipt(revisionId, receipt) {
-  if (!PLATFORM_URL || !RUNTIME_ID || !PLATFORM_TOKEN) return receipt;
+  if (!PLATFORM_URL) return STORAGE_URL ? null : receipt;
+  if (!RUNTIME_ID || !PLATFORM_TOKEN) return null;
   const base = `${PLATFORM_URL.replace(/\/$/, "")}/internal/v1/runtimes/${RUNTIME_ID}/admission-receipts/${revisionId}`;
   try {
     const response = await fetch(base, {
-      method: "POST",
+      method: "POST", redirect: "error", signal: globalThis.AbortSignal.timeout(5000),
       headers: {
         authorization: `Bearer ${PLATFORM_TOKEN}`,
         "content-type": "application/json",
         "x-weaver-runtime-id": RUNTIME_ID,
       },
-      body: JSON.stringify({
-        receiptCanonical: JSON.stringify(receipt),
-        admittedAt: receipt.admittedAt,
-      }),
+      body: JSON.stringify({ receiptCanonical: JSON.stringify(receipt), admittedAt: receipt.admittedAt }),
     });
-    if (!response.ok) return receipt;
+    if (!response.ok) return null;
     const body = await response.json();
-    if (typeof body?.receiptCanonical === "string" && body.receiptCanonical.length > 0) {
-      return JSON.parse(body.receiptCanonical);
-    }
+    if (typeof body?.receiptCanonical !== "string") return null;
+    const stored = JSON.parse(body.receiptCanonical);
+    // First writer wins. A retry may have proposed a different timestamp.
+    if (typeof stored?.admittedAt !== "string" || new Date(stored.admittedAt).toISOString() !== stored.admittedAt ||
+        canonicalJson(stored) !== canonicalJson({ ...receipt, admittedAt: stored.admittedAt })) return null;
+    return stored;
   } catch {
-    // 平台不可达时保留本地写入；跨副本一致性依赖平台可达
+    return null;
   }
-  return receipt;
 }
 
 /**
@@ -244,6 +241,7 @@ async function hydrateAdmissionReceipt(revisionId) {
   const base = `${PLATFORM_URL.replace(/\/$/, "")}/internal/v1/runtimes/${RUNTIME_ID}/admission-receipts/${revisionId}`;
   try {
     const response = await fetch(base, {
+      redirect: "error", signal: globalThis.AbortSignal.timeout(4000),
       headers: {
         authorization: `Bearer ${PLATFORM_TOKEN}`,
         "x-weaver-runtime-id": RUNTIME_ID,
@@ -253,6 +251,8 @@ async function hydrateAdmissionReceipt(revisionId) {
     const body = await response.json();
     if (typeof body?.receiptCanonical !== "string" || body.receiptCanonical.length === 0) return null;
     const receipt = JSON.parse(body.receiptCanonical);
+    if (receipt?.runtimeId !== RUNTIME_ID || receipt.deploymentRevisionId !== revisionId ||
+        receipt.hostStateLineageId !== HOST_LINEAGE) return null;
     persistAdmissionLocal(revisionId, receipt);
     return receipt;
   } catch {
@@ -265,10 +265,11 @@ async function hydrateAdmissionReceipt(revisionId) {
  *
  * @param {string} revisionId
  * @param {object} receipt
- * @returns {Promise<object>} 权威回执
+ * @returns {Promise<object|null>} 权威回执，登记失败返回 null
  */
 async function persistAdmission(revisionId, receipt) {
   const canonical = await registerAdmissionReceipt(revisionId, receipt);
+  if (!canonical) return null;
   persistAdmissionLocal(revisionId, canonical);
   return canonical;
 }
@@ -365,7 +366,9 @@ function metadataPath(runId) {
 }
 
 function persist(run) {
-  writeFileSync(metadataPath(run.runId), JSON.stringify({
+  const target = metadataPath(run.runId);
+  const temp = target + ".tmp";
+  writeFileSync(temp, JSON.stringify({
     runId: run.runId,
     callbackBaseUrl: run.callbackBaseUrl,
     input: run.input,
@@ -378,7 +381,11 @@ function persist(run) {
     deploymentRevisionId: run.deploymentRevisionId ?? null,
     resultSent: run.resultSent === true,
     completed: run.status === "succeeded" || run.status === "failed" || run.status === "cancelled",
-  }));
+    ...(run.result && !run.resultSent ? {
+      pendingDelivery: { events: run.events, flushed: run.flushed, result: run.result },
+    } : {}),
+  }), { mode: 0o600, flush: true });
+  renameSync(temp, target);
 }
 
 function executionId(runId) {
@@ -396,6 +403,8 @@ function appendEvent(run, type, payload) {
   });
 }
 
+class RejectedCallback extends Error {}
+
 /** Delivers one callback with bounded exponential retry; 4xx (except 429) is terminal. */
 async function postJson(url, body, attempts = 5) {
   let lastError;
@@ -409,14 +418,19 @@ async function postJson(url, body, attempts = 5) {
           ...(RUNTIME_ID ? { "x-weaver-runtime-id": RUNTIME_ID } : {}),
         },
         body: JSON.stringify(body),
+        signal: globalThis.AbortSignal.timeout(5_000),
       });
+      await res.body?.cancel().catch(() => {});
       if (res.ok) return;
-      lastError = new Error(`callback ${res.status}: ${(await res.text().catch(() => "")).slice(0, 400)}`);
-      if (res.status >= 400 && res.status < 500 && res.status !== 429) break;
+      lastError = new Error(`callback ${res.status}`);
+      if (res.status >= 400 && res.status < 500 && res.status !== 429) {
+        lastError = new RejectedCallback(lastError.message);
+        break;
+      }
     } catch (failure) {
       lastError = failure;
     }
-    await new Promise((resolve) => setTimeout(resolve, Math.min(3000, 200 * 2 ** attempt)));
+    if (attempt + 1 < attempts) await new Promise((resolve) => setTimeout(resolve, Math.min(3000, 200 * 2 ** attempt)));
   }
   throw lastError ?? new Error("callback failed");
 }
@@ -770,7 +784,7 @@ async function rolloutDrain(req, res) {
   if (readiness !== "ready" || !STORAGE_URL) return send(res, 503, { code: "drain-unavailable" });
   barrier = { owner: body.owner, expires: now + 60_000 };
   // Include queued work and undelivered terminal callbacks even after execute returns.
-  const busy = inFlight.size !== 0 || [...runs.values()].some(run => !run.resultSent);
+  const busy = hasPendingWork();
   return send(res, 200, { owner: barrier.owner, runtimeId: RUNTIME_ID, instance: HOST_ID, busy });
 }
 function requireActive(run) {
@@ -951,15 +965,11 @@ async function execute(run) {
       artifacts: collectArtifacts(workspace),
     };
     appendEvent(run, run.status === "succeeded" ? "run.completed" : "run.failed", { status: run.status });
-    await flush(run);
-    persist(run);
   } catch (failure) {
     if (run.status === "cancelled") {
       run.result = { runId: run.runId, sessionId: run.executionId, outcome: "cancelled",
         completedAt: new Date().toISOString(), summary: "run-cancelled", artifacts: [] };
       appendEvent(run, "run.cancelled", { status: run.status });
-      await flush(run).catch(() => {});
-      persist(run);
       return;
     }
     // A run that fails silently is unoperable; keep the sanitized reason on stderr.
@@ -974,9 +984,9 @@ async function execute(run) {
       artifacts: [],
     };
     appendEvent(run, "run.failed", { status: "failed" });
-    await flush(run).catch(() => {});
-    persist(run);
   } finally {
+    // Delivery errors must never change a settled execution into a failed Run.
+    if (run.result) void deliverTerminal(run);
     if (codeHandle) await codeHandle.release().catch(() => {});
     // The next turn of this conversation, on this replica or another, waits for this release.
     if (run.releaseTurn) await run.releaseTurn().catch(() => {});
@@ -985,6 +995,24 @@ async function execute(run) {
       await run.releaseStorage().catch(() => {});
     }
     inFlight.delete(run.runId);
+  }
+}
+
+function hasPendingWork() {
+  return inFlight.size > 0 || [...runs.values()].some(run => !run.resultSent);
+}
+
+// Only one terminal retry chain per Run. flush() also serializes this with
+// outstanding tool callbacks, and always drains the events before the result.
+async function deliverTerminal(run) {
+  try {
+    persist(run);
+    await flush(run);
+    persist(run);
+  } catch (error) {
+    const retry = !(error instanceof RejectedCallback) && !run.resultSent;
+    console.error(JSON.stringify({ runId: run.runId, code: "CALLBACK_UNCONFIRMED", retry }));
+    if (retry) setTimeout(() => void deliverTerminal(run), 1_000);
   }
 }
 
@@ -1026,6 +1054,7 @@ async function drainCallbacks(run) {
     if (pending.length === 0) break;
     await postJson(`${base}/internal/v1/runs/${run.runId}/events`, { events: pending });
     run.flushed = from + pending.length;
+    if (run.result) persist(run);
   }
   if (run.result && !run.resultSent) {
     await postJson(`${base}/internal/v1/runs/${run.runId}/result`, run.result);
@@ -1136,6 +1165,7 @@ const server = http.createServer(async (req, res) => {
         }
         if (admissionBlocked()) return send(res, 503, { code: "runtime-not-ready" });
         const canonical = await persistAdmission(receipt.deploymentRevisionId, receipt);
+        if (!canonical) return send(res, 503, { code: "admission-receipt-unavailable" });
         return send(res, 200, canonical);
       } finally {
         inFlight.delete(admissionId);
@@ -1143,7 +1173,9 @@ const server = http.createServer(async (req, res) => {
     }
     const admissionMatch = url.pathname.match(/^\/runtime\/v1\/admission\/([0-9a-f-]{36})$/);
     if (req.method === "GET" && admissionMatch) {
-      const stored = await readAdmission(admissionMatch[1]);
+      // The admission worker can promote a GET result to READY, so an old
+      // local cache alone cannot authorize this transition.
+      const stored = PLATFORM_URL ? await hydrateAdmissionReceipt(admissionMatch[1]) : await readAdmission(admissionMatch[1]);
       return stored ? send(res, 200, stored) : send(res, 404, { code: "admission-not-found" });
     }
     if (req.method === "GET" && url.pathname === "/runtime/v1/catalog") {
@@ -1316,6 +1348,12 @@ async function recover() {
       resumed: true,
     };
     runs.set(run.runId, run);
+    if (meta.pendingDelivery) {
+      const { result, events, flushed } = meta.pendingDelivery;
+      Object.assign(run, { result, events, flushed, status: result.outcome });
+      void deliverTerminal(run);
+      continue;
+    }
     appendEvent(run, "run.resumed", { status: "queued" });
     void execute(run);
   }
@@ -1356,12 +1394,13 @@ for (const signal of ["SIGTERM", "SIGINT"]) {
     const budget = Number.isSafeInteger(configured) && configured >= 2000 ? configured : 25_000;
     const deadline = Date.now() + budget;
     const finish = () => {
-      if (inFlight.size && Date.now() < deadline) {
+      if (hasPendingWork() && Date.now() < deadline) {
         setTimeout(finish, 100);
         return;
       }
-      if (inFlight.size) {
-        console.error(JSON.stringify({ code: "DRAIN_TIMEOUT", inFlight: inFlight.size }));
+      if (hasPendingWork()) {
+        const unconfirmed = [...runs.values()].filter(run => run.result && !run.resultSent).length;
+        console.error(JSON.stringify({ code: "DRAIN_TIMEOUT", inFlight: inFlight.size, unconfirmed }));
         process.exit(1);
       }
       void clearPgStorageHandleCache().catch(() => undefined).finally(() => process.exit(0));

@@ -63,8 +63,19 @@ async function treeBytes(path, unlock = false) {
   return bytes;
 }
 async function discard(path) {
-  await treeBytes(path, true);
-  await rm(path, { recursive: true });
+  try {
+    await treeBytes(path, true);
+    await rm(path, { recursive: true });
+  } catch (error) {
+    // Forget an absent entry, but never free its accounting if a child
+    // disappeared during traversal and the parent still occupies space.
+    if (error.code !== "ENOENT") throw error;
+    try { await lstat(path); } catch (check) {
+      if (check.code === "ENOENT") return;
+      throw check;
+    }
+    throw error;
+  }
 }
 
 export function artifactCache(env, sdk, now = Date.now) {

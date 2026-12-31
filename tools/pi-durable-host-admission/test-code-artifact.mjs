@@ -5,7 +5,7 @@ import { once } from "node:events";
 import { chmod, mkdir, mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { fileURLToPath, URL } from "node:url";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { createRegistry } from "@earendil-works/pi-durable";
 import * as sdk from "../../packages/agent-release/lib/index.js";
 import { artifactCache } from "./src/artifact-cache.mjs";
@@ -236,4 +236,29 @@ test("SIGTERM leaves an accepted Run alive until result delivery", { timeout: 18
   const [code] = await exited;
   assert.equal(code, 0);
   assert.ok(completed);
+});
+
+test("missing snapshot directories can be fetched again or evicted without stranding capacity", async t => {
+  const { env, a, b, requests } = await fixture(t);
+  let now = Date.now();
+  const cache = artifactCache({ ...env, WEAVER_ARTIFACT_IDLE_MS: 1000 }, sdk, () => now);
+  const first = await cache.acquire(a, policy);
+  const size = cache.stats().bytes;
+  const dir = dirname(first.path);
+  await unlock(dir);
+  await rm(dir, { recursive: true });
+  await assert.rejects(cache.acquire(a, policy), /artifact-cache-busy/);
+  first.release();
+  const recovered = await cache.acquire(a, policy);
+  assert.equal(requests.length, 2);
+  assert.equal(cache.stats().bytes, size);
+  recovered.release();
+  await unlock(dir);
+  await rm(dir, { recursive: true });
+  now += 2000;
+  const other = await cache.acquire(b, policy);
+  assert.equal(cache.stats().entries, 1);
+  assert.equal(cache.stats().evictions, 1);
+  other.release();
+  assert.equal(cache.stats().active, 0);
 });
