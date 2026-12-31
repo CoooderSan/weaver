@@ -463,8 +463,30 @@ try {
     getReceiptStatus = 200;
     artifactStatus = 200;
   }
+  {
+    let resume;
+    blockedModel = new Promise(resolve => { resume = resolve; });
+    const before = records.models.length;
+    const runId = randomUUID();
+    assert.equal((await postRun(c, runId, "checkpoint-fault")).status, 202);
+    await waitFor(() => records.models.length > before);
+    await writeFile(join(root, "C", "checkpoint.fault"), "1");
+    assert.equal((await (await drain(c, "hold")).json()).busy, true);
+    getReceiptStatus = 503;
+    artifactStatus = 503;
+    assert.equal((await postRun(e, runId, "checkpoint-fault")).status, 202);
+    resume();
+    assert.equal((await result(runId)).outcome, "succeeded");
+    assert.equal(records.models.filter(messages => JSON.stringify(messages).includes("checkpoint-fault")).length, 2);
+    assert.equal(await storedOutcome(runId), "succeeded");
+    await idle(c);
+    await idle(e);
+    getReceiptStatus = 200;
+    artifactStatus = 200;
+  }
   console.log(JSON.stringify({ ok: true, crossReplica: true, cancelDuringGeneration: true, originalDigest: codeArtifact.digest,
-    loadMs: evidence.map(x => x.payload.loadMs), cancelWhileLoading: true, holdReplay: true, dualSubmit: true, prepFail: true }));
+    loadMs: evidence.map(x => x.payload.loadMs), cancelWhileLoading: true, holdReplay: true, dualSubmit: true, prepFail: true,
+    checkpointFault: true }));
 } finally {
   for (const child of children) child.kill("SIGKILL");
   platform.closeAllConnections();

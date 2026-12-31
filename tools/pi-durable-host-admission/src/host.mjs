@@ -9,7 +9,7 @@
 import { sharedCancellation } from "./shared-cancellation.mjs";
 import http from "node:http";
 import { performance } from "node:perf_hooks";
-import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { join, resolve, sep } from "node:path";
 import { randomUUID } from "node:crypto";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
@@ -1156,11 +1156,18 @@ async function execute(run) {
     // Delivery errors must never change a settled execution into a failed Run.
     if (run.result) await deliverTerminal(run);
     if (codeHandle) await codeHandle.release().catch(() => {});
-    // The next turn of this conversation, on this replica or another, waits for this release.
     if (run.releaseStorage) await run.releaseStorage().catch(() => {});
-    if (run.releaseTurn) await run.releaseTurn().catch(() => {});
-    inFlight.delete(run.runId);
-    if (ownedTurn) await cancellations?.finish(run.runId).catch(() => console.error("cancel-cleanup-unavailable"));
+    // Keep the turn lease until the callback table has the result, otherwise a waiter
+    // can acquire, fail preparation, and freeze `failed` ahead of this retry.
+    if (turnPersisted(run)) {
+      inFlight.delete(run.runId);
+      const release = run.releaseTurn;
+      run.releaseTurn = undefined;
+      if (release) {
+        await release().catch(() => {});
+        if (ownedTurn) await cancellations?.finish(run.runId).catch(() => console.error("cancel-cleanup-unavailable"));
+      }
+    }
   }
 }
 
@@ -1168,13 +1175,46 @@ function hasPendingWork() {
   return recoveryPending || inFlight.size > 0 || [...runs.values()].some(run => !run.resultSent);
 }
 
+function consumeFault(path) {
+  try {
+    unlinkSync(path);
+    return true;
+  } catch (error) {
+    if (error.code === "ENOENT") return false;
+    throw error;
+  }
+}
+
+function turnPersisted(run) {
+  return !run.result || run.resultCheckpointed === true || !cancellations;
+}
+
+async function releaseHeldTurn(run) {
+  if (!turnPersisted(run)) return;
+  inFlight.delete(run.runId);
+  const release = run.releaseTurn;
+  if (!release) return;
+  run.releaseTurn = undefined;
+  await release().catch(() => {});
+  await cancellations?.finish(run.runId).catch(() => console.error("cancel-cleanup-unavailable"));
+}
+
 // Only one terminal retry chain per Run. flush() also serializes this with
 // outstanding tool callbacks, and always drains the events before the result.
 async function deliverTerminal(run) {
   try {
     persist(run);
+    if (cancellations && run.result) {
+      if (consumeFault(join(DATA_DIR, "checkpoint.fault"))) throw new Error("checkpoint-unavailable");
+      const stored = await cancellations.checkpoint(run);
+      if (stored?.result) Object.assign(run, stored, { status: stored.result.outcome });
+      run.resultCheckpointed = true;
+    } else if (run.result) {
+      run.resultCheckpointed = true;
+    }
     await flush(run);
     persist(run);
+    await releaseHeldTurn(run);
   } catch (error) {
     const retry = !(error instanceof RejectedCallback) && !run.resultSent;
     console.error(JSON.stringify({ runId: run.runId, code: "CALLBACK_UNCONFIRMED", retry }));
