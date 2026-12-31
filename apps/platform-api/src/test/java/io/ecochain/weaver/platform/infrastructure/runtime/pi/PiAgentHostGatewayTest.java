@@ -67,7 +67,27 @@ class PiAgentHostGatewayTest {
         reply("/runtime/v1/catalog", 500, "{}");
         assertThatThrownBy(() -> gateway.catalog(runtimeId))
                 .isInstanceOf(AgentAdmissionException.class)
-                .hasMessageContaining("INVALID_RESPONSE");
+                .hasMessageContaining("UNAVAILABLE");
+    }
+
+    @Test
+    void classifiesBadGatewayAsTemporary() {
+        reply("/runtime/v1/catalog", 502, "{}");
+        assertThatThrownBy(() -> gateway.catalog(runtimeId)).hasMessageContaining("UNAVAILABLE");
+    }
+
+    @Test
+    void classifiesGatewayTimeoutAsTemporary() {
+        reply("/runtime/v1/catalog", 504, "{}");
+        assertThatThrownBy(() -> gateway.catalog(runtimeId)).hasMessageContaining("UNAVAILABLE");
+    }
+
+    @Test
+    void distinguishesTemporaryCatalogOutageFromRevokedReceipt() {
+        reply("/runtime/v1/catalog", 503, "{}");
+        assertThatThrownBy(() -> gateway.catalog(runtimeId)).hasMessageContaining("UNAVAILABLE");
+        reply("/runtime/v1/admission/" + revision, 422, "{}");
+        assertThatThrownBy(() -> gateway.get(runtimeId, bundle())).hasMessageContaining("NOT_APPROVED");
     }
 
     @Test
@@ -84,6 +104,10 @@ class PiAgentHostGatewayTest {
         server.removeContext("/runtime/v1/admission");
         reply("/runtime/v1/admission", 409, "{}");
         assertThatThrownBy(() -> gateway.put(runtimeId, bundle())).hasMessageContaining("CONFLICT");
+
+        server.removeContext("/runtime/v1/admission");
+        reply("/runtime/v1/admission", 503, "{\"code\":\"artifact-unavailable\"}");
+        assertThatThrownBy(() -> gateway.put(runtimeId, bundle())).hasMessageContaining("UNAVAILABLE");
 
         server.removeContext("/runtime/v1/admission");
         reply("/runtime/v1/admission", 422, "{}");

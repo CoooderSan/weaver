@@ -54,7 +54,7 @@ public interface LockfileRepository {
     void upsertState(LockState state);
 
     /**
-     * 按 digest 记住并集 YAML；相同 digest 忽略后写
+     * 按 digest 记住并集 YAML；保留原文及首次修复的序列化文本
      *
      * @param stateDigest 状态 digest；不可空
      * @param content YAML；不可空

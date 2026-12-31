@@ -17,6 +17,18 @@ class LockfileRequestReaderTest {
     private final LockfileRequestReader reader = new LockfileRequestReader();
 
     @Test
+    void optionalFailureCounterIsBounded() {
+        String body = """
+                {"stateDigest":"%s","buildStatus":"failed","failureCode":"BUILD_FAILED","expectedAttempts":%s}
+                """;
+        org.assertj.core.api.Assertions.assertThat(reader.readBuild(json(body.formatted(DIGEST, "0")))
+                .expectedAttempts()).isZero();
+        for (String invalid : java.util.List.of("-1", "2147483647", "false", "null", "1.5")) {
+            assertInvalidBuild(body.formatted(DIGEST, invalid));
+        }
+    }
+
+    @Test
     void buildRejectsBadDigestReadyFailureMixAndFailedImage() {
         assertInvalidBuild("{\"stateDigest\":\"sha256:short\",\"buildStatus\":\"ready\",\"imageRef\":\""
                 + LockfileFixtures.imageRef('a') + "\"}");

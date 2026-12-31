@@ -75,7 +75,7 @@ final class LockfileRepositoryStub implements LockfileRepository {
 
     @Override
     public void upsertSnapshot(String stateDigest, String content, Instant now) {
-        snapshots.putIfAbsent(stateDigest, content);
+        snapshots.put(stateDigest, content);
     }
 
     @Override

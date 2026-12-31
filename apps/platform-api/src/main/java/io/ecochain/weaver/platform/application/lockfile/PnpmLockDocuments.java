@@ -166,7 +166,9 @@ public final class PnpmLockDocuments {
         YAMLFactory factory = YAMLFactory.builder()
                 .loaderOptions(loader)
                 .disable(YAMLGenerator.Feature.WRITE_DOC_START_MARKER)
+                // pnpm v9 requires textual lockfileVersion, including after parsing the emitted YAML.
                 .enable(YAMLGenerator.Feature.MINIMIZE_QUOTES)
+                .enable(YAMLGenerator.Feature.ALWAYS_QUOTE_NUMBERS_AS_STRINGS)
                 .disable(YAMLGenerator.Feature.SPLIT_LINES)
                 .build();
         return YAMLMapper.builder(factory)

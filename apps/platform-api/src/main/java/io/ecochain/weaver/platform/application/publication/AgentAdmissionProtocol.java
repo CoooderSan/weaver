@@ -115,7 +115,7 @@ public final class AgentAdmissionProtocol {
                 && manifest.path("runtimeReleaseDigest").asText().equals(code)
                 && manifest.path("compositionId").asText().equals(composition));
         JsonNode document = WeaverCanonicalJson.parse(documentText);
-        fields(document, "schemaVersion", "kind", "runtimeReleaseDigest", "compositionId", "prompt", "tools", "inputSchema", "outputSchema");
+        CodeArtifact.documentShape(document);
         version(document.get("schemaVersion"));
         require(document.path("kind").asText().equals("agent-data")
                 && document.path("runtimeReleaseDigest").asText().equals(code)
@@ -170,7 +170,7 @@ public final class AgentAdmissionProtocol {
 
     /** Reuse the same bounded Agent grammar for publication and Host admission. */
     public static void definition(JsonNode definition) {
-        fields(definition, "prompt", "tools", "inputSchema", "outputSchema");
+        CodeArtifact.definitionShape(definition);
         require(!string(definition.get("prompt"), 64000).matches("[\\s\\p{Zs}\\u2028\\u2029\\uFEFF]*"));
         tools(definition.get("tools"), true);
         schema(definition.get("inputSchema"), 0);
@@ -186,7 +186,9 @@ public final class AgentAdmissionProtocol {
         String code = digest(string(approval.get("runtimeReleaseDigest"), 71));
         String composition = identifier(approval.get("compositionId"));
         artifact(value, code, composition, documentText);
-        Set<String> selected = tools(WeaverCanonicalJson.parse(documentText).get("tools"), true);
+        JsonNode document = WeaverCanonicalJson.parse(documentText);
+        CodeArtifact.requireCompatible(document, approval);
+        Set<String> selected = tools(document.get("tools"), true);
         require(tools(approval.get("tools"), false).containsAll(selected)
                 && selected.containsAll(tools(approval.get("requiredTools"), false)));
     }
@@ -238,10 +240,14 @@ public final class AgentAdmissionProtocol {
     }
 
     public static JsonNode receipt(JsonNode response, JsonNode bundle) {
-        fields(response, "schemaVersion", "runtimeId", "deploymentRevisionId", "agentVersionId", "artifact",
-                "runtimeReleaseDigest", "compositionId", "policy", "requestDigest", "hostStateLineageId", "admittedAt");
+        require(response != null && response.isObject());
         ObjectNode expected = ((ObjectNode) bundle).deepCopy();
-        expected.remove("artifactDocumentCanonical");
+        JsonNode document = WeaverCanonicalJson.parse(string(expected.remove("artifactDocumentCanonical"),
+                WeaverCanonicalJson.MAX_BYTES));
+        // A legacy host can echo requestDigest without understanding or loading the extension.
+        if (document.has(CodeArtifact.FIELD)) {
+            expected.set("codeArtifactDigest", document.get(CodeArtifact.FIELD).get("digest"));
+        }
         expected.set("hostStateLineageId", expected.remove("expectedHostStateLineageId"));
         String time = string(response.get("admittedAt"), 24);
         require(time.matches("[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{3}Z")
@@ -265,8 +271,16 @@ public final class AgentAdmissionProtocol {
         String previousComposition = null;
         for (JsonNode composition : compositions) {
             boolean prebuiltOnly = false;
+            if (composition.has(CodeArtifact.TARGET)) {
+                CodeArtifact.target(composition.get(CodeArtifact.TARGET));
+                CodeArtifact.approvedDigests(composition);
+                require(composition.path("publicationMode").asText().equals("declarative"));
+            }
             if (composition.has("publicationMode")) {
-                fields(composition, "runtimeReleaseDigest", "compositionId", "tools", "requiredTools", "policies", "publicationMode");
+                if (composition.has(CodeArtifact.TARGET)) {
+                    fields(composition, "runtimeReleaseDigest", "compositionId", "tools", "requiredTools",
+                            "policies", "publicationMode", CodeArtifact.TARGET, CodeArtifact.APPROVED);
+                } else fields(composition, "runtimeReleaseDigest", "compositionId", "tools", "requiredTools", "policies", "publicationMode");
                 String mode = string(composition.get("publicationMode"), 13);
                 require(mode.equals("prebuilt-only") || mode.equals("declarative"));
                 prebuiltOnly = mode.equals("prebuilt-only");

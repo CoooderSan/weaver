@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net/http"
 	"strings"
+	"time"
 
 	appsv1 "k8s.io/api/apps/v1"
 	batchv1 "k8s.io/api/batch/v1"
@@ -52,6 +53,8 @@ type Config struct {
 	RegistrySecret    string
 	RuntimeWorkdir    string
 	NpmRegistry       string
+	DrainToken        string
+	DrainTimeout      time.Duration
 }
 
 type Server struct {
@@ -80,27 +83,8 @@ func (s *Server) healthz(w http.ResponseWriter, _ *http.Request) {
 	_, _ = w.Write([]byte("ok\n"))
 }
 
-func (s *Server) lockChanged(w http.ResponseWriter, r *http.Request) {
-	var ev contract.LockChanged
-	if err := json.NewDecoder(r.Body).Decode(&ev); err != nil {
-		http.Error(w, "invalid json", http.StatusBadRequest)
-		return
-	}
-	if ev.Event != "" && ev.Event != contract.EventLockChanged {
-		http.Error(w, "event must be lock.changed", http.StatusBadRequest)
-		return
-	}
-	if !contract.ValidDigest(ev.StateDigest) {
-		http.Error(w, "stateDigest must be sha256:<64 hex>", http.StatusBadRequest)
-		return
-	}
-	jobName, created, err := s.ensureJob(r.Context(), ev.StateDigest)
-	if err != nil {
-		s.log.Error("ensure builder job", "err", err, "digest", ev.StateDigest)
-		http.Error(w, err.Error(), http.StatusInternalServerError)
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "job": jobName, "created": created})
+func (s *Server) lockChanged(w http.ResponseWriter, _ *http.Request) {
+	http.Error(w, "manual builds require POST /internal/v1/lockfiles/retry on Weaver", http.StatusGone)
 }
 
 func (s *Server) buildReport(w http.ResponseWriter, r *http.Request) {
@@ -113,40 +97,38 @@ func (s *Server) buildReport(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "stateDigest must be sha256:<64 hex>", http.StatusBadRequest)
 		return
 	}
-	if report.BuildStatus != contract.StatusOK && report.BuildStatus != contract.StatusReady {
-		s.log.Info("build not ok, skip roll", "status", report.BuildStatus, "digest", report.StateDigest)
-		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "rolled": false})
-		return
-	}
-	if report.ImageRef == "" {
-		http.Error(w, "imageRef required when buildStatus is ready", http.StatusBadRequest)
-		return
-	}
-	if err := s.pinRuntime(r.Context(), report.ImageRef); err != nil {
-		s.log.Error("pin runtime image", "err", err, "image", report.ImageRef)
-		http.Error(w, err.Error(), http.StatusInternalServerError)
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "rolled": true, "imageRef": report.ImageRef})
+	// Kept for old builders during rollout. Only the leader consuming an
+	// authoritative lock.updated event may change the runtime image.
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "rolled": false})
 }
 
-func (s *Server) ensureJob(ctx context.Context, digest string) (name string, created bool, err error) {
-	name = JobName(digest)
+func (s *Server) ensureAttempt(ctx context.Context, digest string, attempt int) (name string, created bool, err error) {
+	name = attemptName(digest, attempt)
+	return s.createAttempt(ctx, name, digest, attempt)
+}
+
+func attemptName(digest string, attempt int) string {
+	name := JobName(digest)
+	// The failed builder can report before its Job is marked failed. Use a
+	// distinct idempotent name per control-plane attempt to avoid losing retries.
+	if attempt > 0 {
+		name = fmt.Sprintf("%s-r%d", name, attempt)
+	}
+	return name
+}
+
+func (s *Server) createAttempt(ctx context.Context, name, digest string, attempt int) (string, bool, error) {
 	key := types.NamespacedName{Namespace: s.cfg.Namespace, Name: name}
 	var existing batchv1.Job
-	err = s.kube.Get(ctx, key, &existing)
+	err := s.kube.Get(ctx, key, &existing)
 	if err == nil {
-		if jobFailed(&existing) {
-			if delErr := s.kube.Delete(ctx, &existing); delErr != nil && !apierrors.IsNotFound(delErr) {
-				return name, false, delErr
-			}
-		} else {
-			return name, false, nil
-		}
+		return name, false, nil
 	} else if !apierrors.IsNotFound(err) {
 		return "", false, err
 	}
-	if err = s.kube.Create(ctx, s.builderJob(name, digest)); err != nil {
+	job := s.builderJob(name, digest)
+	job.Spec.Template.Spec.Containers[0].Env = append(job.Spec.Template.Spec.Containers[0].Env, corev1.EnvVar{Name: "WEAVER_BUILD_ATTEMPT", Value: fmt.Sprint(attempt)})
+	if err = s.kube.Create(ctx, job); err != nil {
 		if apierrors.IsAlreadyExists(err) {
 			return name, false, nil
 		}
@@ -157,6 +139,7 @@ func (s *Server) ensureJob(ctx context.Context, digest string) (name string, cre
 
 func (s *Server) builderJob(name, digest string) *batchv1.Job {
 	var backoff int32
+	deadline := int64(3600)
 	uid := builderUID
 	seccomp := corev1.SeccompProfileTypeUnconfined
 	apparmor := corev1.AppArmorProfileTypeUnconfined
@@ -192,7 +175,8 @@ func (s *Server) builderJob(name, digest string) *batchv1.Job {
 			Annotations: map[string]string{annDigest: digest},
 		},
 		Spec: batchv1.JobSpec{
-			BackoffLimit: &backoff,
+			BackoffLimit:          &backoff,
+			ActiveDeadlineSeconds: &deadline,
 			Template: corev1.PodTemplateSpec{
 				ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{labelBuilder: labelValue}},
 				Spec: corev1.PodSpec{
@@ -265,6 +249,14 @@ func (s *Server) pinRuntime(ctx context.Context, imageRef string) error {
 	if err := s.kube.Get(ctx, types.NamespacedName{Namespace: s.cfg.Namespace, Name: s.cfg.RuntimeDeployment}, &dep); err != nil {
 		return err
 	}
+	for i, container := range dep.Spec.Template.Spec.Containers {
+		if (s.cfg.RuntimeContainer == "" && i == 0) || container.Name == s.cfg.RuntimeContainer {
+			if container.Image == imageRef {
+				return nil
+			}
+			break
+		}
+	}
 	if !setContainerImage(&dep, s.cfg.RuntimeContainer, imageRef) {
 		return fmt.Errorf("deployment %s has no container %q", s.cfg.RuntimeDeployment, s.cfg.RuntimeContainer)
 	}
@@ -289,15 +281,6 @@ func setContainerImage(dep *appsv1.Deployment, name, image string) bool {
 		}
 	}
 	return false
-}
-
-func jobFailed(job *batchv1.Job) bool {
-	for _, c := range job.Status.Conditions {
-		if c.Type == batchv1.JobFailed && c.Status == corev1.ConditionTrue {
-			return true
-		}
-	}
-	return job.Status.Failed > 0
 }
 
 func JobName(digest string) string {

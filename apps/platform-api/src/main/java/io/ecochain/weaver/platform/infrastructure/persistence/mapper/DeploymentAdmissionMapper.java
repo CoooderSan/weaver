@@ -92,6 +92,9 @@ public interface DeploymentAdmissionMapper {
         """)
     @Options(useCache=false,flushCache=Options.FlushCachePolicy.TRUE)
     SelectedRevision selectedRevision(UUID id);
+    @Select("SELECT mcp_servers::text FROM deployment_revision_mcp_servers WHERE revision_id=#{id}")
+    String frozenServers(UUID id);
+
     @Select("SELECT status FROM deployment_admission_job WHERE revision_id=#{id} FOR UPDATE")
     @Options(useCache=false,flushCache=Options.FlushCachePolicy.TRUE)
     String lockStatus(UUID id);

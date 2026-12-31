@@ -1,3 +1,4 @@
+import assert from "node:assert/strict";
 /**
  * S2：副本 A 写入准入回执后，副本 B（不同 DATA_DIR）必须经平台投影读到同一 policy/回执
  */
@@ -86,7 +87,7 @@ function startHost(port) {
       WEAVER_DATA_DIR: mkdtempSync(join(tmpdir(), `pi-admit-${port}-`)),
       WEAVER_MODEL_MODE: "faux",
       WEAVER_RUNTIME_RELEASE_DIGEST: RELEASE,
-      WEAVER_COMPOSITION_ID: COMPOSITION,
+      WEAVER_COMPOSITION_ID: COMPOSITION, WEAVER_POLICY_ID: "smoke", WEAVER_POLICY_MAX_OUTPUT_TOKENS: "1024",
     },
     stdio: ["ignore", "pipe", "pipe"],
   });
@@ -132,6 +133,9 @@ try {
     requestDigest: "sha256:" + "d".repeat(64),
   };
 
+  const oversized = { ...bundle, policy: { ...bundle.policy, maxOutputTokens: 4096 } };
+  assert.equal((await fetch(`${a}/runtime/v1/admission`, { method: "POST", headers: auth,
+    body: JSON.stringify(oversized) })).status, 422);
   const admitted = await fetch(`${a}/runtime/v1/admission`, { method: "POST", headers: auth, body: JSON.stringify(bundle) });
   const receiptA = await admitted.json();
   if (admitted.status !== 200) throw new Error(`admission A failed: ${admitted.status}`);

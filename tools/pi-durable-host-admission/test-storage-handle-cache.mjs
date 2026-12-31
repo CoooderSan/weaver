@@ -42,6 +42,15 @@ try {
   const afterRelease = storageHandleCacheStats();
   assert.equal(afterRelease.size, 1, "release removes only the targeted conversation handle");
 
+  process.env.WEAVER_STORAGE_HANDLE_CACHE_MAX = "1";
+  const active = await openPgStorage(connection, { prefix, pin: true });
+  await openPgStorage(connection, { prefix: otherPrefix, pin: true });
+  assert.ok(storageHandleCacheStats().keys.includes(prefix));
+  assert.equal((await active.__weaverPool.query("select 1")).rowCount, 1);
+  await releasePgStorage(connection, { prefix: otherPrefix });
+  await releasePgStorage(connection, { prefix, keep: true });
+  assert.equal((await openPgStorage(connection, { prefix })).__weaverPool, active.__weaverPool);
+
   console.log(JSON.stringify({
     ok: true,
     s1PoolReuse: true,

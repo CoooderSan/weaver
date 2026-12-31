@@ -32,7 +32,6 @@ import java.util.Optional;
 @Service
 public class LockfileService {
     private static final Logger LOG = LoggerFactory.getLogger(LockfileService.class);
-    private static final int MAX_BUILD_ATTEMPTS = 3;
     private static final String RESOURCE_LOCKFILE = "lockfile";
 
     private final LockfileRepository lockfiles;
@@ -97,6 +96,18 @@ public class LockfileService {
                     command.sourceKind().wire(), command.sourceId(), command.version(),
                     command.contributionDigest(), merged.stateDigest(), true, false);
         }
+        // Re-activating an already built union after a historical rollback must not
+        // leave the target pending forever (the builder skips a known version).
+        var retained = lockfiles.findVersionByDigest(merged.stateDigest());
+        if (retained.isPresent()) {
+            var ready = retained.get();
+            lockfiles.upsertState(new LockState(ready.stateDigest(), ready.content(), LockQueueStatus.READY,
+                    ready.version(), 0, null, now));
+            lockfiles.insertEvent(LockEventType.UPDATED, ready.stateDigest(),
+                    payload(LockEventType.UPDATED, ready.stateDigest(), ready.version(), ready.imageRef(), now), now);
+            return new LockfileApi.ContributionResponse(command.sourceKind().wire(), command.sourceId(),
+                    command.version(), command.contributionDigest(), ready.stateDigest(), true, true);
+        }
         Long lastReady = current.map(LockState::lastReadyVersion).orElse(null);
         LockState next = new LockState(merged.stateDigest(), merged.yaml(), LockQueueStatus.PENDING,
                 lastReady, 0, null, now);
@@ -109,6 +120,32 @@ public class LockfileService {
         return new LockfileApi.ContributionResponse(
                 command.sourceKind().wire(), command.sourceId(), command.version(),
                 command.contributionDigest(), merged.stateDigest(), true, true);
+    }
+
+    /** Queue one operator-authorized attempt, retaining its counter across replays. */
+    @Transactional
+    public LockfileApi.LatestResponse retry(LockfileApi.RetryCommand command) {
+        lockfiles.lockExclusive();
+        LockState current = lockfiles.findState()
+                .orElseThrow(() -> new LockfileException(LockfileException.Kind.DIGEST_MISMATCH));
+        if (current.status() != LockQueueStatus.FAILED || !current.stateDigest().equals(command.stateDigest())
+                || current.buildAttempts() != command.expectedAttempts()
+                || current.buildAttempts() < LockfileApi.AUTO_BUILD_ATTEMPTS
+                || current.buildAttempts() == Integer.MAX_VALUE) {
+            throw new LockfileException(LockfileException.Kind.DIGEST_MISMATCH);
+        }
+        // Legacy snapshots can contain malformed YAML even when the semantic digest is unchanged.
+        PnpmLockMerge.Result merged = PnpmLockMerge.mergeContributions(lockfiles.listContributions());
+        if (lockfiles.findVersionByDigest(merged.stateDigest()).isPresent()) {
+            throw new LockfileException(LockfileException.Kind.DIGEST_MISMATCH);
+        }
+        Instant now = Instant.now(clock);
+        lockfiles.upsertSnapshot(merged.stateDigest(), merged.yaml(), now);
+        lockfiles.upsertState(new LockState(merged.stateDigest(), merged.yaml(), LockQueueStatus.PENDING,
+                current.lastReadyVersion(), current.buildAttempts(), null, now));
+        lockfiles.insertEvent(LockEventType.CHANGED, merged.stateDigest(),
+                payload(LockEventType.CHANGED, merged.stateDigest(), null, null, now), now);
+        return latest();
     }
 
     /**
@@ -194,7 +231,7 @@ public class LockfileService {
     }
 
     /**
-     * B1：序列发号并写入 ready；当前 digest 已漂移时只推进 lastReady 并补 lock.changed
+     * B1：序列发号并写入 ready；摘要漂移时只保留历史制品，仍待构建的目标补发 lock.changed
      *
      * @param callback 成功回传
      * @param snapshot 该 digest 的 YAML
@@ -208,20 +245,22 @@ public class LockfileService {
         long version = lockfiles.nextVersion();
         lockfiles.insertVersion(new LockReadyVersion(version, callback.stateDigest(), snapshot,
                 callback.imageRef(), now));
-        lockfiles.insertEvent(LockEventType.UPDATED, callback.stateDigest(),
-                payload(LockEventType.UPDATED, callback.stateDigest(), version, callback.imageRef(), now), now);
         if (matchesCurrent) {
+            lockfiles.insertEvent(LockEventType.UPDATED, callback.stateDigest(),
+                    payload(LockEventType.UPDATED, callback.stateDigest(), version, callback.imageRef(), now), now);
             LockState ready = current.ready(version, now);
             lockfiles.upsertState(ready);
             LOG.info("lockfile ready digest={} lockVersion={} imageRefPresent={}",
                     callback.stateDigest(), version, callback.imageRef() != null);
             return new LockfileApi.BuildResponse(version, callback.stateDigest(), LockQueueStatus.READY.wire());
         }
-        // T5：落 S1 ready，当前仍是 S2 pending，并再发 lock.changed(S2)
-        lockfiles.upsertState(current.driftReady(version, now));
-        lockfiles.insertEvent(LockEventType.CHANGED, current.stateDigest(),
-                payload(LockEventType.CHANGED, current.stateDigest(), null, null, now), now);
-        LOG.info("lockfile drift ready digest={} lockVersion={} currentDigest={}",
+        // An obsolete build is history only. Never reopen READY, reset a newer retry
+        // budget, or move the deployment pointer based on the order of callbacks.
+        if (current.status() == LockQueueStatus.PENDING) {
+            lockfiles.insertEvent(LockEventType.CHANGED, current.stateDigest(),
+                    payload(LockEventType.CHANGED, current.stateDigest(), null, null, now), now);
+        }
+        LOG.info("historical lockfile build digest={} lockVersion={} currentDigest={}",
                 callback.stateDigest(), version, current.stateDigest());
         return new LockfileApi.BuildResponse(version, callback.stateDigest(), LockQueueStatus.READY.wire());
     }
@@ -237,19 +276,21 @@ public class LockfileService {
      */
     private LockfileApi.BuildResponse persistFailed(LockfileApi.BuildCallback callback, LockState current,
                                                     boolean matchesCurrent, Instant now) {
-        if (!matchesCurrent) {
+        if (!matchesCurrent || (callback.expectedAttempts() != null
+                && callback.expectedAttempts() != current.buildAttempts())) {
             LOG.info("lockfile stale digest failed digest={} failureCode={} currentDigest={}",
                     callback.stateDigest(), callback.failureCode().wire(), current.stateDigest());
             return new LockfileApi.BuildResponse(null, callback.stateDigest(), LockQueueStatus.FAILED.wire());
         }
         // 超限后的重复回传保持 failed，不再累加；未超限的再次失败视为新的一次构建尝试
-        if (current.status() == LockQueueStatus.FAILED && current.buildAttempts() >= MAX_BUILD_ATTEMPTS) {
+        if (current.buildAttempts() >= LockfileApi.AUTO_BUILD_ATTEMPTS
+                && (current.status() != LockQueueStatus.PENDING || callback.expectedAttempts() == null)) {
             return new LockfileApi.BuildResponse(null, current.stateDigest(), LockQueueStatus.FAILED.wire());
         }
         int attempts = current.buildAttempts() + 1;
         LockState failed = current.failed(attempts, callback.failureCode(), now);
         lockfiles.upsertState(failed);
-        if (attempts < MAX_BUILD_ATTEMPTS) {
+        if (attempts < LockfileApi.AUTO_BUILD_ATTEMPTS) {
             lockfiles.insertEvent(LockEventType.CHANGED, current.stateDigest(),
                     payload(LockEventType.CHANGED, current.stateDigest(), null, null, now), now);
             LOG.info("lockfile build failed digest={} failureCode={} attempts={}",

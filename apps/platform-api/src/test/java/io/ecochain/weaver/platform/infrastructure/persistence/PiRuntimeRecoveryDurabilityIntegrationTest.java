@@ -324,6 +324,18 @@ class PiRuntimeRecoveryDurabilityIntegrationTest {
                 """, Integer.class, runId, runId, runId)).isZero();
     }
 
+    @Test
+    void onlyExplicitReleaseAllowsANewRunFenceToDispatchAgain() {
+        UUID runId = dispatchingRun();
+        var first = capability(runId);
+        assertThat(admission.acquire(runtime, runId, 2)).isEmpty();
+        admission.settle(first, RuntimeAdmissionGate.Settlement.RETRY_BEFORE_SIDE_EFFECT);
+        assertThat(runs.claimDispatchable(runId, "retry-owner", Duration.ofSeconds(30), OBSERVED.plusSeconds(31))).isPresent();
+        assertThat(admission.acquire(runtime, runId, 2).orElseThrow().dispatchPermitted()).isTrue();
+        assertThat(admission.acquire(runtime, runId, 2).orElseThrow().dispatchPermitted()).isFalse();
+        assertThat(admission.acquire(runtime, runId, 3)).isEmpty();
+    }
+
     private UUID dispatchingRun() {
         UUID runId = dispatchingRunWithoutCapability();
         assertThat(admission.acquire(runtime, runId, 1)).isPresent();

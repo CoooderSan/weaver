@@ -15,6 +15,16 @@ types must be generated from or validated against these versioned schemas.
 Provider SDK types and Agent-specific business fields belong behind the Runtime
 Adapter boundary and must not be added to these contracts.
 
+## Run submission during rollout
+
+A Host may answer a temporary pre-acceptance refusal with HTTP 503 and exactly
+one `X-Weaver-Run-Not-Accepted` header equal to the submitted runId. The control
+plane releases this attempt only on a single body publication with no previously
+bound execution. A missing or mismatched header, ambiguous transport failure or
+internal HTTP replay keeps the existing recovery fence. Proxies must not synthesize
+the acknowledgement or retry a POST upstream. This does not settle any prior
+unknown dispatch and does not apply to cancellation or admission requests.
+
 ## Read projections
 
 `GET /api/v1/runs` returns `RunCollection` with payload-free `RunSummary`
@@ -73,6 +83,40 @@ state 503. Management errors use fixed RFC 9457 Problem fields. OpenAPI records
 the 4 MiB and total body-deadline/framing constraints. Transport support alone
 does not establish publication persistence, admission-job fencing, READY gating
 or either completed UI onboarding path.
+
+## Optional independent Node artifacts
+
+For an opted-in Host, `source.definition.codeArtifact` is an exact descriptor in the
+canonical Agent document. Use the SDK output directly. The document digest still
+identifies the complete Agent data. The descriptor's `digest` identifies the
+downloaded JSON bytes, and `manifestDigest` identifies the verified file manifest.
+The approved composition pins `runtimeReleaseDigest` independently. Neither
+download locations nor authorization credentials are accepted from the document.
+
+1. Build with the target platform, Node ABI and Harness. Approve the resulting
+   bundle digest on every target Host before reading its catalog. A composition
+   opting in advertises `publicationMode: declarative`, `codeArtifactTarget` and
+   sorted, unique `approvedCodeArtifactDigests` (1–128). Approval changes change
+   the catalog digest. Use a fresh catalog for publishing and admission.
+2. Send the descriptor alongside prompt, tools and schemas. A malformed descriptor
+   is rejected at parse time (400). A mismatching target or missing approval
+   rejects publication (422). Supplied catalog drift conflicts (409). Existing
+   requests without the field retain their identity.
+3. The Host verifies and loads the approved bytes during deployment admission.
+   The canonical receipt must include `codeArtifactDigest` equal to the descriptor's
+   bundle digest for code-bearing documents only. A plain legacy receipt cannot
+   satisfy this check. Deployment and dispatch carry the same canonical document.
+   RunSubmit also carries `agent.codeArtifactDigest` for code-bearing documents
+   only. The Host must match this field to the document and admission receipt.
+   A Host that only accepts `agent.documentCanonical` rejects the new field.
+   Never retry by stripping it during a mixed-version rollout.
+4. The Run event `agent.artifact.loaded` records the actual loaded descriptor
+   and Host evidence. Read it from the existing Run events API. An absent event
+   is no proof of execution. Replays must retain the frozen deployment binding.
+
+For operators, [the read-only retention report](../../apps/platform-api/ops/code-artifact-retention.sql)
+groups live references by bundle across publications. External approvals, checkpoint
+pins and rollback windows still require independent checks before any cleanup.
 
 ## Immutable Agent publication
 

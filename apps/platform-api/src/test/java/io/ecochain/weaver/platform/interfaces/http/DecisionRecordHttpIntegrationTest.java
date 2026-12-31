@@ -179,7 +179,7 @@ class DecisionRecordHttpIntegrationTest {
         Flyway.configure().dataSource(dataSource).schemas(schema).locations("classpath:db/migration")
                 .target("39").load().migrate();
         var applied = Flyway.configure().dataSource(dataSource).schemas(schema)
-                .locations("classpath:db/migration").load().migrate();
+                .locations("classpath:db/migration").target("42").load().migrate();
         assertEquals(1, applied.migrationsExecuted);
         assertEquals("42", jdbc.queryForObject(
                 "select version from " + schema + ".flyway_schema_history order by installed_rank desc limit 1",

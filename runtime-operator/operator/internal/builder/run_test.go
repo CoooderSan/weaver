@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -16,11 +17,17 @@ import (
 const (
 	testDigest = "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 	testPushed = "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
-	testLock   = "lockfileVersion: '9.0'\n"
+	testLock   = "lockfileVersion: '9.0'\nimporters:\n  .:\n    dependencies:\n      foo: {specifier: 1.0.0, version: 1.0.0}\n"
 	testRT     = "rt-1"
 )
 
 func TestRunBuildsAndReports(t *testing.T) {
+	for _, attempt := range []int{0, 3} {
+		t.Run(strconv.Itoa(attempt), func(t *testing.T) { runBuildAndReport(t, attempt) })
+	}
+}
+
+func runBuildAndReport(t *testing.T, attempt int) {
 	var gotAuth, gotRuntime, gotWeaver, gotReport string
 	weaver := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		gotAuth = r.Header.Get("Authorization")
@@ -29,7 +36,7 @@ func TestRunBuildsAndReports(t *testing.T) {
 		case r.Method == http.MethodGet && r.URL.Path == "/internal/v1/lockfiles/latest":
 			_ = json.NewEncoder(w).Encode(contract.LockfileLatest{
 				StateDigest: testDigest,
-				Content:     testLock,
+				Content:     testLock, Status: "pending", BuildAttempts: attempt,
 			})
 		case r.Method == http.MethodPost && r.URL.Path == "/internal/v1/lockfiles/builds":
 			body, _ := io.ReadAll(r.Body)
@@ -54,6 +61,7 @@ func TestRunBuildsAndReports(t *testing.T) {
 
 	ws := t.TempDir()
 	cfg := testCfg(t, weaver.URL, op.URL, ws, fakeBuildctl(t, ws, true, false, testPushed))
+	cfg.ExpectedAttempts = &attempt
 	if err := Run(t.Context(), cfg, nil); err != nil {
 		t.Fatal(err)
 	}
@@ -74,7 +82,11 @@ func TestRunBuildsAndReports(t *testing.T) {
 	if strings.Contains(string(df), "syntax=docker/dockerfile") {
 		t.Fatalf("dockerfile must not pull docker.io frontend:\n%s", df)
 	}
-	if !strings.Contains(string(df), "FROM registry.example/base:dev AS install") || !strings.Contains(string(df), "rm -rf node_modules") || !strings.Contains(string(df), "corepack pnpm install --frozen-lockfile") {
+	install, final, ok := strings.Cut(string(df), "\nFROM registry.example/base:dev\n")
+	if !ok || !strings.Contains(install, "USER node\nWORKDIR /tmp/weaver-install") ||
+		!strings.Contains(install, "corepack pnpm install --frozen-lockfile") ||
+		!strings.Contains(final, "USER root\nWORKDIR /app\nRUN rm -rf node_modules") ||
+		!strings.HasSuffix(final, "/tmp/weaver-install/node_modules ./node_modules\nUSER node\n") {
 		t.Fatalf("dockerfile:\n%s", df)
 	}
 	if !strings.Contains(string(df), "--config.dangerouslyAllowAllBuilds=true") || !strings.Contains(string(df), "--config.minimumReleaseAge=0") {
@@ -90,12 +102,46 @@ func TestRunBuildsAndReports(t *testing.T) {
 	if weaverRep.BuildStatus != contract.StatusReady || !strings.HasSuffix(weaverRep.ImageRef, "@"+testPushed) {
 		t.Fatalf("weaver report %+v", weaverRep)
 	}
-	var rep contract.BuildReport
-	if err := json.Unmarshal([]byte(gotReport), &rep); err != nil {
-		t.Fatal(err)
+	if gotReport != "" {
+		t.Fatalf("builder bypassed the release decision: %s", gotReport)
 	}
-	if rep.BuildStatus != contract.StatusOK || !strings.HasSuffix(rep.ImageRef, "@"+testPushed) {
-		t.Fatalf("operator report %+v", rep)
+}
+
+func TestRunRejectsExhaustedDigestWithoutAuthorization(t *testing.T) {
+	weaver := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet {
+			t.Errorf("unexpected callback %s", r.URL.Path)
+		}
+		_ = json.NewEncoder(w).Encode(contract.LockfileLatest{
+			StateDigest: testDigest, Content: testLock, Status: contract.StatusFailed, BuildAttempts: 3,
+		})
+	}))
+	defer weaver.Close()
+	ws := t.TempDir()
+	cfg := testCfg(t, weaver.URL, "", ws, fakeBuildctl(t, ws, false, false, ""))
+	for _, attempt := range []int{0, 3} {
+		cfg.ExpectedAttempts = &attempt
+		if err := Run(t.Context(), cfg, nil); err == nil || !strings.Contains(err.Error(), "retry not authorized") {
+			t.Fatalf("attempt=%d err=%v", attempt, err)
+		}
+	}
+}
+
+func TestRunSkipsReadyDigest(t *testing.T) {
+	version := int64(2)
+	weaver := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet {
+			t.Error("unexpected build report")
+		}
+		_ = json.NewEncoder(w).Encode(contract.LockfileLatest{
+			StateDigest: testDigest, Content: testLock, Status: contract.StatusReady, LockVersion: &version,
+		})
+	}))
+	defer weaver.Close()
+	ws := t.TempDir()
+	cfg := testCfg(t, weaver.URL, "", ws, fakeBuildctl(t, ws, false, false, ""))
+	if err := Run(t.Context(), cfg, nil); err != nil {
+		t.Fatal(err)
 	}
 }
 

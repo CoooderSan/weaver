@@ -19,6 +19,11 @@ import (
 
 func TestLockPollerChangedCreatesJob(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/internal/v1/lockfiles/latest" {
+			latest := contract.LockfileLatest{StateDigest: digest, Status: "pending"}
+			_ = json.NewEncoder(w).Encode(latest)
+			return
+		}
 		if r.URL.Path != "/internal/v1/lockfiles/events" {
 			http.NotFound(w, r)
 			return
@@ -47,12 +52,18 @@ func TestLockPollerChangedCreatesJob(t *testing.T) {
 
 func TestLockPollerUpdatedPinsImage(t *testing.T) {
 	image := "registry.example/weaver-runtime@" + digest
+	version := int64(3)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/internal/v1/lockfiles/latest" {
+			latest := contract.LockfileLatest{StateDigest: digest, Status: "ready", LockVersion: &version}
+			_ = json.NewEncoder(w).Encode(latest)
+			return
+		}
 		_ = json.NewEncoder(w).Encode(contract.LockfileEventList{Items: []contract.LockfileEvent{{
 			ID:          9,
 			Event:       contract.EventLockUpdated,
 			StateDigest: digest,
-			ImageRef:    &image,
+			ImageRef:    &image, LockVersion: &version,
 		}}})
 	}))
 	defer srv.Close()
@@ -73,7 +84,7 @@ func TestLockPollerAdvancesCursor(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		got := r.URL.Query().Get("after")
 		after = append(after, got)
-		if got == "0" {
+		if got == "0" || got == "4" {
 			_ = json.NewEncoder(w).Encode(contract.LockfileEventList{Items: []contract.LockfileEvent{{
 				ID: 5, Event: "noop",
 			}}})
@@ -89,7 +100,7 @@ func TestLockPollerAdvancesCursor(t *testing.T) {
 	if p.after != 5 {
 		t.Fatalf("after cursor=%d", p.after)
 	}
-	if len(after) != 3 || after[0] != "0" || after[1] != "5" || after[2] != "0" {
+	if len(after) != 3 || after[0] != "0" || after[1] != "5" || after[2] != "4" {
 		t.Fatalf("after=%v", after)
 	}
 }
@@ -97,11 +108,17 @@ func TestLockPollerAdvancesCursor(t *testing.T) {
 func TestLockPollerPinsLastUpdatedInBatch(t *testing.T) {
 	old := "registry.example/weaver-runtime@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
 	latest := "registry.example/weaver-runtime@" + digest
+	version := int64(3)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/internal/v1/lockfiles/latest" {
+			latest := contract.LockfileLatest{StateDigest: digest, Status: "ready", LockVersion: &version}
+			_ = json.NewEncoder(w).Encode(latest)
+			return
+		}
 		_ = json.NewEncoder(w).Encode(contract.LockfileEventList{Items: []contract.LockfileEvent{
 			{ID: 4, Event: contract.EventLockUpdated, ImageRef: &old},
 			{ID: 7, Event: contract.EventLockUpdated, ImageRef: &old},
-			{ID: 9, Event: contract.EventLockUpdated, ImageRef: &latest},
+			{ID: 9, Event: contract.EventLockUpdated, StateDigest: digest, LockVersion: &version, ImageRef: &latest},
 		}})
 	}))
 	defer srv.Close()
@@ -124,8 +141,13 @@ func TestLockPollerPinsLastUpdatedInBatch(t *testing.T) {
 
 func TestLockPollerResetsCursorAfterTruncate(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/internal/v1/lockfiles/latest" {
+			latest := contract.LockfileLatest{StateDigest: digest, Status: "pending"}
+			_ = json.NewEncoder(w).Encode(latest)
+			return
+		}
 		after := r.URL.Query().Get("after")
-		if after == "9" {
+		if after == "9" || after == "8" {
 			_ = json.NewEncoder(w).Encode(contract.LockfileEventList{})
 			return
 		}
@@ -163,7 +185,7 @@ func TestLockPollerKeepsCursorWhenIdle(t *testing.T) {
 			return
 		}
 		_ = json.NewEncoder(w).Encode(contract.LockfileEventList{Items: []contract.LockfileEvent{{
-			ID: 12, Event: "noop",
+			ID: 9, Event: "noop",
 		}}})
 	}))
 	defer srv.Close()
@@ -176,7 +198,7 @@ func TestLockPollerKeepsCursorWhenIdle(t *testing.T) {
 	if p.after != 9 {
 		t.Fatalf("after=%d", p.after)
 	}
-	if len(after) != 2 || after[0] != "9" || after[1] != "0" {
+	if len(after) != 2 || after[0] != "9" || after[1] != "8" {
 		t.Fatalf("after=%v", after)
 	}
 	var list batchv1.JobList
@@ -198,5 +220,91 @@ func TestNextPollDelay(t *testing.T) {
 	}
 	if got := nextPollDelay(errors.New("403"), max, min, max); got != max {
 		t.Fatalf("cap %s", got)
+	}
+}
+
+func TestReplayPagesCannotRollBackOrRebuildReadyTarget(t *testing.T) {
+	oldDigest := "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+	old, current := "registry.example/weaver-runtime@"+oldDigest, "registry.example/weaver-runtime@"+digest
+	version, late := int64(1), int64(2)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/internal/v1/lockfiles/latest" {
+			_ = json.NewEncoder(w).Encode(contract.LockfileLatest{StateDigest: digest, Status: "ready", LockVersion: &version})
+			return
+		}
+		var events []contract.LockfileEvent
+		switch r.URL.Query().Get("after") {
+		case "0":
+			for id := int64(1); id <= 1000; id++ {
+				events = append(events, contract.LockfileEvent{ID: id, Event: contract.EventLockChanged, StateDigest: digest})
+			}
+		case "1000":
+			events = []contract.LockfileEvent{
+				{ID: 1001, Event: contract.EventLockUpdated, StateDigest: digest, LockVersion: &version, ImageRef: &current},
+				{ID: 1002, Event: contract.EventLockUpdated, StateDigest: oldDigest, LockVersion: &late, ImageRef: &old},
+			}
+		case "1002", "1003":
+			events = []contract.LockfileEvent{
+				{ID: 1004, Event: contract.EventLockUpdated, StateDigest: oldDigest, LockVersion: &late, ImageRef: &old},
+				{ID: 1005, Event: contract.EventLockUpdated, StateDigest: digest, LockVersion: &late, ImageRef: &old},
+			}
+		case "1004":
+			events = []contract.LockfileEvent{{ID: 1005, Event: contract.EventLockUpdated, StateDigest: digest, LockVersion: &late, ImageRef: &old}}
+		}
+		_ = json.NewEncoder(w).Encode(contract.LockfileEventList{Items: events})
+	}))
+	defer srv.Close()
+	s, k := testServer(t)
+	for restart := 0; restart < 2; restart++ {
+		p := &LockPoller{Server: s, Client: &weaver.Client{BaseURL: srv.URL, HTTP: srv.Client()}}
+		for _, want := range []int64{1000, 1002, 1005, 1005} {
+			if err := p.poll(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			if p.after != want {
+				t.Fatalf("cursor=%d want %d", p.after, want)
+			}
+			if want >= 1002 {
+				var d appsv1.Deployment
+				if err := k.Get(t.Context(), types.NamespacedName{Namespace: "weaver", Name: "weaver-runtime"}, &d); err != nil {
+					t.Fatal(err)
+				}
+				if got := d.Spec.Template.Spec.Containers[0].Image; got != current {
+					t.Fatalf("unexpected image %q", got)
+				}
+			}
+		}
+	}
+	var jobs batchv1.JobList
+	if err := k.List(t.Context(), &jobs); err != nil || len(jobs.Items) != 0 {
+		t.Fatalf("unexpected rebuild: %d %v", len(jobs.Items), err)
+	}
+}
+
+func TestRetryWhileOldJobStillRunningUsesAttemptIdentity(t *testing.T) {
+	s, k := testServer(t)
+	p := &LockPoller{Server: s}
+	events := []contract.LockfileEvent{{ID: 1, Event: contract.EventLockChanged, StateDigest: digest}}
+	for _, attempt := range []int{0, 1, 1, 2, 3} {
+		latest := contract.LockfileLatest{StateDigest: digest, Status: "failed", BuildAttempts: attempt}
+		if attempt == 0 {
+			latest.Status = "pending"
+		}
+		if err := p.applyLatest(t.Context(), events, latest); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var jobs batchv1.JobList
+	if err := k.List(t.Context(), &jobs); err != nil || len(jobs.Items) != 3 {
+		t.Fatalf("automatic count=%d error=%v", len(jobs.Items), err)
+	}
+	for _, attempt := range []int{3, 3, 4, 4} {
+		latest := contract.LockfileLatest{StateDigest: digest, Status: "pending", BuildAttempts: attempt}
+		if err := p.applyLatest(t.Context(), events, latest); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := k.List(t.Context(), &jobs); err != nil || len(jobs.Items) != 5 {
+		t.Fatalf("attempt count=%d error=%v", len(jobs.Items), err)
 	}
 }

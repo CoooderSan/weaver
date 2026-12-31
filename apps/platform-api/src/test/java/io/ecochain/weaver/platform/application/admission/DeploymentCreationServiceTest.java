@@ -180,7 +180,7 @@ class DeploymentCreationServiceTest {
     void mismatchedSourceIsRefused() {
         givenVersion(AGENT_DATA, "agent-data");
         when(admissions.source(versionId)).thenReturn(new DeploymentAdmissions.Source("{}", "sha256:" + "c".repeat(64),
-                runtimeId, "sha256:" + "d".repeat(64), UUID.randomUUID(), null));
+                runtimeId, "sha256:" + "d".repeat(64), UUID.randomUUID(), null, "declarative"));
         var configuration = policy("p", 1_000, 100);
         assertThatThrownBy(() -> service.create("d", versionId, runtimeId, configuration, null, "key"))
                 .isInstanceOf(DeploymentAdmissionException.class)

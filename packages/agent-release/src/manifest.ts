@@ -11,7 +11,7 @@ export interface ReleaseMetadata {
   schemaVersion: 1;
   compositionId: string;
   requiredCapabilities: string[];
-  compatibility: { nodeVersions: string[]; platforms: string[]; nodeModuleAbi: string };
+  compatibility: { nodeVersions: string[]; platforms: string[]; nodeModuleAbi: string; harnessVersion?: string };
 }
 export interface ReleaseManifest extends ReleaseMetadata { files: ReleaseFile[] }
 export interface RuntimePolicy {
@@ -38,7 +38,11 @@ function strings(value: unknown, pattern?: RegExp): string[] {
 export function normalizeMetadata(value: unknown): ReleaseMetadata {
   const record = object(value, ['schemaVersion', 'compositionId', 'requiredCapabilities', 'compatibility']);
   requireCondition(record.schemaVersion === 1, 'unsupported-schema');
-  const compatibility = object(record.compatibility, ['nodeVersions', 'platforms', 'nodeModuleAbi']);
+  const pinned = record.compatibility != null && Object.hasOwn(record.compatibility, 'harnessVersion');
+  const compatibility = object(record.compatibility, ['nodeVersions', 'platforms', 'nodeModuleAbi',
+    ...(pinned ? ['harnessVersion'] : [])]);
+  const version = pinned ? identifier(compatibility.harnessVersion) : undefined;
+  if (version !== undefined) requireCondition(/^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/.test(version), 'invalid-code-version');
   requireCondition(typeof compatibility.nodeModuleAbi === 'string' && /^[1-9][0-9]{0,5}$/.test(compatibility.nodeModuleAbi), 'invalid-abi');
   requireCondition(Array.isArray(record.requiredCapabilities), 'invalid-capabilities');
   return {
@@ -49,6 +53,7 @@ export function normalizeMetadata(value: unknown): ReleaseMetadata {
       nodeVersions: strings(compatibility.nodeVersions, /^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$/),
       platforms: strings(compatibility.platforms, /^(linux|darwin|win32)-(x64|arm64)$/),
       nodeModuleAbi: compatibility.nodeModuleAbi,
+      ...(version === undefined ? {} : { harnessVersion: version }),
     },
   };
 }

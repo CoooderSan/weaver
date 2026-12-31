@@ -203,17 +203,19 @@ public final class PnpmLockMerge {
         for (Map.Entry<String, List<String>> entry : versionsByName.entrySet()) {
             String name = entry.getKey();
             List<String> versions = entry.getValue();
-            if (versions.size() == 1) {
-                dependencies.set(name, depEntry(pin(versions.get(0)), versions.get(0)));
-                continue;
-            }
-            // 主名保留先登记的 version，其余用 pnpm alias 多版本共存
-            dependencies.set(name, depEntry(pin(versions.get(0)), versions.get(0)));
+            // pnpm aliases encode the package name in both the specifier and resolved reference.
+            String first = versions.get(0);
+            String firstPin = pin(first);
+            dependencies.set(name, depEntry(firstPin.contains("@") ? "npm:" + firstPin : firstPin, first));
             for (int index = 1; index < versions.size(); index++) {
                 String resolved = versions.get(index);
                 String pin = pin(resolved);
-                String alias = name + "__" + pin;
-                dependencies.set(alias, depEntry("npm:" + name + "@" + pin, resolved));
+                String alias = name + "__" + pin.substring(pin.lastIndexOf('@') + 1);
+                if (versionsByName.containsKey(alias) || dependencies.has(alias)) {
+                    throw new LockfileException(LockfileException.Kind.PACKAGE_CONFLICT);
+                }
+                String prefix = pin.contains("@") ? "" : name + "@";
+                dependencies.set(alias, depEntry("npm:" + prefix + pin, prefix + resolved));
             }
         }
         ObjectNode rootImporter = JsonNodeFactory.instance.objectNode();

@@ -50,7 +50,7 @@ public class MyBatisDeploymentAdmissions implements DeploymentAdmissions {
         var value=publications.stored(versionId);
         if(value==null) throw new DeploymentAdmissionException(SOURCE_MISMATCH);
         return new Source(value.documentCanonical(),value.artifactDigest(),value.runtimeId(),value.catalogDigest(),
-                value.hostStateLineageId(),value.runtimeInstalledAgentId());
+                value.hostStateLineageId(),value.runtimeInstalledAgentId(),value.sourceKind());
     }
     @Override public Optional<Deployment> replay(String principal,String key,String hash) {
         var command=mapper.command(principal,key);
@@ -109,6 +109,7 @@ public class MyBatisDeploymentAdmissions implements DeploymentAdmissions {
     }
     @Override @Transactional public boolean ready(Work work,JsonNode receipt) {
         JsonNode bundle=verifyAuthority(work.runtimeId(),work.endpoint(),work.canonical());
+        requireMountedTools(bundle, mapper.frozenServers(work.revisionId()));
         try { AgentAdmissionProtocol.receipt(receipt,bundle); }
         catch(IllegalArgumentException invalid) { throw new DeploymentAdmissionException(STATE_INTEGRITY); }
         return mapper.finish(work,"READY",null,WeaverCanonicalJson.serialize(receipt),null)==1;
@@ -140,6 +141,7 @@ public class MyBatisDeploymentAdmissions implements DeploymentAdmissions {
                 throw new DeploymentAdmissionException(NOT_READY);
             state=mapper.state(deploymentId);
             JsonNode bundle=verifyAuthority(state.runtimeId(),state.endpoint(),state.bundleCanonical());
+            requireMountedTools(bundle, mapper.frozenServers(selected));
             try { AgentAdmissionProtocol.receipt(AgentAdmissionProtocol.readJson(state.receiptCanonical()),bundle); }
             catch(RuntimeException invalid) { throw new DeploymentAdmissionException(STATE_INTEGRITY); }
         }
@@ -160,6 +162,24 @@ public class MyBatisDeploymentAdmissions implements DeploymentAdmissions {
     }
 
 
+    private static void requireMountedTools(JsonNode bundle, String servers) {
+        JsonNode document = WeaverCanonicalJson.parse(bundle.path("artifactDocumentCanonical").asText());
+        if (!document.has("codeArtifact")) return;
+        var providers = new java.util.HashMap<String,Integer>();
+        if (servers != null) {
+            for (JsonNode server : AgentAdmissionProtocol.readJson(servers)) {
+                for (JsonNode tool : server.path("toolAllowlist")) {
+                    providers.merge("mcp__" + server.path("id").asText() + "__" + tool.asText(), 1, Integer::sum);
+                }
+            }
+        }
+        for (JsonNode tool : document.path("tools")) {
+            String name = tool.asText();
+            if (name.startsWith("mcp__") && providers.getOrDefault(name, 0) != 1)
+                throw new DeploymentAdmissionException(HOST_NOT_APPROVED);
+        }
+    }
+
     private JsonNode verifyAuthority(UUID runtimeId,String endpoint,String canonical) {
         JsonNode bundle=verifiedStoredBundle(runtimeId,canonical);
         try {
@@ -167,7 +187,11 @@ public class MyBatisDeploymentAdmissions implements DeploymentAdmissions {
             if(!endpoint.equals(binding.endpoint().toString())
                     ||!bundle.path("expectedHostStateLineageId").asText().equals(binding.lineageId().toString())
                     ||!binding.codeDigests().contains(bundle.path("runtimeReleaseDigest").asText())) throw new IllegalArgumentException();
+            binding.requireCurrentApproval(runtimeId, bundle);
             return bundle;
+        } catch(AgentAdmissionException failure) {
+            throw new DeploymentAdmissionException(failure.kind() == AgentAdmissionException.Kind.UNAVAILABLE
+                    ? HOST_UNAVAILABLE : HOST_NOT_APPROVED);
         } catch(RuntimeException invalid) { throw new DeploymentAdmissionException(HOST_NOT_APPROVED); }
     }
     private JsonNode verifiedStoredBundle(UUID runtimeId,String canonical) {

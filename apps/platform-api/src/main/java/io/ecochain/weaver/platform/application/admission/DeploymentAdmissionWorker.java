@@ -48,7 +48,7 @@ public class DeploymentAdmissionWorker {
             }
             AgentAdmissionProtocol.receipt(receipt,bundle);
             boolean admitted=admissions.ready(work,receipt);
-            recordReleaseReadiness(bundle,receipt);
+            if (admitted) recordReleaseReadiness(bundle,receipt);
             return outcome(admitted);
         } catch(AgentAdmissionException failure) {
             return outcome(switch(failure.kind()) {
@@ -58,7 +58,13 @@ public class DeploymentAdmissionWorker {
                 case INVALID_RESPONSE -> admissions.failed(work,"UNKNOWN","host-invalid-response",null);
                 default -> admissions.failed(work,"UNKNOWN","host-unavailable",work.attempts()>=5?null:Math.min(300,1<<work.attempts()));
             });
-        } catch(DeploymentAdmissionException|IllegalArgumentException failure) {
+        } catch(DeploymentAdmissionException failure) {
+            if (failure.kind() == DeploymentAdmissionException.Kind.HOST_NOT_APPROVED)
+                return outcome(admissions.failed(work, "REJECTED", "host-not-approved", null));
+            if (failure.kind() == DeploymentAdmissionException.Kind.HOST_UNAVAILABLE)
+                return outcome(admissions.failed(work, "UNKNOWN", "host-unavailable", work.attempts() >= 5 ? null : 1 << work.attempts()));
+            return outcome(admissions.failed(work,"UNKNOWN","state-integrity",null));
+        } catch(IllegalArgumentException failure) {
             return outcome(admissions.failed(work,"UNKNOWN","state-integrity",null));
         }
     }

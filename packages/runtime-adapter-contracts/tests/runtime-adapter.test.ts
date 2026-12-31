@@ -13,6 +13,8 @@ import {
   RevisionAdmissionArtifactSchema,
   RevisionAdmissionBundleSchema,
   RevisionAdmissionReceiptSchema,
+  CodeArtifactTargetSchema,
+  RuntimeAgentCompositionBaseSchema,
   RuntimeAgentCompositionSchema,
   RuntimePrebuiltAgentSchema,
   RuntimeAgentCatalogSchema,
@@ -78,6 +80,8 @@ describe('generated Runtime Adapter contract', () => {
       RevisionAdmissionArtifactSchema,
       RevisionAdmissionBundleSchema,
       RevisionAdmissionReceiptSchema,
+      CodeArtifactTargetSchema,
+      RuntimeAgentCompositionBaseSchema,
       RuntimeAgentCompositionSchema,
       RuntimePrebuiltAgentSchema,
       RuntimeAgentCatalogSchema,
@@ -377,6 +381,12 @@ describe('generated Runtime Adapter contract', () => {
     };
 
     expect(RunSubmitSchema.parse(submit)).toEqual(submit);
+    const documentCanonical = JSON.stringify({ codeArtifact: { digest } });
+    const withCode = { ...submit, agent: { documentCanonical, codeArtifactDigest: digest } };
+    expect(RunSubmitSchema.parse(withCode)).toEqual(withCode);
+    expect(RunSubmitSchema.safeParse({ ...submit, agent: { documentCanonical, codeArtifactDigest: 'bad' } }).success).toBe(false);
+    const legacy = { ...submit, agent: { documentCanonical: '{}' } };
+    expect(RunSubmitSchema.parse(legacy)).toEqual(legacy);
     expect(RunAcceptedSchema.parse({ runId, sessionId: 'session-001', acceptedAt: timestamp })).toMatchObject({
       runId,
       sessionId: 'session-001',
@@ -541,6 +551,12 @@ describe('generated Runtime Adapter contract', () => {
     for (const term of forbiddenTerms) {
       expect(publicContract).not.toContain(term);
     }
+  });
+
+  it('documents a run-bound refusal on temporary unavailability', async () => {
+    const spec = parseYaml(await readFile(resolve(import.meta.dirname, '../../../contracts/platform/openapi.yaml'), 'utf8'));
+    const unavailable = spec.paths['/runtime/v1/runs'].post.responses['503'];
+    expect(unavailable.headers['X-Weaver-Run-Not-Accepted'].schema).toEqual({ type: 'string', format: 'uuid' });
   });
 
   it('separates user, Runtime, and Platform credentials in OpenAPI', async () => {

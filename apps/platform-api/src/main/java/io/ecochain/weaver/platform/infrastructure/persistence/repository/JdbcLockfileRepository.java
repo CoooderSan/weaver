@@ -114,16 +114,26 @@ public class JdbcLockfileRepository implements LockfileRepository {
 
     @Override
     public void upsertSnapshot(String stateDigest, String content, Instant now) {
-        jdbc.update("""
+        int inserted = jdbc.update("""
                 INSERT INTO lock_snapshot(state_digest, content, created_at)
                 VALUES (?,?,?)
                 ON CONFLICT (state_digest) DO NOTHING
                 """, stateDigest, content, at(now));
+        if (inserted == 0) {
+            jdbc.update("""
+                    INSERT INTO lock_snapshot_repair(state_digest, content, created_at)
+                    SELECT state_digest, ?, ? FROM lock_snapshot WHERE state_digest=? AND content<>?
+                    ON CONFLICT (state_digest) DO NOTHING
+                    """, content, at(now), stateDigest, content);
+        }
     }
 
     @Override
     public Optional<String> findSnapshot(String stateDigest) {
-        List<String> rows = jdbc.query("SELECT content FROM lock_snapshot WHERE state_digest=?",
+        List<String> rows = jdbc.query("""
+                SELECT COALESCE(r.content, s.content) FROM lock_snapshot s
+                LEFT JOIN lock_snapshot_repair r USING (state_digest) WHERE s.state_digest=?
+                """,
                 (rs, row) -> rs.getString(1), stateDigest);
         return rows.stream().findFirst();
     }

@@ -159,7 +159,8 @@ public class DeploymentCreationService {
             if(!source.lineageId().equals(binding.lineageId())) throw new DeploymentAdmissionException(SOURCE_MISMATCH);
             JsonNode catalog=AgentAdmissionProtocol.catalog(hosts.catalog(admission.runtimeId()),admission.runtimeId(),
                     binding.lineageId(),binding.codeDigests());
-            if(!source.catalogDigest().equals(catalog.path("catalogDigest").asText()))
+            // Only declarative documents can be revalidated independently of prebuilt inventory.
+            if (!"declarative".equals(source.sourceKind()) && !source.catalogDigest().equals(catalog.path("catalogDigest").asText()))
                 throw new DeploymentAdmissionException(CATALOG_STALE);
             JsonNode approval=findApproval(catalog,admission.manifest());
             AgentAdmissionProtocol.approvedArtifact(artifact,source.canonical(),approval);

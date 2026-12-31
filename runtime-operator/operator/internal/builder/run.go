@@ -1,18 +1,16 @@
 package builder
 
 import (
-	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
-	"io"
 	"log/slog"
 	"net/http"
 	"os"
 	"os/exec"
-	"path"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -28,6 +26,7 @@ const (
 )
 
 type Config struct {
+	ExpectedAttempts *int
 	WeaverBaseURL    string
 	WeaverToken      string
 	WeaverRuntimeID  string
@@ -64,6 +63,13 @@ func ConfigFromEnv() (Config, error) {
 		RegistryHost:     os.Getenv("REGISTRY_HOST"),
 		NpmRegistry:      os.Getenv("NPM_REGISTRY"),
 	}
+	if v := os.Getenv("WEAVER_BUILD_ATTEMPT"); v != "" {
+		i, err := strconv.Atoi(v)
+		if err != nil || !contract.ValidAttempt(i) {
+			return Config{}, fmt.Errorf("invalid WEAVER_BUILD_ATTEMPT")
+		}
+		cfg.ExpectedAttempts = &i
+	}
 	for _, pair := range []struct{ name, value string }{
 		{"WEAVER_BASE_URL", cfg.WeaverBaseURL},
 		{"WEAVER_TOKEN", cfg.WeaverToken},
@@ -71,7 +77,6 @@ func ConfigFromEnv() (Config, error) {
 		{"STATE_DIGEST", cfg.StateDigest},
 		{"RUNTIME_IMAGE", cfg.RuntimeImage},
 		{"RUNTIME_BASE_IMAGE", cfg.RuntimeBaseImage},
-		{"OPERATOR_URL", cfg.OperatorURL},
 	} {
 		if pair.value == "" {
 			return Config{}, fmt.Errorf("missing %s", pair.name)
@@ -137,10 +142,25 @@ func (b *runner) run(ctx context.Context) error {
 		b.log.Info("latest digest differs, skip", "job", b.cfg.StateDigest, "latest", latest.StateDigest)
 		return nil
 	}
+	if latest.LockVersion != nil || latest.Status == contract.StatusReady {
+		b.log.Info("digest already built, skip", "digest", latest.StateDigest)
+		return nil
+	}
+	if !contract.ValidAttempt(latest.BuildAttempts) || (latest.BuildAttempts >= contract.MaxBuildAttempts &&
+		(latest.Status != "pending" || b.cfg.ExpectedAttempts == nil || *b.cfg.ExpectedAttempts != latest.BuildAttempts)) {
+		return fmt.Errorf("build retry not authorized for attempt %d", latest.BuildAttempts)
+	}
+	if b.cfg.ExpectedAttempts != nil && *b.cfg.ExpectedAttempts != latest.BuildAttempts {
+		b.log.Info("stale build attempt, skip", "attempt", *b.cfg.ExpectedAttempts, "latest", latest.BuildAttempts)
+		return nil
+	}
 	if latest.Content == "" {
 		return b.fail(ctx, contract.StatusBuildFailed, fmt.Errorf("lockfile content is empty"))
 	}
 	if err := os.MkdirAll(b.cfg.Workspace, 0o755); err != nil {
+		return b.fail(ctx, contract.StatusBuildFailed, err)
+	}
+	if err := writeDependencies(b.cfg.Workspace, latest.Content); err != nil {
 		return b.fail(ctx, contract.StatusBuildFailed, err)
 	}
 	if err := os.WriteFile(filepath.Join(b.cfg.Workspace, lockfileName), []byte(latest.Content), 0o644); err != nil {
@@ -172,54 +192,20 @@ func (b *runner) run(ctx context.Context) error {
 	}); err != nil {
 		return err
 	}
-	if err := b.reportOperator(ctx, contract.BuildReport{
-		StateDigest: b.cfg.StateDigest,
-		ImageRef:    imageRef,
-		BuildStatus: contract.StatusOK,
-	}); err != nil {
-		b.log.Error("operator report failed", "err", err)
-	}
 	b.log.Info("build ok", "image", imageRef)
 	return nil
 }
 
 func (b *runner) fail(ctx context.Context, status string, cause error) error {
 	if reportErr := b.weaver.ReportBuild(ctx, contract.LockfileBuildRequest{
-		StateDigest: b.cfg.StateDigest,
-		BuildStatus: contract.StatusFailed,
-		FailureCode: status,
+		StateDigest:      b.cfg.StateDigest,
+		BuildStatus:      contract.StatusFailed,
+		FailureCode:      status,
+		ExpectedAttempts: b.cfg.ExpectedAttempts,
 	}); reportErr != nil {
 		b.log.Error("weaver report failed", "err", reportErr, "status", status)
 	}
-	if reportErr := b.reportOperator(ctx, contract.BuildReport{
-		StateDigest: b.cfg.StateDigest,
-		BuildStatus: status,
-	}); reportErr != nil {
-		b.log.Error("operator report failed", "err", reportErr, "status", status)
-	}
 	return cause
-}
-
-func (b *runner) reportOperator(ctx context.Context, rep contract.BuildReport) error {
-	raw, err := json.Marshal(rep)
-	if err != nil {
-		return err
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, weaver.JoinURL(b.cfg.OperatorURL, "/build-report"), bytes.NewReader(raw))
-	if err != nil {
-		return err
-	}
-	req.Header.Set("Content-Type", "application/json")
-	resp, err := b.cfg.HTTPClient.Do(req)
-	if err != nil {
-		return err
-	}
-	defer resp.Body.Close()
-	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 1<<20))
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return fmt.Errorf("POST /build-report: %s", resp.Status)
-	}
-	return nil
 }
 
 func (b *runner) buildPush(ctx context.Context) (digest, stderr string, err error) {
@@ -288,21 +274,29 @@ func (b *runner) writeDockerConfig() error {
 }
 
 func runtimeDockerfile(base, workdir, npmRegistry string) string {
-	nodeModules := path.Join(workdir, "node_modules")
+	// The Host runs as node with a root-owned application. Only the scratch
+	// manifest is mutable; no dependency lifecycle scripts execute as root.
 	reg := "ENV COREPACK_HOME=/tmp/corepack\nENV COREPACK_ENABLE_DOWNLOAD_PROMPT=0\n"
 	if npmRegistry != "" {
 		reg += fmt.Sprintf("ENV npm_config_registry=%s\nENV COREPACK_NPM_REGISTRY=%s\n", npmRegistry, npmRegistry)
 	}
 	return fmt.Sprintf(`FROM %s AS install
+USER root
 WORKDIR %s
-COPY pnpm-lock.yaml ./
-%sRUN rm -rf node_modules && corepack pnpm install --frozen-lockfile --config.package-import-method=copy --config.dangerouslyAllowAllBuilds=true --config.ignore-scripts=false --config.minimumReleaseAge=0
+RUN mkdir /tmp/weaver-install && cp package.json /tmp/weaver-install/ && chown node:node /tmp/weaver-install /tmp/weaver-install/package.json
+USER node
+WORKDIR /tmp/weaver-install
+COPY --chown=node:node pnpm-lock.yaml weaver-dependencies.json ./
+%sRUN node -e '%s'
+RUN corepack pnpm install --frozen-lockfile --config.package-import-method=copy --config.dangerouslyAllowAllBuilds=true --config.ignore-scripts=false --config.minimumReleaseAge=0
 
 FROM %s
+USER root
 WORKDIR %s
 RUN rm -rf node_modules
-COPY --from=install %s ./node_modules
-`, base, workdir, reg, base, workdir, nodeModules)
+COPY --from=install --chown=root:root /tmp/weaver-install/node_modules ./node_modules
+USER node
+`, base, workdir, reg, projectManifest, base, workdir)
 }
 
 func getenv(key, fallback string) string {

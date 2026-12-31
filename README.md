@@ -78,6 +78,10 @@ set). The runtime host is an admission candidate; its supply-chain review is not
 
 ## Why Weaver
 
+Trusted Pi tool extensions can now ship with their own locked dependencies. The
+[independent release guide](docs/independent-agent-release.md) walks through packaging,
+approval, cold starts and rollback. This path is opt-in.
+
 Weaver and the pinned Pi Runtime already provide the agent foundation: the control plane
 (identity, immutable versions, deployments, runs, conversations), the execution surface (the Pi model
 session — tool loop, continuation, code mode), and the governance layer (admission, policy, audit,
@@ -139,7 +143,7 @@ What the foundation provides today:
 
 - A per-runtime pool, off by default: warm replicas, HPA, idle scale-to-zero and wake-up, sticky
   conversations, and PDB handling. Manifests are in `deploy/pi-durable-host`.
-- Many agents in one runtime: each agent contributes its pnpm lockfile, Weaver merges them (versions
+- Legacy shared-image mode: each agent contributes its pnpm lockfile, Weaver merges them (versions
   coexist, conflicting peer graphs are rejected), and `runtime-operator` builds and rolls a new
   runtime image with BuildKit. Each runtime exposes its agent catalog.
 

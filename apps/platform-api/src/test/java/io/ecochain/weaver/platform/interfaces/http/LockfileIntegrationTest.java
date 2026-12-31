@@ -89,12 +89,13 @@ class LockfileIntegrationTest {
         JsonNode second = read(userContribute("agent-" + unique, "v1",
                 LockfileFixtures.singlePackage("gamma-" + unique, "2.0.0", "sha512-b"), 201));
         String s2 = second.path("stateDigest").asText();
+        JsonNode beforeDrift = read(runtimeGet("/internal/v1/lockfiles/latest"));
         JsonNode drift = read(runtimePost("/internal/v1/lockfiles/builds", readyBody(s1, 'a'), 200));
         long v1 = drift.path("lockVersion").asLong();
         JsonNode latestDrift = read(runtimeGet("/internal/v1/lockfiles/latest"));
         assertThat(latestDrift.path("stateDigest").asText()).isEqualTo(s2);
         assertThat(latestDrift.get("lockVersion").isNull()).isTrue();
-        assertThat(latestDrift.path("lastReadyLockVersion").asLong()).isEqualTo(v1);
+        assertThat(latestDrift.path("lastReadyLockVersion")).isEqualTo(beforeDrift.path("lastReadyLockVersion"));
         JsonNode s2Ready = read(runtimePost("/internal/v1/lockfiles/builds", readyBody(s2, 'b'), 200));
         long v2 = s2Ready.path("lockVersion").asLong();
         JsonNode replay = read(runtimePost("/internal/v1/lockfiles/builds", readyBody(s2, 'b'), 200));
@@ -109,6 +110,72 @@ class LockfileIntegrationTest {
         JsonNode historic = read(runtimeGet("/internal/v1/lockfiles/" + v1));
         assertThat(historic.path("stateDigest").asText()).isEqualTo(s1);
         assertThat(runtimePost("/internal/v1/lockfiles/rollback", "{}", 404).getResponse().getStatus()).isEqualTo(404);
+    }
+
+    @Test
+    void lateSuccessIsQueryableButCannotSupersedeANewerReadyTarget() throws Exception {
+        String unique = UUID.randomUUID().toString().substring(0, 8);
+        String old = read(userContribute("old-" + unique, "v1",
+                LockfileFixtures.singlePackage("old-" + unique, "1.0.0", "sha512-a"), 201)).path("stateDigest").asText();
+        String current = read(userContribute("current-" + unique, "v1",
+                LockfileFixtures.singlePackage("current-" + unique, "1.0.0", "sha512-b"), 201)).path("stateDigest").asText();
+        String builds = "/internal/v1/lockfiles/builds";
+        String latest = "/internal/v1/lockfiles/latest";
+        long ready = read(runtimePost(builds, readyBody(current, 'b'), 200)).path("lockVersion").asLong();
+        JsonNode before = read(runtimeGet(latest));
+        long events = count("lock_event");
+        long historical = read(runtimePost(builds, readyBody(old, 'a'), 200)).path("lockVersion").asLong();
+        assertThat(historical).isGreaterThan(ready);
+        assertThat(read(runtimeGet("/internal/v1/lockfiles/" + historical)).path("stateDigest").asText()).isEqualTo(old);
+        read(runtimePost(builds, failBody(old), 200));
+        read(runtimePost(builds, readyBody(old, 'a'), 200));
+        read(runtimePost(builds, readyBody(current, 'b'), 200));
+        assertThat(count("lock_event")).isEqualTo(events);
+        assertThat(read(runtimeGet(latest))).isEqualTo(before);
+        assertThat(before.path("status").asText()).isEqualTo("ready");
+        assertThat(before.path("lastReadyLockVersion").asLong()).isEqualTo(ready);
+    }
+
+    @Test
+    void manualRetryRegeneratesInputAndAuthorizesExactlyOneAttempt() throws Exception {
+        String unique = UUID.randomUUID().toString().substring(0, 8);
+        String digest = read(userContribute("root-" + unique, "v1",
+                LockfileFixtures.singlePackage("retry-" + unique, "1.0.0", "sha512-a"), 201))
+                .path("stateDigest").asText();
+        String builds = "/internal/v1/lockfiles/builds";
+        String retry = "/internal/v1/lockfiles/retry";
+        String latest = "/internal/v1/lockfiles/latest";
+        ObjectNode request = json.createObjectNode().put("stateDigest", digest).put("expectedAttempts", 3);
+        runtimePost(retry, request.toString(), 409);
+        for (int i = 0; i < 3; i++) {
+            runtimePost(builds, failBody(digest), 200);
+        }
+        jdbc.update("UPDATE lock_state SET content='legacy' WHERE id=1");
+        jdbc.execute("ALTER TABLE lock_snapshot DISABLE TRIGGER lock_snapshot_immutable");
+        try {
+            jdbc.update("UPDATE lock_snapshot SET content='legacy' WHERE state_digest=?", digest);
+        } finally {
+            jdbc.execute("ALTER TABLE lock_snapshot ENABLE TRIGGER lock_snapshot_immutable");
+        }
+        long events = count("lock_event");
+        JsonNode queued = read(runtimePost(retry, request.toString(), 202));
+        assertThat(queued.path("status").asText()).isEqualTo("pending");
+        assertThat(queued.path("content").asText()).contains("retry-" + unique);
+        runtimePost(retry, request.toString(), 409);
+        runtimePost(builds, failBody(digest), 200);
+        assertThat(read(runtimeGet(latest))).isEqualTo(queued);
+        String failure = ((ObjectNode) json.readTree(failBody(digest))).put("expectedAttempts", 3).toString();
+        runtimePost(builds, failure, 200);
+        runtimePost(retry, request.toString(), 409);
+        assertThat(count("lock_event")).isEqualTo(events + 1);
+        runtimePost(retry, request.put("expectedAttempts", 4).toString(), 202);
+        runtimePost(builds, failure, 200);
+        assertThat(read(runtimeGet(latest)).path("status").asText()).isEqualTo("pending");
+        // Supersede this target before the success callback, so only persisted input is available.
+        userContribute("next-" + unique, "v1",
+                LockfileFixtures.singlePackage("next-" + unique, "1.0.0", "sha512-b"), 201);
+        long ready = read(runtimePost(builds, readyBody(digest, 'a'), 200)).path("lockVersion").asLong();
+        assertThat(read(runtimeGet("/internal/v1/lockfiles/" + ready)).path("content")).isEqualTo(queued.path("content"));
     }
 
     @Test

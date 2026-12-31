@@ -256,26 +256,6 @@ public class JdbcPlatformRepository implements PlatformRepository, RuntimeRecove
     }
 
     @Override
-    public boolean rejectFirstDispatch(UUID runId, String leaseOwner, long fencingToken,
-                                       long expectedVersion, Instant now) {
-        // A later claim may follow a lost 202: absence of local Session is not non-acceptance proof.
-        // No runtime result, Session or event is invented for a platform-side rejection.
-        boolean rejected = jdbc.update("""
-                UPDATE platform_run SET status='FAILED', state_version=state_version+1,
-                  updated_at=?, lease_owner=NULL, lease_expires_at=NULL
-                WHERE id=? AND status='DISPATCHING' AND lease_owner=? AND fencing_token=?
-                  AND fencing_token=1 AND state_version=? AND lease_expires_at>?
-                  AND session_id IS NULL AND result IS NULL
-                  AND NOT EXISTS (SELECT 1 FROM run_event WHERE run_id=platform_run.id)
-                  AND NOT EXISTS (SELECT 1 FROM run_result WHERE run_id=platform_run.id)
-                """, at(now), runId, leaseOwner, fencingToken, expectedVersion, at(now)) == 1;
-        if (rejected) {
-            publishTerminal(runId);
-        }
-        return rejected;
-    }
-
-    @Override
     public boolean cancelBeforeExecution(UUID runId, long expectedVersion, Instant cancelledAt) {
         boolean cancelled = jdbc.update("""
                 UPDATE platform_run r SET status='CANCELLED', state_version=state_version+1,

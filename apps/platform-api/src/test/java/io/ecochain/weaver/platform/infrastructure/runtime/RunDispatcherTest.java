@@ -62,8 +62,8 @@ class RunDispatcherTest {
         when(sticky.applySticky(org.mockito.ArgumentMatchers.any())).thenAnswer(invocation -> invocation.getArgument(0));
         dispatcher = new RunDispatcher(runs, outbox, platform, snapshots, runtime, new ObjectMapper(),
                 Clock.fixed(NOW, ZoneOffset.UTC), admission, sticky, LEASE, TIMEOUT, 10);
-        when(admission.acquire(org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any(),
-                org.mockito.ArgumentMatchers.anyLong())).thenAnswer(invocation -> {
+        when(admission.acquireClaimed(org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any(),
+                org.mockito.ArgumentMatchers.anyLong(), org.mockito.ArgumentMatchers.anyString(), org.mockito.ArgumentMatchers.any())).thenAnswer(invocation -> {
             UUID runtimeId = invocation.getArgument(0);
             UUID runId = invocation.getArgument(1);
             long fence = invocation.getArgument(2);
@@ -110,7 +110,7 @@ class RunDispatcherTest {
         DispatchFixture data = dispatchData(claimed, 3);
         when(runs.claimDispatchable(runId, owner, LEASE, NOW)).thenReturn(Optional.of(claimed));
         when(snapshots.load(runId)).thenReturn(Optional.of(snapshot(data)));
-        when(admission.acquire(claimed.runtimeId(), runId, 3)).thenReturn(Optional.of(
+        when(admission.acquireClaimed(claimed.runtimeId(), runId, 3, owner, NOW)).thenReturn(Optional.of(
                 new RuntimeAdmissionGate.Acquisition(
                         new RuntimeAdmissionGate.Capability(claimed.runtimeId(), runId, 3, 8), false)));
 
@@ -186,6 +186,8 @@ class RunDispatcherTest {
 
         dispatcher.process(work(eventId, runId, "run.dispatch", "{}", 5, 1));
 
+        verify(admission).settle(new RuntimeAdmissionGate.Capability(claimed.runtimeId(), runId, 3, 1),
+                RuntimeAdmissionGate.Settlement.RETRY_BEFORE_SIDE_EFFECT);
         verify(outbox).retry(eventId, owner, 5, NOW.plusSeconds(2));
         verify(outbox, never()).publish(eventId, owner, 5, NOW);
     }
@@ -245,8 +247,8 @@ class RunDispatcherTest {
 
         verify(snapshots).load(runId);
         verify(runtime).cancel(cancellation(data, requestedAt, "operator request"), TIMEOUT);
-        verify(admission, never()).acquire(org.mockito.ArgumentMatchers.any(),
-                org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.anyLong());
+        verify(admission, never()).acquireClaimed(org.mockito.ArgumentMatchers.any(),
+                org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.anyLong(), org.mockito.ArgumentMatchers.anyString(), org.mockito.ArgumentMatchers.any());
         verify(outbox).publish(eventId, owner, 11, NOW);
     }
 
@@ -450,19 +452,21 @@ class RunDispatcherTest {
         }
     }
 
-    @Test
-    void definiteFirstRejectionClosesDispatchWithoutBindingSessionOrInventingRuntimeResult() {
+    @ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(longs = {1, 2})
+    void definiteRejectionSettlesOnlyWithConfirmedNonAcceptance(long fence) {
         UUID runId = UUID.randomUUID(), eventId = UUID.randomUUID();
         Run claimed = run(runId, RunStatus.DISPATCHING, null);
-        var data = dispatchData(claimed, 1);
+        var data = dispatchData(claimed, fence);
         when(runs.claimDispatchable(runId, owner, LEASE, NOW)).thenReturn(Optional.of(claimed));
         when(snapshots.load(runId)).thenReturn(Optional.of(snapshot(data)));
         when(runtime.dispatch(request(data), TIMEOUT)).thenReturn(new RuntimeExecutionStrategy.DispatchOutcome(
                 RuntimeExecutionStrategy.DispatchStatus.REJECTED_BEFORE_ACCEPTANCE, null));
-        when(platform.rejectFirstDispatch(runId, owner, 1, claimed.stateVersion(), NOW)).thenReturn(true);
+        var capability = new RuntimeAdmissionGate.Capability(claimed.runtimeId(), runId, fence, 1);
+        when(admission.rejectBeforeAcceptance(capability, owner, claimed.stateVersion(), NOW)).thenReturn(true);
         when(outbox.publish(eventId, owner, 13, NOW)).thenReturn(true);
         dispatcher.process(work(eventId, runId, "run.dispatch", "{}", 13, 1));
-        verify(platform).rejectFirstDispatch(runId, owner, 1, claimed.stateVersion(), NOW);
+        verify(admission).rejectBeforeAcceptance(capability, owner, claimed.stateVersion(), NOW);
         verify(snapshots).load(runId);
         verify(outbox).publish(eventId, owner, 13, NOW);
         verify(outbox, never()).retry(eventId, owner, 13, NOW.plusSeconds(2));
@@ -494,12 +498,13 @@ class RunDispatcherTest {
         when(snapshots.load(runId)).thenReturn(Optional.of(snapshot(data)));
         when(runtime.dispatch(request(data), TIMEOUT)).thenReturn(new RuntimeExecutionStrategy.DispatchOutcome(
                 RuntimeExecutionStrategy.DispatchStatus.REJECTED_BEFORE_ACCEPTANCE, null));
-        when(platform.rejectFirstDispatch(runId, owner, 1, claimed.stateVersion(), NOW)).thenReturn(false);
+        var capability = new RuntimeAdmissionGate.Capability(claimed.runtimeId(), runId, 1, 1);
+        when(admission.rejectBeforeAcceptance(capability, owner, claimed.stateVersion(), NOW)).thenReturn(false);
         dispatcher.process(work(eventId, runId, "run.dispatch", "{}", 13, 1));
         verify(outbox, never()).publish(eventId, owner, 13, NOW);
         verify(outbox).retry(eventId, owner, 13, NOW.plusSeconds(2));
         clearInvocations(outbox);
-        when(platform.rejectFirstDispatch(runId, owner, 1, claimed.stateVersion(), NOW)).thenReturn(true);
+        when(admission.rejectBeforeAcceptance(capability, owner, claimed.stateVersion(), NOW)).thenReturn(true);
         when(outbox.publish(eventId, owner, 13, NOW)).thenReturn(false);
         dispatcher.process(work(eventId, runId, "run.dispatch", "{}", 13, 1));
         verify(outbox).publish(eventId, owner, 13, NOW);

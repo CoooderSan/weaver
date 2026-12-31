@@ -4,7 +4,7 @@
 import { z } from 'zod';
 import * as Runtime from './runtime-adapter.js';
 
-export const PLATFORM_API_SCHEMA_SHA256 = '504bf761da94c888bbf33df613fbdf09a7dcd188b799231d601e71d70722ad34' as const;
+export const PLATFORM_API_SCHEMA_SHA256 = '3850ce6a0642bcdf8225337ffc0fb6b0521fc4c4a1de307e0465a7522642cb33' as const;
 
 export const AgentTemplateProblemSchema = z.object({
   "type": z.string().url(),
@@ -202,7 +202,20 @@ export const DeploymentAdmissionProblemSchema = z.object({
 }).strict();
 export type DeploymentAdmissionProblem = z.infer<typeof DeploymentAdmissionProblemSchema>;
 
+export const CodeArtifactSchema = z.object({
+  "format": z.literal("weaver-node-v1"),
+  "harness": z.literal("pi-durable"),
+  "harnessVersion": z.string().max(128).regex(new RegExp("^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)$", 'u')),
+  "platform": z.string().regex(new RegExp("^(linux|darwin|win32)-(x64|arm64)$", 'u')),
+  "nodeVersion": z.string().max(128).regex(new RegExp("^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)$", 'u')),
+  "nodeModuleAbi": z.string().regex(new RegExp("^[1-9][0-9]{0,5}$", 'u')),
+  "digest": z.string().regex(new RegExp("^sha256:[a-f0-9]{64}$", 'u')),
+  "manifestDigest": z.string().regex(new RegExp("^sha256:[a-f0-9]{64}$", 'u')),
+}).strict();
+export type CodeArtifact = z.infer<typeof CodeArtifactSchema>;
+
 export const AgentPublicationDefinitionSchema = z.object({
+  "codeArtifact": z.lazy(() => CodeArtifactSchema).optional(),
   "prompt": z.string().min(1).max(64000),
   "tools": z.array(z.string().regex(new RegExp("^[a-zA-Z0-9][a-zA-Z0-9._:@/-]{0,127}$", 'u'))).max(128).refine((items) => new Set(items.map((item) => JSON.stringify(item))).size === items.length, 'array items must be unique'),
   "inputSchema": z.object({
@@ -604,9 +617,16 @@ export const LockfileBuildReadyRequestSchema = z.object({
 }).strict();
 export type LockfileBuildReadyRequest = z.infer<typeof LockfileBuildReadyRequestSchema>;
 
+export const LockfileRetryRequestSchema = z.object({
+  "stateDigest": z.string().regex(new RegExp("^sha256:[a-f0-9]{64}(?![\\s\\S])", 'u')),
+  "expectedAttempts": z.number().int().min(3).max(2147483646),
+}).strict();
+export type LockfileRetryRequest = z.infer<typeof LockfileRetryRequestSchema>;
+
 export const LockfileBuildFailedRequestSchema = z.object({
   "stateDigest": z.string().regex(new RegExp("^sha256:[a-f0-9]{64}(?![\\s\\S])", 'u')),
   "buildStatus": z.literal("failed"),
+  "expectedAttempts": z.number().int().min(0).max(2147483646).optional(),
   "failureCode": z.union([z.literal("BUILD_FAILED"), z.literal("PUSH_FAILED")]),
 }).strict();
 export type LockfileBuildFailedRequest = z.infer<typeof LockfileBuildFailedRequestSchema>;

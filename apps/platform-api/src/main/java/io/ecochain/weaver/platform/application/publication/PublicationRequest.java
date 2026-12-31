@@ -21,7 +21,7 @@ public record PublicationRequest(String version, UUID runtimeId, String sourceKi
                 AgentAdmissionProtocol.fields(source, "kind", "runtimeId", "compositionId", "runtimeReleaseDigest", "catalogDigest", "definition");
                 identifier(source.get("compositionId"));
                 AgentAdmissionProtocol.digest(AgentAdmissionProtocol.string(source.get("runtimeReleaseDigest"), 71));
-                AgentAdmissionProtocol.fields(source.get("definition"), "prompt", "tools", "inputSchema", "outputSchema");
+                CodeArtifact.definitionShape(source.get("definition"));
             } else throw new IllegalArgumentException();
             UUID runtime = AgentAdmissionProtocol.uuid(source.get("runtimeId"));
             AgentAdmissionProtocol.digest(AgentAdmissionProtocol.string(source.get("catalogDigest"), 71));

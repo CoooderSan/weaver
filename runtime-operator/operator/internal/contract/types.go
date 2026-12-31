@@ -2,6 +2,12 @@ package contract
 
 import "regexp"
 
+// ValidAttempt leaves room for one more failure in Weaver's signed INT counter.
+func ValidAttempt(n int) bool { return n >= 0 && n < 2147483647 }
+
+// MaxBuildAttempts is the automatic budget. Weaver explicitly queues manual attempts as pending.
+const MaxBuildAttempts = 3
+
 const HeaderRuntimeID = "X-Weaver-Runtime-Id"
 
 // LockChanged is the operator debug ingest. Weaver SSOT is GET /internal/v1/lockfiles/events.
@@ -14,6 +20,7 @@ type LockChanged struct {
 // LockfileLatest is GET /internal/v1/lockfiles/latest.
 // lockVersion is null until Weaver has assigned a version for the current digest.
 type LockfileLatest struct {
+	BuildAttempts        int     `json:"buildAttempts"`
 	StateDigest          string  `json:"stateDigest"`
 	Content              string  `json:"content"`
 	Status               string  `json:"status,omitempty"`
@@ -37,13 +44,14 @@ type LockfileEventList struct {
 
 // LockfileBuildRequest is POST /internal/v1/lockfiles/builds. Do not send lockVersion.
 type LockfileBuildRequest struct {
-	StateDigest string `json:"stateDigest"`
-	BuildStatus string `json:"buildStatus"`
-	ImageRef    string `json:"imageRef,omitempty"`
-	FailureCode string `json:"failureCode,omitempty"`
+	ExpectedAttempts *int   `json:"expectedAttempts,omitempty"`
+	StateDigest      string `json:"stateDigest"`
+	BuildStatus      string `json:"buildStatus"`
+	ImageRef         string `json:"imageRef,omitempty"`
+	FailureCode      string `json:"failureCode,omitempty"`
 }
 
-// BuildReport is builder → operator (pin). Weaver builds do not use this shape.
+// BuildReport is accepted from legacy builders for compatibility only. It never pins images.
 type BuildReport struct {
 	StateDigest string `json:"stateDigest"`
 	LockVersion int64  `json:"lockVersion,omitempty"`

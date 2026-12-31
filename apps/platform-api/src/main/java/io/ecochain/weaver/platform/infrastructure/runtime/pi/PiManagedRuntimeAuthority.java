@@ -3,6 +3,7 @@ package io.ecochain.weaver.platform.infrastructure.runtime.pi;
 import com.fasterxml.jackson.databind.JsonNode;
 import io.ecochain.weaver.platform.application.admission.ManagedRuntimeAuthority;
 import io.ecochain.weaver.platform.application.publication.AgentAdmissionException;
+import io.ecochain.weaver.platform.application.publication.WeaverCanonicalJson;
 import java.net.URI;
 import java.util.HashSet;
 import java.util.List;
@@ -48,6 +49,6 @@ public final class PiManagedRuntimeAuthority implements ManagedRuntimeAuthority 
         if (releases.isEmpty()) {
             throw new AgentAdmissionException(AgentAdmissionException.Kind.NOT_APPROVED, false);
         }
-        return new Binding(URI.create(endpoints.getFirst()), UUID.fromString(lineage), releases);
+        return new Binding(URI.create(endpoints.getFirst()), UUID.fromString(lineage), releases, WeaverCanonicalJson.serialize(catalog));
     }
 }

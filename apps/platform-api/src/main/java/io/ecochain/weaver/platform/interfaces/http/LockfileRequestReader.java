@@ -68,6 +68,18 @@ public final class LockfileRequestReader {
         return new LockfileApi.ContributionCommand(sourceKind, sourceId, version, lockfileText, LockDigest.of(parsed));
     }
 
+    public LockfileApi.RetryCommand readRetry(HttpServletRequest request) {
+        Set<String> fields = Set.of(LockfileJsonFields.STATE_DIGEST, "expectedAttempts");
+        JsonNode document = readObject(request, 16_384, fields, fields);
+        String digest = text(document.get(LockfileJsonFields.STATE_DIGEST), 71);
+        JsonNode attempts = document.get("expectedAttempts");
+        if (!DIGEST.matcher(digest).matches() || !attempts.isIntegralNumber() || !attempts.canConvertToInt()
+                || attempts.intValue() < LockfileApi.AUTO_BUILD_ATTEMPTS || attempts.intValue() == Integer.MAX_VALUE) {
+            throw new LockfileException(LockfileException.Kind.INVALID_REQUEST);
+        }
+        return new LockfileApi.RetryCommand(digest, attempts.intValue());
+    }
+
     /**
      * 读取构建回传；出现 lockVersion 字段一律 400，发号权在 Weaver
      *
@@ -77,7 +89,7 @@ public final class LockfileRequestReader {
     public LockfileApi.BuildCallback readBuild(HttpServletRequest request) {
         JsonNode document = readObject(request, 16_384,
                 Set.of(LockfileJsonFields.STATE_DIGEST, LockfileJsonFields.BUILD_STATUS,
-                        LockfileJsonFields.IMAGE_REF, LockfileJsonFields.FAILURE_CODE),
+                        LockfileJsonFields.IMAGE_REF, LockfileJsonFields.FAILURE_CODE, "expectedAttempts"),
                 Set.of(LockfileJsonFields.STATE_DIGEST, LockfileJsonFields.BUILD_STATUS));
         String stateDigest = text(document.get(LockfileJsonFields.STATE_DIGEST), 71);
         if (!DIGEST.matcher(stateDigest).matches()) {
@@ -88,7 +100,7 @@ public final class LockfileRequestReader {
         JsonNode imageNode = document.get(LockfileJsonFields.IMAGE_REF);
         JsonNode failureNode = document.get(LockfileJsonFields.FAILURE_CODE);
         if (buildStatus == LockBuildStatus.READY) {
-            if (failureNode != null || imageNode == null || !imageNode.isTextual()
+            if (document.has("expectedAttempts") || failureNode != null || imageNode == null || !imageNode.isTextual()
                     || !IMAGE_REF.matcher(imageNode.textValue()).matches()) {
                 throw new LockfileException(LockfileException.Kind.INVALID_REQUEST);
             }
@@ -99,7 +111,13 @@ public final class LockfileRequestReader {
         }
         LockFailureCode failureCode = LockFailureCode.fromBuilderWire(failureNode.textValue())
                 .orElseThrow(() -> new LockfileException(LockfileException.Kind.INVALID_REQUEST));
-        return new LockfileApi.BuildCallback(stateDigest, buildStatus, null, failureCode);
+        JsonNode attempts = document.get("expectedAttempts");
+        if (attempts != null && (!attempts.isIntegralNumber() || !attempts.canConvertToInt()
+                || attempts.intValue() < 0 || attempts.intValue() == Integer.MAX_VALUE)) {
+            throw new LockfileException(LockfileException.Kind.INVALID_REQUEST);
+        }
+        return new LockfileApi.BuildCallback(stateDigest, buildStatus, null, failureCode,
+                attempts == null ? null : attempts.intValue());
     }
 
     /**

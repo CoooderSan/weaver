@@ -63,7 +63,7 @@ spec:
             periodSeconds: 20
             failureThreshold: 6
           resources:
-            requests: { cpu: 250m, memory: 512Mi }
+            requests: { cpu: 250m, memory: 512Mi, ephemeral-storage: 1Gi }
             limits: { cpu: "2", memory: 2Gi }
           securityContext:
             allowPrivilegeEscalation: false
@@ -72,10 +72,14 @@ spec:
           volumeMounts:
             - { name: data, mountPath: /data }
             - { name: tmp, mountPath: /tmp }
+            - { name: code-cache, mountPath: /data/code-cache }
       volumes:
         # Run workspace and spill files only; the durable journal is in PostgreSQL. A pod that is
         # replaced loses nothing the next turn needs.
         - name: data
           emptyDir: { sizeLimit: 8Gi }
+        # Default 512 MiB retained plus one unpack and its verified snapshot.
+        - name: code-cache
+          emptyDir: { sizeLimit: 1Gi }
         - name: tmp
           emptyDir: { sizeLimit: 64Mi }

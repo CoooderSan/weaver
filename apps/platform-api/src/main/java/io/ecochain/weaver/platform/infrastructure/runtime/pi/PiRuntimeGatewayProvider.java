@@ -136,6 +136,9 @@ final class PiRuntimeGatewayProvider implements PiRuntimeExecutionPort.Provider 
                     accepted.executionId(), RuntimeExecutionPort.DispatchDisposition.ACCEPTED);
         } catch (RuntimeRunGateway.SubmitRejectedException rejected) {
             return new RuntimeExecutionPort.DispatchResult(
+                    null, RuntimeExecutionPort.DispatchDisposition.REJECTED_BEFORE_ACCEPTANCE);
+        } catch (RuntimeRunGateway.SubmitNotAcceptedException unavailable) {
+            return new RuntimeExecutionPort.DispatchResult(
                     null, RuntimeExecutionPort.DispatchDisposition.RETRY_BEFORE_SIDE_EFFECT);
         }
     }

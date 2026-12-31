@@ -9,7 +9,7 @@ import java.util.UUID;
 
 public interface DeploymentAdmissions {
     record Source(String canonical, String digest, UUID runtimeId, String catalogDigest,
-                  UUID lineageId, UUID runtimeInstalledAgentId) {}
+                  UUID lineageId, UUID runtimeInstalledAgentId, String sourceKind) {}
     record Created(boolean created, Deployment deployment) {}
     record Work(UUID revisionId, UUID runtimeId, String endpoint, String canonical, UUID owner, long fence, int attempts) {}
     @JsonInclude(JsonInclude.Include.NON_NULL)

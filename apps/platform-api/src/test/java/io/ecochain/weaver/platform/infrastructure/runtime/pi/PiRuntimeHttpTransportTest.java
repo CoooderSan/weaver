@@ -4,9 +4,12 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
+import io.ecochain.weaver.platform.application.publication.PublicationFixtures;
 import io.ecochain.weaver.platform.application.runtime.RuntimeBindingAuthority;
 import io.ecochain.weaver.platform.application.runtime.RuntimeCancellationRequest;
 import io.ecochain.weaver.platform.application.runtime.RuntimeExecutionRequest;
+import io.ecochain.weaver.platform.application.runtime.RuntimeExecutionStrategy;
+import io.ecochain.weaver.platform.infrastructure.runtime.RoutingRuntimeExecutionStrategy;
 import io.ecochain.weaver.platform.domain.model.RuntimeReadiness;
 import io.ecochain.weaver.platform.domain.model.RuntimeReadinessDigests;
 import org.junit.jupiter.api.AfterEach;
@@ -174,17 +177,21 @@ class PiRuntimeHttpTransportTest {
         });
         server.start();
 
+        var approved = PublicationFixtures.approved(runtimeId, true);
         RuntimeExecutionRequest request = new RuntimeExecutionRequest(
                 UUID.randomUUID(), UUID.randomUUID(), UUID.randomUUID(), runtimeId,
                 "{\"message\":\"hello\"}", "http://127.0.0.1:1/attacker",
-                "oci://agent/pi:1", "sha256:" + "a".repeat(64), "{\"entrypoint\":\"main\"}",
+                approved.artifact().path("uri").asText(), approved.artifact().path("digest").asText(),
+                approved.artifact().path("manifest").toString(),
                 "{\"policyId\":\"p\",\"policyVersion\":1,\"timeoutMs\":1000,\"maxOutputTokens\":128}",
-                0, 1, null, RuntimeBindingAuthority.DURABLE_EXECUTION_PORT, null, conversationId);
+                0, 1, null, RuntimeBindingAuthority.DURABLE_EXECUTION_PORT, null, conversationId, approved.canonical());
 
         PiRuntimeHttpTransport transport = transport();
         transport.readinessReceipt();
         transport.submit(request, Duration.ofSeconds(1));
 
+        assertThat(submission.get().path("agent").path("codeArtifactDigest").asText()).isEqualTo(PublicationFixtures.BUNDLE);
+        assertThat(submission.get().path("agent").path("documentCanonical").asText()).isEqualTo(approved.canonical());
         // Without this field the host cannot find the conversation's storage and every turn
         // silently starts from an empty transcript.
         assertThat(submission.get().path("conversationId").asText()).isEqualTo(conversationId.toString());
@@ -349,6 +356,49 @@ class PiRuntimeHttpTransportTest {
                 Duration.ofSeconds(1)))
                 .isInstanceOf(IllegalStateException.class)
                 .hasMessage("Pi host cancellation request exceeds limit");
+    }
+
+    @Test
+    void durableHttpDispatchPreservesPermanentRejectionForFencedSettlement() throws Exception {
+        var dispatch = request(UUID.randomUUID());
+        server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/health", exchange -> respond(exchange, 200, Map.of("status", "ready")));
+        server.createContext("/runtime/v1/runs", exchange -> {
+            exchange.getRequestBody().readAllBytes();
+            respond(exchange, 422, Map.of("code", "code-artifact-not-approved"));
+        });
+        server.start();
+        var timeout = Duration.ofSeconds(1);
+        var client = new PiRuntimeHttpTransport(json,
+                URI.create("http://127.0.0.1:" + server.getAddress().getPort()),
+                URI.create("https://platform.example/callbacks"), "platform-only", timeout, timeout, true);
+        var port = new PiRuntimeExecutionPort(PiRuntimeGatewayProvider.developmentHttpHostRegistration(
+                dispatch.runtimeId()::equals, client, dispatch.runtimeId(), timeout, timeout));
+        var strategy = new RoutingRuntimeExecutionStrategy(client, java.util.List.of(port));
+
+        var outcome = strategy.dispatch(dispatch, timeout);
+        assertThat(outcome.status()).isEqualTo(RuntimeExecutionStrategy.DispatchStatus.REJECTED_BEFORE_ACCEPTANCE);
+        assertThat(outcome.executionId()).isNull();
+    }
+
+    @Test
+    void temporaryRefusalMustIdentifyTheExactRun() throws Exception {
+        var dispatch = request(UUID.randomUUID());
+        server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/runtime/v1/runs", exchange -> {
+            exchange.getRequestBody().readAllBytes();
+            exchange.getResponseHeaders().add("X-Weaver-Run-Not-Accepted", dispatch.runId().toString());
+            respond(exchange, 503, Map.of("code", "not-ready"));
+        });
+        server.start();
+        var client = new PiRuntimeHttpTransport(json,
+                URI.create("http://127.0.0.1:" + server.getAddress().getPort()),
+                URI.create("https://platform.example/callbacks"), "platform-only",
+                Duration.ofSeconds(1), Duration.ofSeconds(1), true);
+        assertThatThrownBy(() -> client.submit(dispatch, Duration.ofSeconds(1)))
+                .isInstanceOf(io.ecochain.weaver.platform.application.runtime.RuntimeRunGateway.SubmitNotAcceptedException.class);
+        assertThatThrownBy(() -> client.submit(request(UUID.randomUUID()), Duration.ofSeconds(1)))
+                .isInstanceOf(IllegalStateException.class);
     }
 
     private PiRuntimeHttpTransport transport() {

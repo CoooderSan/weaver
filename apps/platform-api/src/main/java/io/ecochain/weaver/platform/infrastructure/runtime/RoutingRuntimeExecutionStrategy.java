@@ -56,6 +56,7 @@ public final class RoutingRuntimeExecutionStrategy implements RuntimeExecutionSt
             }
             return switch (result.disposition()) {
                 case ACCEPTED -> new DispatchOutcome(DispatchStatus.ACCEPTED, result.executionId());
+                case REJECTED_BEFORE_ACCEPTANCE -> new DispatchOutcome(DispatchStatus.REJECTED_BEFORE_ACCEPTANCE, null);
                 case RETRY_BEFORE_SIDE_EFFECT -> new DispatchOutcome(DispatchStatus.RETRY_BEFORE_SIDE_EFFECT, null);
                 case RECOVERY_OWNED -> new DispatchOutcome(DispatchStatus.RECOVERY_OWNED, result.executionId());
             };
@@ -66,6 +67,8 @@ public final class RoutingRuntimeExecutionStrategy implements RuntimeExecutionSt
         try {
             RuntimeRunGateway.Accepted accepted = gateway.submit(request, timeout);
             return new DispatchOutcome(DispatchStatus.ACCEPTED, accepted.executionId());
+        } catch (RuntimeRunGateway.SubmitNotAcceptedException unavailable) {
+            return new DispatchOutcome(DispatchStatus.RETRY_BEFORE_SIDE_EFFECT, null);
         } catch (RuntimeRunGateway.SubmitRejectedException rejected) {
             return new DispatchOutcome(DispatchStatus.REJECTED_BEFORE_ACCEPTANCE, null);
         }

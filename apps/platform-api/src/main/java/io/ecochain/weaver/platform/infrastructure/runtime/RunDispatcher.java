@@ -114,7 +114,7 @@ public class RunDispatcher {
         requireClaimedSnapshot(request, snapshot.status(), claimed);
         // Acquire a durable capability immediately before the remote side effect. Cancellation
         // intentionally bypasses this gate so an operator can drain active work.
-        var acquisition = runtimeAdmission.acquire(claimed.runtimeId(), claimed.id(), request.fencingToken())
+        var acquisition = runtimeAdmission.acquireClaimed(claimed.runtimeId(), claimed.id(), request.fencingToken(), owner, Instant.now(clock))
                 .orElse(null);
         if (acquisition == null || !acquisition.dispatchPermitted()) {
             throw new IllegalStateException("runtime admission is closed");
@@ -134,11 +134,9 @@ public class RunDispatcher {
                         throw new IllegalStateException("runtime unavailable before side effect");
                     }
             case REJECTED_BEFORE_ACCEPTANCE -> {
-                if (request.fencingToken() != 1 || !platform.rejectFirstDispatch(claimed.id(), owner,
-                        request.fencingToken(), claimed.stateVersion(), Instant.now(clock))) {
+                if (!runtimeAdmission.rejectBeforeAcceptance(capability, owner, claimed.stateVersion(), Instant.now(clock))) {
                     throw new IllegalStateException("runtime rejected dispatch after acceptance boundary");
                 }
-                runtimeAdmission.settle(capability, RuntimeAdmissionGate.Settlement.REJECTED_BEFORE_SIDE_EFFECT);
                 if (!outbox.publish(work.eventId(), owner, work.fencingToken(), Instant.now(clock))) {
                     throw new IllegalStateException("outbox lease was lost after submit rejection");
                 }

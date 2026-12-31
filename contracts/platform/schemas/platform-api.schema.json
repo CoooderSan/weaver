@@ -787,6 +787,55 @@
       },
       "additionalProperties": false
     },
+    "CodeArtifact": {
+      "description": "Prebuilt code reference. digest binds exact bundle bytes, manifestDigest binds the canonical file inventory. The Host resolves approved identities using its own trusted repository.",
+      "type": "object",
+      "required": [
+        "format",
+        "harness",
+        "harnessVersion",
+        "platform",
+        "nodeVersion",
+        "nodeModuleAbi",
+        "digest",
+        "manifestDigest"
+      ],
+      "properties": {
+        "format": {
+          "const": "weaver-node-v1"
+        },
+        "harness": {
+          "const": "pi-durable"
+        },
+        "harnessVersion": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)$"
+        },
+        "platform": {
+          "type": "string",
+          "pattern": "^(linux|darwin|win32)-(x64|arm64)$"
+        },
+        "nodeVersion": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)$"
+        },
+        "nodeModuleAbi": {
+          "type": "string",
+          "pattern": "^[1-9][0-9]{0,5}$"
+        },
+        "digest": {
+          "type": "string",
+          "pattern": "^sha256:[a-f0-9]{64}$"
+        },
+        "manifestDigest": {
+          "type": "string",
+          "pattern": "^sha256:[a-f0-9]{64}$"
+        }
+      },
+      "additionalProperties": false
+    },
     "AgentPublicationDefinition": {
       "description": "Data only. This Agent-data document is checked by Java AgentAdmissionProtocol and the Host against the composition approval set: tools must be sorted unique identifiers, a subset of approval.tools, and include approval.requiredTools. That document/composition constraint is not the Host runtime intersection (admitted Agent tools ∩ Deployment toolAllowlist). tools:[] is an empty document allowlist and does not register remote MCP tools. Shared JSON subset: object/array/string/integer/boolean/null, properties/required/additionalProperties=false/items/scalar enum; depth <=16, properties/required/enum <=128, integer-safe canonical JSON. No refs, code, defaults, coercion, credentials or endpoints.",
       "type": "object",
@@ -797,6 +846,9 @@
         "outputSchema"
       ],
       "properties": {
+        "codeArtifact": {
+          "$ref": "#/$defs/CodeArtifact"
+        },
         "prompt": {
           "type": "string",
           "minLength": 1,
@@ -2339,6 +2391,18 @@
       },
       "additionalProperties": false
     },
+    "LockfileRetryRequest": {
+      "type": "object",
+      "required": ["stateDigest", "expectedAttempts"],
+      "properties": {
+        "stateDigest": {
+          "type": "string",
+          "pattern": "^sha256:[a-f0-9]{64}(?![\\s\\S])"
+        },
+        "expectedAttempts": { "type": "integer", "minimum": 3, "maximum": 2147483646 }
+      },
+      "additionalProperties": false
+    },
     "LockfileBuildFailedRequest": {
       "$comment": "B1: builder failure callback must not include lockVersion.",
       "type": "object",
@@ -2355,6 +2419,7 @@
         "buildStatus": {
           "const": "failed"
         },
+        "expectedAttempts": { "type": "integer", "minimum": 0, "maximum": 2147483646 },
         "failureCode": {
           "type": "string",
           "enum": [

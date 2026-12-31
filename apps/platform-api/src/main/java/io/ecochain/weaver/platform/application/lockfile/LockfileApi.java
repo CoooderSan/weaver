@@ -11,6 +11,11 @@ import java.util.List;
  * lockfile HTTP/应用层记录，不进入 ApiDtos
  */
 public final class LockfileApi {
+    public static final int AUTO_BUILD_ATTEMPTS = 3;
+
+    public record RetryCommand(String stateDigest, int expectedAttempts) {
+    }
+
     private LockfileApi() {
     }
 
@@ -43,7 +48,7 @@ public final class LockfileApi {
      * @param content 当前 YAML
      * @param status pending/building/ready/failed
      * @param lockVersion 当前 digest 的 ready 版本；否则 null
-     * @param lastReadyLockVersion 最近一次成功构建
+     * @param lastReadyLockVersion 最近一次作为当前目标构建成功的版本
      * @param buildAttempts 当前 digest 失败次数
      * @param lastFailureCode 最近失败码
      */
@@ -130,8 +135,12 @@ public final class LockfileApi {
             String stateDigest,
             LockBuildStatus buildStatus,
             String imageRef,
-            LockFailureCode failureCode
+            LockFailureCode failureCode,
+            Integer expectedAttempts
     ) {
+        public BuildCallback(String stateDigest, LockBuildStatus buildStatus, String imageRef, LockFailureCode failureCode) {
+            this(stateDigest, buildStatus, imageRef, failureCode, null);
+        }
     }
 
     /**

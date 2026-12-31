@@ -1,6 +1,8 @@
 package io.ecochain.weaver.platform.infrastructure.runtime;
 
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import io.ecochain.weaver.platform.application.publication.AgentAdmissionProtocol;
+import io.ecochain.weaver.platform.application.publication.WeaverCanonicalJson;
 import io.ecochain.weaver.platform.application.runtime.RuntimeExecutionRequest;
 
 /**
@@ -14,7 +16,15 @@ public final class RuntimeDispatchAgentDocument {
 
     public static void put(ObjectNode body, RuntimeExecutionRequest dispatch) {
         if (dispatch.hasAgentDocument()) {
-            body.putObject("agent").put("documentCanonical", dispatch.agentDocumentCanonical());
+            String canonical = dispatch.agentDocumentCanonical();
+            ObjectNode agent = body.putObject("agent").put("documentCanonical", canonical);
+            var document = WeaverCanonicalJson.parse(canonical);
+            if (document.has("codeArtifact")) {
+                // Legacy Hosts reject unknown agent keys. Never silently run a code-bearing
+                // document as a plain prompt when a rolling deployment still routes to one.
+                var value = document.path("codeArtifact").path("digest");
+                agent.put("codeArtifactDigest", AgentAdmissionProtocol.digest(value.textValue()));
+            }
         }
     }
 }

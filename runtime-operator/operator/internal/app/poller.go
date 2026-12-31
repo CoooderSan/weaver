@@ -13,8 +13,9 @@ type LockPoller struct {
 	*Server
 	Client   *weaver.Client
 	Interval time.Duration
-	// shortcut: in-memory cursor; TRUNCATE 后 id 重计时靠 empty+max<after 归零。持久化以后做。
+	// Disposable cursor. On restart, only current digest/version pairs can act.
 	after int64
+	watch *buildWatch
 }
 
 func (p *LockPoller) Start(ctx context.Context) error {
@@ -31,6 +32,9 @@ func (p *LockPoller) Start(ctx context.Context) error {
 			return nil
 		case <-timer.C:
 			err := p.poll(ctx)
+			if err != nil && ctx.Err() == nil {
+				p.log.Error("runtime reconciliation failed", "cursor", p.after, "error", err)
+			}
 			delay = nextPollDelay(err, delay, min, time.Minute)
 			timer.Reset(delay)
 		}
@@ -53,9 +57,15 @@ func nextPollDelay(err error, cur, min, max time.Duration) time.Duration {
 
 func (p *LockPoller) NeedLeaderElection() bool { return true }
 
+// poll 使用非空领导权上下文 ctx 处理事件并恢复遗留路由，返回轮询或恢复错误供退避重试
 func (p *LockPoller) poll(ctx context.Context) error {
 	if p.Client == nil {
 		return nil
+	}
+	// 恢复失败不能阻止就绪事件修复不健康的主池，也不能中断构建跟踪
+	var recoveryErr error
+	if p.after == 0 {
+		recoveryErr = p.recoverPreview(ctx)
 	}
 	events, err := p.Client.Events(ctx, p.after)
 	if err != nil {
@@ -63,40 +73,71 @@ func (p *LockPoller) poll(ctx context.Context) error {
 		return err
 	}
 	if len(events) == 0 && p.after > 0 {
-		head, err := p.Client.Events(ctx, 0)
+		// Request the previous cursor, not page one: a full first page
+		// cannot tell us whether a cursor above 1000 is stale.
+		tail, err := p.Client.Events(ctx, p.after-1)
 		if err != nil {
-			p.log.Error("poll lockfile events", "err", err, "after", 0)
 			return err
 		}
-		if max := maxEventID(head); max < p.after {
-			p.log.Info("lockfile event cursor reset", "after", p.after, "max", max)
+		if len(tail) == 0 {
+			p.log.Info("lockfile event cursor reset", "after", p.after)
 			p.after = 0
-			events = head
+			return p.poll(ctx)
 		}
 	}
-	lastUpd := lastUpdatedIndex(events)
-	for i, ev := range events {
-		if ev.Event == contract.EventLockUpdated && i != lastUpd {
-			p.after = ev.ID
+	if len(events) == 0 && p.after > 0 {
+		recoveryErr = p.recoverPreview(ctx)
+	}
+	if len(events) == 0 && p.watch != nil {
+		if err := p.checkBuild(ctx); err != nil {
+			return err
+		}
+	}
+	for _, ev := range events {
+		if ev.Event != contract.EventLockChanged && ev.Event != contract.EventLockUpdated {
 			continue
 		}
-		if err := p.handleEvent(ctx, ev); err != nil {
-			p.log.Error("handle lockfile event", "err", err, "id", ev.ID, "event", ev.Event)
+		latest, err := p.Client.Latest(ctx)
+		if err != nil {
 			return err
 		}
-		p.after = ev.ID
+		if err := p.applyLatest(ctx, events, latest); err != nil {
+			return err
+		}
+		break
 	}
-	return nil
+	if len(events) != 0 {
+		p.after = maxEventID(events)
+	}
+	return recoveryErr
 }
 
-func lastUpdatedIndex(events []contract.LockfileEvent) int {
-	last := -1
-	for i, ev := range events {
-		if ev.Event == contract.EventLockUpdated && ev.ImageRef != nil && *ev.ImageRef != "" {
-			last = i
+// Events are wakeups. One authoritative lookup per page fences stale results
+// and collapses bursts of changes before expensive work is scheduled.
+func (p *LockPoller) applyLatest(ctx context.Context, events []contract.LockfileEvent, latest contract.LockfileLatest) error {
+	for _, ev := range events {
+		if ev.StateDigest != latest.StateDigest {
+			continue
+		}
+		switch ev.Event {
+		case contract.EventLockChanged:
+			if latest.LockVersion != nil || !contract.ValidAttempt(latest.BuildAttempts) ||
+				(latest.BuildAttempts >= contract.MaxBuildAttempts && latest.Status != "pending") ||
+				(latest.Status != "pending" && latest.Status != contract.StatusFailed) {
+				continue
+			}
+			return p.watchBuild(ctx, latest, ev.ID)
+
+		case contract.EventLockUpdated:
+			if latest.Status != contract.StatusReady || latest.LockVersion == nil || ev.LockVersion == nil ||
+				*latest.LockVersion != *ev.LockVersion || ev.ImageRef == nil || *ev.ImageRef == "" {
+				continue
+			}
+			p.watch = nil
+			return p.rollout(ctx, ev)
 		}
 	}
-	return last
+	return nil
 }
 
 func maxEventID(events []contract.LockfileEvent) int64 {
@@ -107,33 +148,4 @@ func maxEventID(events []contract.LockfileEvent) int64 {
 		}
 	}
 	return max
-}
-
-func (p *LockPoller) handleEvent(ctx context.Context, ev contract.LockfileEvent) error {
-	switch ev.Event {
-	case contract.EventLockChanged:
-		if !contract.ValidDigest(ev.StateDigest) {
-			p.log.Error("lock.changed digest invalid", "id", ev.ID, "digest", ev.StateDigest)
-			return nil
-		}
-		name, created, err := p.ensureJob(ctx, ev.StateDigest)
-		if err != nil {
-			return err
-		}
-		p.log.Info("lock.changed", "id", ev.ID, "digest", ev.StateDigest, "job", name, "created", created)
-		return nil
-	case contract.EventLockUpdated:
-		if ev.ImageRef == nil || *ev.ImageRef == "" {
-			p.log.Info("lock.updated without imageRef", "id", ev.ID)
-			return nil
-		}
-		if err := p.pinRuntime(ctx, *ev.ImageRef); err != nil {
-			return err
-		}
-		p.log.Info("lock.updated pin", "id", ev.ID, "image", *ev.ImageRef)
-		return nil
-	default:
-		p.log.Info("ignore lockfile event", "id", ev.ID, "event", ev.Event)
-		return nil
-	}
 }

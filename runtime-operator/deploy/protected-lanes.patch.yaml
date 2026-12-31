@@ -1,0 +1,34 @@
+# Kustomize strategic-merge patches for a FRESH protected installation only.
+# Include this file in patches[].path. Do not patch a live immutable selector.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: pi-durable-host
+spec:
+  selector:
+    matchLabels:
+      weaver-runtime.github.io/lane: primary
+  template:
+    metadata:
+      labels:
+        weaver-runtime.github.io/lane: primary
+    spec:
+      containers:
+        - name: host
+          env:
+            # 只通过 Service 派发，避免回切后会话继续直连已删除的预览 Pod
+            - name: WEAVER_POD_IP
+              $patch: delete
+            - name: WEAVER_RUNTIME_RELEASE_DIGEST
+              valueFrom:
+                configMapKeyRef:
+                  name: pi-durable-host
+                  key: runtimeReleaseDigest
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: pi-durable-host
+spec:
+  selector:
+    weaver-runtime.github.io/lane: primary

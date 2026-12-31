@@ -11,7 +11,7 @@ export type ProviderNeutralAgentDefinition = Omit<AgentDocument, 'schemaVersion'
 export interface ProviderNeutralAgentPublication {
   readonly document: AgentDocument;
   /** Declarative source body accepted by Weaver's publication endpoint. */
-  readonly definition: Pick<AgentDocument, 'prompt' | 'tools' | 'inputSchema' | 'outputSchema'>;
+  readonly definition: Pick<AgentDocument, 'prompt' | 'tools' | 'inputSchema' | 'outputSchema' | 'codeArtifact'>;
   readonly documentCanonical: string;
   readonly documentDigest: `sha256:${string}`;
   readonly artifact: {
@@ -60,6 +60,7 @@ export function publishProviderNeutralAgent(
   return Object.freeze({
     document,
     definition: Object.freeze({
+      ...(document.codeArtifact ? { codeArtifact: document.codeArtifact } : {}),
       prompt: document.prompt,
       tools: document.tools,
       inputSchema: document.inputSchema,

@@ -10,6 +10,27 @@ public final class PublicationFixtures {
     public static final String CODE = "sha256:" + "a".repeat(64);
     private PublicationFixtures() {}
 
+    public static final String BUNDLE = "sha256:" + "b".repeat(64);
+
+    public static ObjectNode withCodeArtifact(ObjectNode catalog) {
+        ObjectNode composition = (ObjectNode) catalog.path("compositions").get(0);
+        composition.put("publicationMode", "declarative").putArray("approvedCodeArtifactDigests").add(BUNDLE);
+        ObjectNode target = composition.putObject("codeArtifactTarget").put("format", "weaver-node-v1")
+                .put("harness", "pi-durable").put("harnessVersion", "1.3.0").put("platform", "linux-x64")
+                .put("nodeVersion", "24.20.0").put("nodeModuleAbi", "137");
+        catalog.remove("catalogDigest");
+        catalog.put("catalogDigest", WeaverCanonicalJson.digest(catalog));
+        return target.deepCopy().put("digest", BUNDLE).put("manifestDigest", "sha256:" + "c".repeat(64));
+    }
+
+    public static PublicationRequest.Approved approved(UUID runtime, boolean code) {
+        ObjectNode catalog = catalog(runtime);
+        ObjectNode descriptor = code ? withCodeArtifact(catalog) : null;
+        ObjectNode request = request(catalog, "v1", "report");
+        if (code) ((ObjectNode) request.path("source").path("definition")).set("codeArtifact", descriptor);
+        return PublicationRequest.parse(UUID.randomUUID(), request.toString()).approve(catalog);
+    }
+
     public static ObjectNode definition(String prompt) {
         return AgentAdmissionProtocol.fields(AgentAdmissionProtocol.readJson("""
                 {"prompt":"placeholder","tools":["read_value"],

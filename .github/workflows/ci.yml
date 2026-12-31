@@ -71,6 +71,59 @@ jobs:
       - name: Verify
         run: npm run verify
 
+  agent-release:
+    name: Agent release · SDK / Pi Host / platform-api
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 9.15.4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .node-version
+          cache: pnpm
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: maven
+
+      - name: Install workspace and isolated Pi Host
+        run: |
+          pnpm install --frozen-lockfile
+          npm ci --prefix tools/pi-durable-host-admission --omit=dev --ignore-scripts --no-audit --no-fund
+
+      - name: Install each example from its own lockfile
+        run: |
+          for project in packages/agent-release/examples/agent-{a,b}; do
+            (cd "$project" && pnpm --ignore-workspace install --frozen-lockfile --ignore-scripts)
+          done
+
+      - name: Build and test SDK, then test Pi Host
+        run: pnpm test:agent-release
+
+      - name: Pull disposable PostgreSQL images before smoke timeouts
+        run: |
+          docker pull postgres:16-alpine
+          docker pull postgres:16
+
+      - name: Verify retention policy and historical image selection
+        run: node --test tools/agent-artifact-ops/retention.test.mjs
+
+      - name: Cold artifact conversation
+        run: pnpm smoke:artifact-conversation
+
+      - name: Build platform-api
+        run: pnpm build:platform-api
+
+      - name: Full agent release smoke
+        run: pnpm smoke:agent-release
+
   java:
     name: Java · platform-api verify
     runs-on: ubuntu-latest

@@ -4,6 +4,7 @@ import io.ecochain.weaver.platform.application.RunApplicationService;
 import io.ecochain.weaver.platform.application.CreateAgentVersionService;
 import io.ecochain.weaver.platform.application.AgentVersionAlreadyExistsException;
 import io.ecochain.weaver.platform.application.AgentVersionDigestAlreadyExistsException;
+import io.ecochain.weaver.platform.application.runtime.RuntimeAdmissionGate;
 import io.ecochain.weaver.platform.application.runtime.RuntimeBindingAuthority;
 import io.ecochain.weaver.platform.application.runtime.RuntimeDispatchSnapshotPort;
 import io.ecochain.weaver.platform.domain.model.Run;
@@ -66,6 +67,7 @@ class PostgresPersistenceIntegrationTest {
     @Autowired private CreateAgentVersionService createAgentVersionService;
     @Autowired private OutboxRepository outbox;
     @Autowired private PlatformRepository platform;
+    @Autowired private RuntimeAdmissionGate gate;
     @Autowired private RuntimeDispatchSnapshotPort dispatchSnapshots;
     @Autowired private PlatformTransactionManager transactionManager;
 
@@ -188,11 +190,13 @@ class PostgresPersistenceIntegrationTest {
         Run run = new Run(UUID.randomUUID(), revisionId, versionId, runtimeId, "{}", now);
         runs.createIdempotently(run, "principal:test", "rejected-key");
         Run claimed = runs.claimDispatchable(run.id(), "worker", Duration.ofSeconds(30), now).orElseThrow();
-        assertThat(platform.rejectFirstDispatch(run.id(), "other", 1, claimed.stateVersion(), now)).isFalse();
-        assertThat(platform.rejectFirstDispatch(run.id(), "worker", 2, claimed.stateVersion(), now)).isFalse();
-        assertThat(platform.rejectFirstDispatch(run.id(), "worker", 1, claimed.stateVersion() + 1, now)).isFalse();
-        assertThat(platform.rejectFirstDispatch(run.id(), "worker", 1, claimed.stateVersion(), now.plusSeconds(30))).isFalse();
-        assertThat(platform.rejectFirstDispatch(run.id(), "worker", 1, claimed.stateVersion(), now.plusSeconds(1))).isTrue();
+        var capability = gate.acquire(runtimeId, run.id(), 1).orElseThrow().capability();
+        assertThat(gate.rejectBeforeAcceptance(capability, "other", claimed.stateVersion(), now)).isFalse();
+        assertThat(gate.rejectBeforeAcceptance(new RuntimeAdmissionGate.Capability(runtimeId, run.id(), 2, 0),
+                "worker", claimed.stateVersion(), now)).isFalse();
+        assertThat(gate.rejectBeforeAcceptance(capability, "worker", claimed.stateVersion() + 1, now)).isFalse();
+        assertThat(gate.rejectBeforeAcceptance(capability, "worker", claimed.stateVersion(), now.plusSeconds(30))).isFalse();
+        assertThat(gate.rejectBeforeAcceptance(capability, "worker", claimed.stateVersion(), now.plusSeconds(1))).isTrue();
         Run failed = runs.findById(run.id()).orElseThrow();
         assertThat(failed.status()).isEqualTo(RunStatus.FAILED);
         assertThat(failed.sessionId()).isNull();
@@ -206,14 +210,74 @@ class PostgresPersistenceIntegrationTest {
     }
 
     @Test
+    void explicit503Then422ClosesRunAndReleasesCurrentGenerationAtomically() {
+        Instant now = Instant.parse("2026-09-04T00:00:00Z");
+        Run run = new Run(UUID.randomUUID(), revisionId, versionId, runtimeId, "{}", now);
+        runs.createIdempotently(run, "principal:test", "preaccept-retry");
+        runs.claimDispatchable(run.id(), "worker", Duration.ofSeconds(30), now).orElseThrow();
+        var first = gate.acquire(runtimeId, run.id(), 1).orElseThrow().capability();
+        assertThat(gate.acquire(runtimeId, run.id(), 2)).isEmpty();
+        gate.settle(first, RuntimeAdmissionGate.Settlement.RETRY_BEFORE_SIDE_EFFECT);
+        var retryAt = now.plusSeconds(31);
+        Run second = runs.claimDispatchable(run.id(), "worker", Duration.ofSeconds(30), retryAt).orElseThrow();
+        var cap = gate.acquire(runtimeId, run.id(), 2).orElseThrow().capability();
+        var stale = new RuntimeAdmissionGate.Capability(runtimeId, run.id(), 2, 0, cap.dispatchGeneration() + 1);
+        assertThat(gate.rejectBeforeAcceptance(stale, "worker", second.stateVersion(), retryAt)).isFalse();
+        assertThat(gate.rejectBeforeAcceptance(cap, "worker", second.stateVersion(), retryAt)).isTrue();
+        assertThat(runs.findById(run.id()).orElseThrow().status()).isEqualTo(RunStatus.FAILED);
+        assertThat(jdbc.queryForList("SELECT state FROM runtime_dispatch_capability WHERE run_id=?", String.class,
+                run.id())).containsExactly("RELEASED", "RELEASED");
+        assertThat(platform.findRunResult(run.id())).isEmpty();
+        assertThat(platform.listEvents(run.id(), -1)).isEmpty();
+    }
+
+    @Test
+    void expiredUnsentClaimCannotSubmitAndDoesNotBlockRejection() {
+        Instant now = Instant.parse("2026-09-04T00:00:00Z");
+        Run run = new Run(UUID.randomUUID(), revisionId, versionId, runtimeId, "{}", now);
+        runs.createIdempotently(run, "principal:test", "crash-before-acquire");
+        runs.claimDispatchable(run.id(), "old", Duration.ofSeconds(30), now).orElseThrow();
+        Instant later = now.plusSeconds(31);
+        assertThat(gate.acquireClaimed(runtimeId, run.id(), 1, "old", later)).isEmpty();
+        Run second = runs.claimDispatchable(run.id(), "new", Duration.ofSeconds(30), later).orElseThrow();
+        assertThat(gate.acquireClaimed(runtimeId, run.id(), 1, "old", later)).isEmpty();
+        assertThat(gate.acquireClaimed(runtimeId, run.id(), 2, "old", later)).isEmpty();
+        var cap = gate.acquireClaimed(runtimeId, run.id(), 2, "new", later).orElseThrow().capability();
+        assertThat(gate.rejectBeforeAcceptance(cap, "new", second.stateVersion(), later)).isTrue();
+    }
+
+    @Test
+    void missingOrAcceptedPriorFenceCannotAuthorizeAnotherRejection() {
+        Instant now = Instant.parse("2026-09-04T00:00:00Z");
+        for (boolean missing : List.of(true, false)) {
+            Run run = new Run(UUID.randomUUID(), revisionId, versionId, runtimeId, "{}", now);
+            runs.createIdempotently(run, "principal:test", "uncertain-" + missing);
+            runs.claimDispatchable(run.id(), "worker", Duration.ofSeconds(30), now).orElseThrow();
+            if (missing) jdbc.update("DELETE FROM runtime_unsent_claim WHERE run_id=?", run.id());
+            if (!missing) {
+                var first = gate.acquire(runtimeId, run.id(), 1).orElseThrow().capability();
+                gate.settle(first, RuntimeAdmissionGate.Settlement.ACCEPTED);
+            }
+            Instant retryAt = now.plusSeconds(31);
+            Run second = runs.claimDispatchable(run.id(), "worker", Duration.ofSeconds(30), retryAt).orElseThrow();
+            var cap = gate.acquire(runtimeId, run.id(), 2).orElseThrow().capability();
+            assertThat(gate.rejectBeforeAcceptance(cap, "worker", second.stateVersion(), retryAt)).isFalse();
+            assertThat(runs.findById(run.id()).orElseThrow().status()).isEqualTo(RunStatus.DISPATCHING);
+            assertThat(gate.acquire(runtimeId, run.id(), 3)).isEmpty();
+        }
+    }
+
+    @Test
     void reclaimedAmbiguousDispatchCannotBeDeclaredRejectedEvenWithoutLocalSession() {
         Instant now = Instant.parse("2026-09-04T00:00:00Z");
         Run run = new Run(UUID.randomUUID(), revisionId, versionId, runtimeId, "{}", now);
         runs.createIdempotently(run, "principal:test", "ambiguous-key");
         Run first = runs.claimDispatchable(run.id(), "worker", Duration.ofSeconds(30), now).orElseThrow();
+        var capability = gate.acquire(runtimeId, run.id(), 1).orElseThrow().capability();
         Run second = runs.claimDispatchable(run.id(), "worker", Duration.ofSeconds(30), now.plusSeconds(31)).orElseThrow();
-        assertThat(platform.rejectFirstDispatch(run.id(), "worker", 1, first.stateVersion(), now.plusSeconds(32))).isFalse();
-        assertThat(platform.rejectFirstDispatch(run.id(), "worker", 2, second.stateVersion(), now.plusSeconds(32))).isFalse();
+        assertThat(gate.rejectBeforeAcceptance(capability, "worker", first.stateVersion(), now.plusSeconds(32))).isFalse();
+        assertThat(gate.rejectBeforeAcceptance(new RuntimeAdmissionGate.Capability(runtimeId, run.id(), 2, 0),
+                "worker", second.stateVersion(), now.plusSeconds(32))).isFalse();
         assertThat(runs.findById(run.id()).orElseThrow().status()).isEqualTo(RunStatus.DISPATCHING);
         assertThat(platform.bindAccepted(run.id(), "worker", 2, "reconciled-session", now.plusSeconds(32))).isTrue();
         assertThat(runs.findById(run.id()).orElseThrow().sessionId()).isEqualTo("reconciled-session");
@@ -225,6 +289,7 @@ class PostgresPersistenceIntegrationTest {
         Run run = new Run(UUID.randomUUID(), revisionId, versionId, runtimeId, "{}", now);
         runs.createIdempotently(run, "principal:test", "callback-rejection-race");
         Run claimed = runs.claimDispatchable(run.id(), "worker", Duration.ofSeconds(30), now).orElseThrow();
+        var capability = gate.acquire(runtimeId, run.id(), 1).orElseThrow().capability();
         TransactionTemplate transaction = new TransactionTemplate(transactionManager);
         CountDownLatch callbackLocked = new CountDownLatch(1), releaseCallback = new CountDownLatch(1);
         ExecutorService executor = Executors.newFixedThreadPool(2);
@@ -238,7 +303,7 @@ class PostgresPersistenceIntegrationTest {
                         now.plusSeconds(1), now.plusSeconds(1));
             }), executor);
             assertThat(callbackLocked.await(5, TimeUnit.SECONDS)).isTrue();
-            var rejection = CompletableFuture.supplyAsync(() -> platform.rejectFirstDispatch(run.id(), "worker", 1,
+            var rejection = CompletableFuture.supplyAsync(() -> gate.rejectBeforeAcceptance(capability, "worker",
                     claimed.stateVersion(), now.plusSeconds(2)), executor);
             releaseCallback.countDown();
             assertThat(callback.get(5, TimeUnit.SECONDS)).isEqualTo(PlatformRepository.CompletionOutcome.COMPLETED);

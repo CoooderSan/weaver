@@ -7,11 +7,23 @@
 
 ### Changed
 
+- **Protected rollouts**. Managed Pi Hosts wait for the platform lineage before listening. The Operator checks replica identity and compatibility before routing. Shared Hosts forward cancellation through PostgreSQL across both cutovers. Admission retries temporary approval read errors. The Pi execution port distinguishes definitive refusals from temporary ones. Compatibility builds install dependencies as node in a writable stage.
+
+- **Runtime admission and upgrades**. Managed declarative Runs require confirmed policy limits. Recovery and new Runs recheck extension approval. Rebuild and reapprove preview code bundles missing the harness version in their manifest. Protected rollouts require a lane-aware Service and temporary preview capacity. Apply Flyway V44 before retrying exhausted shared builds through the platform.
+
+- **Runtime recovery**. Shared admission requires a confirmed platform receipt. An explicit rejection after a proven pre-acceptance retry can settle the Run. Missing inactive snapshots are evicted. Host draining waits for outstanding terminal callbacks and can resend the original result on a restart with the same data directory.
+
+- **Shared Runtime compatibility** (#77, #78). The legacy Builder prepares the install manifest from the merged lock and checks existing platform pins. A late build stays in history. Only the Operator polling a matching current version can update the Runtime image. For Flyway V43, quiesce old writers and the old Operator first. Migrate the API, check the repaired target, then start the new Operator before the builders. See the [upgrade steps](runtime-operator/docs/contract.md#存量升级与-v43-修复).
+
 - **Key call history**: a Key detail lists its Runs newest first with time, target Deployment, and 成功 / 失败 / 无权限. The Run list and detail use the same stored authorization outcome, including before Runtime dispatch or when events are unavailable. Run detail shows the current Key alias and ID, then Weaver authorization followed by Runtime execution when allowed. A denied Run shows 鉴权拒绝、未派发 and folds the authorization-denied event for troubleshooting, omitting the synthetic start event. Missing or unknown credentials show 无权限 with an empty caller. Local profile only. Flyway `V38__invoker_run_history_index`.
 - **Runs list**: shows the same Key call outcome as Run detail, including 无权限 for an authorization denial. The status filter continues to use platform lifecycle status.
 
 ### Added
 
+- **Runtime operations**. Optional pre-update drain guards for Operator-managed rollouts, bounded recovery for interrupted builds, read-only retention planning, and explicit historical image selection. External registry deletion remains an operator decision.
+- **DSH acceptance**. An explicitly enabled local-only probe exercises the Direct Host protocol with the real DSH CLI and a synthetic model.
+
+- **Independent Pi tool bundles** (#83). A trusted Agent project can package its own production dependencies with `weaver-pack`. An opted-in Host checks the approved digest at admission and before execution, caches verified snapshots, runs each extension in a separate Node Worker, and records `agent.artifact.loaded`. The original declarative flow remains available. See the [rollout and test guide](docs/independent-agent-release.md).
 - [Decision support](contracts/platform/decision-support.md) for scoped, append-only
   evidence across runs and PostgreSQL-backed candidate queries.
   Existing Run contracts are unchanged.

@@ -87,6 +87,21 @@ class PublicationIntegrationTest {
         }).when(hosts).catalog(runtimeId);
     }
 
+    @Test void codeRejectionsNeverReturnArtifactDataOrCallerCredentials() throws Exception {
+        var descriptor = PublicationFixtures.withCodeArtifact(catalog);
+        var request = PublicationFixtures.request(catalog, "v-code", "private-prompt");
+        ((ObjectNode) request.path("source").path("definition")).set("codeArtifact", descriptor);
+        descriptor.put("credential", "private-example");
+        JsonNode invalid = read(publish(UUID.randomUUID().toString(), request.toString(), 400));
+        assertThat(invalid.path("code").asText()).isEqualTo("publication-invalid-request");
+        assertThat(invalid.toString()).doesNotContain("private-example", "private-prompt", PublicationFixtures.BUNDLE);
+        descriptor.remove("credential");
+        descriptor.put("nodeModuleAbi", "138");
+        JsonNode incompatible = read(publish(UUID.randomUUID().toString(), request.toString(), 422));
+        assertThat(incompatible.path("code").asText()).isEqualTo("publication-source-not-approved");
+        assertThat(incompatible.toString()).doesNotContain("private-prompt", PublicationFixtures.BUNDLE, "nodeModuleAbi");
+    }
+
     @Test void prebuiltAndDeclarativePersistDistinctVersionsReplayOfflineAndKeepOldBytes() throws Exception {
         String key = UUID.randomUUID().toString();
         ObjectNode request = PublicationFixtures.request(catalog, "v1", null);

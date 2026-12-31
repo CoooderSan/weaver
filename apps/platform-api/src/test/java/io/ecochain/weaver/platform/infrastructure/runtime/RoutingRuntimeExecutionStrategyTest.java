@@ -50,6 +50,15 @@ class RoutingRuntimeExecutionStrategyTest {
     }
 
     @Test
+    void explicitRefusalReleasesOnlyTheCurrentAttempt() {
+        RuntimeExecutionRequest data = dispatchData();
+        when(gateway.submit(data, TIMEOUT)).thenThrow(new RuntimeRunGateway.SubmitNotAcceptedException());
+        var result = strategy().dispatch(execution(data), TIMEOUT);
+        assertThat(result.status()).isEqualTo(RuntimeExecutionStrategy.DispatchStatus.RETRY_BEFORE_SIDE_EFFECT);
+        assertThat(result.executionId()).isNull();
+    }
+
+    @Test
     void mapsDefiniteGatewayRejectionWithoutLeakingTheGatewayException() {
         RuntimeExecutionRequest data = dispatchData();
         when(journal.claimsRuntime(data.runtimeId())).thenReturn(false);
@@ -164,6 +173,8 @@ class RoutingRuntimeExecutionStrategyTest {
                         "requires an execution identity"),
                 Arguments.of(null, RuntimeExecutionPort.DispatchDisposition.RECOVERY_OWNED,
                         "requires an execution identity"),
+                Arguments.of("pi-exec/1", RuntimeExecutionPort.DispatchDisposition.REJECTED_BEFORE_ACCEPTANCE,
+                        "must not carry an execution identity"),
                 Arguments.of("pi-exec/1", RuntimeExecutionPort.DispatchDisposition.RETRY_BEFORE_SIDE_EFFECT,
                         "must not carry an execution identity"));
     }
