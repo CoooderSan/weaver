@@ -5,7 +5,7 @@
 | 方法 | 路径 | 作用 |
 |------|------|------|
 | GET | `/healthz` | 探活（进程）；集群探针走 Manager `:8081` |
-| POST | `/lock.changed` | 手工按 `stateDigest` 起 Job（Weaver 不打这条） |
+| POST | `/lock.changed` | 返回 410。人工重试见 [Weaver 重试接口](../docs/contract.md#人工重试) |
 | POST | `/build-report` | 旧 Builder 兼容确认，始终返回 rolled=false，不修改镜像 |
 
 builder Job 按 rootless BuildKit 起：uid 1000、`BUILDKITD_FLAGS=--oci-worker-no-process-sandbox`、seccomp/AppArmor Unconfined。内置当前 Job 失败追踪。使用共享 Journal 时可启用[发布前排空](../docs/protected-rollout.md)。

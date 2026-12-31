@@ -1680,6 +1680,35 @@ paths:
           $ref: '#/components/responses/LockfileProblem'
         default:
           $ref: '#/components/responses/LockfileProblem'
+  /internal/v1/lockfiles/retry:
+    post:
+      operationId: retryLockfileBuild
+      summary: Queue one manual build for the current exhausted digest
+      description: >-
+        Compare stateDigest and expectedAttempts against latest, regenerate
+        the lock from contributions, and enqueue one attempt. A stale,
+        duplicate or ineligible request returns 409 without creating work.
+      security:
+        - runtimeCredential: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: './schemas/platform-api.schema.json#/$defs/LockfileRetryRequest'
+      responses:
+        '202':
+          description: Regenerated target queued for the operator
+          content:
+            application/json:
+              schema:
+                $ref: './schemas/platform-api.schema.json#/$defs/LockfileLatest'
+        '400':
+          $ref: '#/components/responses/LockfileProblem'
+        '409':
+          $ref: '#/components/responses/LockfileProblem'
+        default:
+          $ref: '#/components/responses/LockfileProblem'
   /internal/v1/lockfiles/builds:
     post:
       operationId: reportLockfileBuild

@@ -2,7 +2,10 @@ package contract
 
 import "regexp"
 
-// MaxBuildAttempts matches the control plane's retry budget.
+// ValidAttempt leaves room for one more failure in Weaver's signed INT counter.
+func ValidAttempt(n int) bool { return n >= 0 && n < 2147483647 }
+
+// MaxBuildAttempts is the automatic budget. Weaver explicitly queues manual attempts as pending.
 const MaxBuildAttempts = 3
 
 const HeaderRuntimeID = "X-Weaver-Runtime-Id"

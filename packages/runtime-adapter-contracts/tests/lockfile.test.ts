@@ -13,6 +13,7 @@ import {
   LockfileContributionSchema,
   LockfileEventListSchema,
   LockfileLatestSchema,
+  LockfileRetryRequestSchema,
   LockfileProblemSchema,
   LockfileVersionSchema,
 } from '../src/index.js';
@@ -31,7 +32,7 @@ type Operation = {
 };
 
 describe('lockfile control-plane contracts (B1 version assignment, B2 latest split)', () => {
-  it('publishes the five lockfile routes with inherited userIdentity and per-operation runtimeCredential', async () => {
+  it('publishes the six lockfile routes with inherited userIdentity and per-operation runtimeCredential', async () => {
     const api = parseYaml(await readFile(resolve(import.meta.dirname, '../../../contracts/platform/openapi.yaml'), 'utf8')) as {
       security: unknown;
       paths: Record<string, Record<string, Operation>>;
@@ -49,6 +50,7 @@ describe('lockfile control-plane contracts (B1 version assignment, B2 latest spl
       ['/internal/v1/lockfiles/latest', 'get', 'getLockfileLatest'],
       ['/internal/v1/lockfiles/{version}', 'get', 'getLockfileVersion'],
       ['/internal/v1/lockfiles/events', 'get', 'listLockfileEvents'],
+      ['/internal/v1/lockfiles/retry', 'post', 'retryLockfileBuild'],
       ['/internal/v1/lockfiles/builds', 'post', 'reportLockfileBuild'],
     ];
     for (const [path, method, operationId] of internals) {
@@ -133,10 +135,14 @@ describe('lockfile control-plane contracts (B1 version assignment, B2 latest spl
         invalid: [{ items: [{ ...changed, event: 'lock.failed' }] }, { items: [{ ...updated, extra: true }] }] },
       { name: 'LockfileBuildReadyRequest', validator: LockfileBuildReadyRequestSchema, value: readyBuild,
         invalid: [{ ...readyBuild, lockVersion: 1 }, { ...readyBuild, failureCode: 'BUILD_FAILED' }] },
+      { name: 'LockfileRetryRequest', validator: LockfileRetryRequestSchema,
+        value: { stateDigest: digest, expectedAttempts: 3 },
+        invalid: [{ stateDigest: digest }, { stateDigest: digest, expectedAttempts: 2 },
+          { stateDigest: digest, expectedAttempts: 2147483647 }] },
       { name: 'LockfileBuildFailedRequest', validator: LockfileBuildFailedRequestSchema, value: failedBuild,
-        invalid: [{ ...failedBuild, expectedAttempts: 3 }, { ...failedBuild, expectedAttempts: -1 }, { ...failedBuild, lockVersion: 1 }, { ...failedBuild, imageRef }, { ...failedBuild, failureCode: 'ROLL_TIMEOUT' }] },
+        invalid: [{ ...failedBuild, expectedAttempts: 2147483647 }, { ...failedBuild, expectedAttempts: -1 }, { ...failedBuild, lockVersion: 1 }, { ...failedBuild, imageRef }, { ...failedBuild, failureCode: 'ROLL_TIMEOUT' }] },
       { name: 'LockfileBuildFailedRequest', validator: LockfileBuildFailedRequestSchema,
-        value: { ...failedBuild, expectedAttempts: 0 }, invalid: [{ ...failedBuild, expectedAttempts: '1' }] },
+        value: { ...failedBuild, expectedAttempts: 3 }, invalid: [{ ...failedBuild, expectedAttempts: '1' }] },
       { name: 'LockfileBuildRequest', validator: LockfileBuildRequestSchema, value: readyBuild,
         invalid: [
           { ...readyBuild, lockVersion: 1 },

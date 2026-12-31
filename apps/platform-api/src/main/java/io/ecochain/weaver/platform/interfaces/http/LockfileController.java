@@ -44,6 +44,11 @@ public class LockfileController {
         return lockfiles.events(after);
     }
 
+    @PostMapping("/retry")
+    public ResponseEntity<LockfileApi.LatestResponse> retry(HttpServletRequest request) {
+        return ResponseEntity.accepted().body(lockfiles.retry(requests.readRetry(request)));
+    }
+
     @PostMapping("/builds")
     public ResponseEntity<LockfileApi.BuildResponse> reportBuild(HttpServletRequest request) {
         return ResponseEntity.ok(lockfiles.reportBuild(requests.readBuild(request)));

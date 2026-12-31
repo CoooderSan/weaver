@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -21,6 +22,12 @@ const (
 )
 
 func TestRunBuildsAndReports(t *testing.T) {
+	for _, attempt := range []int{0, 3} {
+		t.Run(strconv.Itoa(attempt), func(t *testing.T) { runBuildAndReport(t, attempt) })
+	}
+}
+
+func runBuildAndReport(t *testing.T, attempt int) {
 	var gotAuth, gotRuntime, gotWeaver, gotReport string
 	weaver := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		gotAuth = r.Header.Get("Authorization")
@@ -29,7 +36,7 @@ func TestRunBuildsAndReports(t *testing.T) {
 		case r.Method == http.MethodGet && r.URL.Path == "/internal/v1/lockfiles/latest":
 			_ = json.NewEncoder(w).Encode(contract.LockfileLatest{
 				StateDigest: testDigest,
-				Content:     testLock,
+				Content:     testLock, Status: "pending", BuildAttempts: attempt,
 			})
 		case r.Method == http.MethodPost && r.URL.Path == "/internal/v1/lockfiles/builds":
 			body, _ := io.ReadAll(r.Body)
@@ -54,6 +61,7 @@ func TestRunBuildsAndReports(t *testing.T) {
 
 	ws := t.TempDir()
 	cfg := testCfg(t, weaver.URL, op.URL, ws, fakeBuildctl(t, ws, true, false, testPushed))
+	cfg.ExpectedAttempts = &attempt
 	if err := Run(t.Context(), cfg, nil); err != nil {
 		t.Fatal(err)
 	}
@@ -92,6 +100,26 @@ func TestRunBuildsAndReports(t *testing.T) {
 	}
 	if gotReport != "" {
 		t.Fatalf("builder bypassed the release decision: %s", gotReport)
+	}
+}
+
+func TestRunRejectsExhaustedDigestWithoutAuthorization(t *testing.T) {
+	weaver := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet {
+			t.Errorf("unexpected callback %s", r.URL.Path)
+		}
+		_ = json.NewEncoder(w).Encode(contract.LockfileLatest{
+			StateDigest: testDigest, Content: testLock, Status: contract.StatusFailed, BuildAttempts: 3,
+		})
+	}))
+	defer weaver.Close()
+	ws := t.TempDir()
+	cfg := testCfg(t, weaver.URL, "", ws, fakeBuildctl(t, ws, false, false, ""))
+	for _, attempt := range []int{0, 3} {
+		cfg.ExpectedAttempts = &attempt
+		if err := Run(t.Context(), cfg, nil); err == nil || !strings.Contains(err.Error(), "retry not authorized") {
+			t.Fatalf("attempt=%d err=%v", attempt, err)
+		}
 	}
 }
 

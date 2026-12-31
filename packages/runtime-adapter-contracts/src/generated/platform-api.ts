@@ -4,7 +4,7 @@
 import { z } from 'zod';
 import * as Runtime from './runtime-adapter.js';
 
-export const PLATFORM_API_SCHEMA_SHA256 = '2abd99b74b99bd518381d3e02dcf37f863dbbbdec1d95adc4bd24550a6637ff3' as const;
+export const PLATFORM_API_SCHEMA_SHA256 = '3850ce6a0642bcdf8225337ffc0fb6b0521fc4c4a1de307e0465a7522642cb33' as const;
 
 export const AgentTemplateProblemSchema = z.object({
   "type": z.string().url(),
@@ -617,10 +617,16 @@ export const LockfileBuildReadyRequestSchema = z.object({
 }).strict();
 export type LockfileBuildReadyRequest = z.infer<typeof LockfileBuildReadyRequestSchema>;
 
+export const LockfileRetryRequestSchema = z.object({
+  "stateDigest": z.string().regex(new RegExp("^sha256:[a-f0-9]{64}(?![\\s\\S])", 'u')),
+  "expectedAttempts": z.number().int().min(3).max(2147483646),
+}).strict();
+export type LockfileRetryRequest = z.infer<typeof LockfileRetryRequestSchema>;
+
 export const LockfileBuildFailedRequestSchema = z.object({
   "stateDigest": z.string().regex(new RegExp("^sha256:[a-f0-9]{64}(?![\\s\\S])", 'u')),
   "buildStatus": z.literal("failed"),
-  "expectedAttempts": z.number().int().min(0).max(2).optional(),
+  "expectedAttempts": z.number().int().min(0).max(2147483646).optional(),
   "failureCode": z.union([z.literal("BUILD_FAILED"), z.literal("PUSH_FAILED")]),
 }).strict();
 export type LockfileBuildFailedRequest = z.infer<typeof LockfileBuildFailedRequestSchema>;

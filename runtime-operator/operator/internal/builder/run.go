@@ -66,7 +66,7 @@ func ConfigFromEnv() (Config, error) {
 	}
 	if v := os.Getenv("WEAVER_BUILD_ATTEMPT"); v != "" {
 		i, err := strconv.Atoi(v)
-		if err != nil || i < 0 || i >= contract.MaxBuildAttempts {
+		if err != nil || !contract.ValidAttempt(i) {
 			return Config{}, fmt.Errorf("invalid WEAVER_BUILD_ATTEMPT")
 		}
 		cfg.ExpectedAttempts = &i
@@ -139,12 +139,20 @@ func (b *runner) run(ctx context.Context) error {
 	if err != nil {
 		return b.fail(ctx, contract.StatusBuildFailed, err)
 	}
-	if latest.StateDigest != b.cfg.StateDigest || (b.cfg.ExpectedAttempts != nil && *b.cfg.ExpectedAttempts != latest.BuildAttempts) {
+	if latest.StateDigest != b.cfg.StateDigest {
 		b.log.Info("latest digest differs, skip", "job", b.cfg.StateDigest, "latest", latest.StateDigest)
 		return nil
 	}
-	if latest.LockVersion != nil || latest.Status == contract.StatusReady || latest.BuildAttempts >= contract.MaxBuildAttempts {
-		b.log.Info("digest already built or exhausted, skip", "digest", latest.StateDigest)
+	if latest.LockVersion != nil || latest.Status == contract.StatusReady {
+		b.log.Info("digest already built, skip", "digest", latest.StateDigest)
+		return nil
+	}
+	if !contract.ValidAttempt(latest.BuildAttempts) || (latest.BuildAttempts >= contract.MaxBuildAttempts &&
+		(latest.Status != "pending" || b.cfg.ExpectedAttempts == nil || *b.cfg.ExpectedAttempts != latest.BuildAttempts)) {
+		return fmt.Errorf("build retry not authorized for attempt %d", latest.BuildAttempts)
+	}
+	if b.cfg.ExpectedAttempts != nil && *b.cfg.ExpectedAttempts != latest.BuildAttempts {
+		b.log.Info("stale build attempt, skip", "attempt", *b.cfg.ExpectedAttempts, "latest", latest.BuildAttempts)
 		return nil
 	}
 	if latest.Content == "" {

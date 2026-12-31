@@ -137,6 +137,48 @@ class LockfileIntegrationTest {
     }
 
     @Test
+    void manualRetryRegeneratesInputAndAuthorizesExactlyOneAttempt() throws Exception {
+        String unique = UUID.randomUUID().toString().substring(0, 8);
+        String digest = read(userContribute("root-" + unique, "v1",
+                LockfileFixtures.singlePackage("retry-" + unique, "1.0.0", "sha512-a"), 201))
+                .path("stateDigest").asText();
+        String builds = "/internal/v1/lockfiles/builds";
+        String retry = "/internal/v1/lockfiles/retry";
+        String latest = "/internal/v1/lockfiles/latest";
+        ObjectNode request = json.createObjectNode().put("stateDigest", digest).put("expectedAttempts", 3);
+        runtimePost(retry, request.toString(), 409);
+        for (int i = 0; i < 3; i++) {
+            runtimePost(builds, failBody(digest), 200);
+        }
+        jdbc.update("UPDATE lock_state SET content='legacy' WHERE id=1");
+        jdbc.execute("ALTER TABLE lock_snapshot DISABLE TRIGGER lock_snapshot_immutable");
+        try {
+            jdbc.update("UPDATE lock_snapshot SET content='legacy' WHERE state_digest=?", digest);
+        } finally {
+            jdbc.execute("ALTER TABLE lock_snapshot ENABLE TRIGGER lock_snapshot_immutable");
+        }
+        long events = count("lock_event");
+        JsonNode queued = read(runtimePost(retry, request.toString(), 202));
+        assertThat(queued.path("status").asText()).isEqualTo("pending");
+        assertThat(queued.path("content").asText()).contains("retry-" + unique);
+        runtimePost(retry, request.toString(), 409);
+        runtimePost(builds, failBody(digest), 200);
+        assertThat(read(runtimeGet(latest))).isEqualTo(queued);
+        String failure = ((ObjectNode) json.readTree(failBody(digest))).put("expectedAttempts", 3).toString();
+        runtimePost(builds, failure, 200);
+        runtimePost(retry, request.toString(), 409);
+        assertThat(count("lock_event")).isEqualTo(events + 1);
+        runtimePost(retry, request.put("expectedAttempts", 4).toString(), 202);
+        runtimePost(builds, failure, 200);
+        assertThat(read(runtimeGet(latest)).path("status").asText()).isEqualTo("pending");
+        // Supersede this target before the success callback, so only persisted input is available.
+        userContribute("next-" + unique, "v1",
+                LockfileFixtures.singlePackage("next-" + unique, "1.0.0", "sha512-b"), 201);
+        long ready = read(runtimePost(builds, readyBody(digest, 'a'), 200)).path("lockVersion").asLong();
+        assertThat(read(runtimeGet("/internal/v1/lockfiles/" + ready)).path("content")).isEqualTo(queued.path("content"));
+    }
+
+    @Test
     void rejectsImmutableConflictRangeAndWrongRole() throws Exception {
         long outboxBefore = count("outbox_event");
         String unique = UUID.randomUUID().toString().substring(0, 8);

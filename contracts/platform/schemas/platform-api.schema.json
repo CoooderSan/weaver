@@ -2391,6 +2391,18 @@
       },
       "additionalProperties": false
     },
+    "LockfileRetryRequest": {
+      "type": "object",
+      "required": ["stateDigest", "expectedAttempts"],
+      "properties": {
+        "stateDigest": {
+          "type": "string",
+          "pattern": "^sha256:[a-f0-9]{64}(?![\\s\\S])"
+        },
+        "expectedAttempts": { "type": "integer", "minimum": 3, "maximum": 2147483646 }
+      },
+      "additionalProperties": false
+    },
     "LockfileBuildFailedRequest": {
       "$comment": "B1: builder failure callback must not include lockVersion.",
       "type": "object",
@@ -2407,7 +2419,7 @@
         "buildStatus": {
           "const": "failed"
         },
-        "expectedAttempts": { "type": "integer", "minimum": 0, "maximum": 2 },
+        "expectedAttempts": { "type": "integer", "minimum": 0, "maximum": 2147483646 },
         "failureCode": {
           "type": "string",
           "enum": [

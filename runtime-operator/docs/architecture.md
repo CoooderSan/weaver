@@ -32,7 +32,7 @@ Operator 读取 latest 核对状态，不保存或转发 lock 正文。Builder �
 
 1. Agent 注册 → Weaver 校验（exact pin、同 Version 不可变）。只更新当前 lock 状态并算出 `stateDigest`，**不发 lockfile 快照，Weaver 不跑 install**。
 2. operator 选主轮询 `GET /internal/v1/lockfiles/events?after=`（Bearer + `X-Weaver-Runtime-Id`）。
-3. `lock.changed`：operator 按 `stateDigest` 起 Job `wrt-b-<16 hex>`。同 digest 已有未失败 Job 则跳过；连续注册合成一次构建。
+3. `lock.changed`：operator 按 `stateDigest` 起 Job `wrt-b-<16 hex>`。重试追加 `-r<buildAttempts>`，同一尝试重放时沿用原 Job；连续注册合成一次构建。
 4. builder → Weaver：`GET /internal/v1/lockfiles/latest`，按 `content` frozen install。digest 与 Job 不一致则跳过。
 5. builder 用 rootless BuildKit（`buildctl-daemonless.sh`）打运行时镜像：只含运行时 + 依赖，不含 smoke、不含 lockfile。push 到同一个镜像名。
 6. builder → Weaver：`POST /internal/v1/lockfiles/builds`，成功 `buildStatus=ready` + `imageRef`，失败 `failed` + `BUILD_FAILED` / `PUSH_FAILED`。**不带 `lockVersion`**。
@@ -43,7 +43,7 @@ Operator 读取 latest 核对状态，不保存或转发 lock 正文。Builder �
 
 `lockVersion` 只由 Weaver 在构建成功后赋。operator 自己的滚动错误是 `ROLL_TIMEOUT` / `DRAIN_TIMEOUT`，不回调成构建失败。
 
-`POST /lock.changed` 保留手工触发。`POST /build-report` 仅对旧 Builder 返回兼容确认。镜像变更由选主轮询控制面事件驱动。
+`POST /lock.changed` 返回 410。人工重试使用 [Weaver 重试接口](contract.md#人工重试)。`POST /build-report` 仅对旧 Builder 返回兼容确认。镜像变更由选主轮询控制面事件驱动。
 
 ## 已定约束
 

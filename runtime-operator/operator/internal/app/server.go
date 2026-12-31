@@ -83,27 +83,8 @@ func (s *Server) healthz(w http.ResponseWriter, _ *http.Request) {
 	_, _ = w.Write([]byte("ok\n"))
 }
 
-func (s *Server) lockChanged(w http.ResponseWriter, r *http.Request) {
-	var ev contract.LockChanged
-	if err := json.NewDecoder(r.Body).Decode(&ev); err != nil {
-		http.Error(w, "invalid json", http.StatusBadRequest)
-		return
-	}
-	if ev.Event != "" && ev.Event != contract.EventLockChanged {
-		http.Error(w, "event must be lock.changed", http.StatusBadRequest)
-		return
-	}
-	if !contract.ValidDigest(ev.StateDigest) {
-		http.Error(w, "stateDigest must be sha256:<64 hex>", http.StatusBadRequest)
-		return
-	}
-	jobName, created, err := s.ensureJob(r.Context(), ev.StateDigest)
-	if err != nil {
-		s.log.Error("ensure builder job", "err", err, "digest", ev.StateDigest)
-		http.Error(w, err.Error(), http.StatusInternalServerError)
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "job": jobName, "created": created})
+func (s *Server) lockChanged(w http.ResponseWriter, _ *http.Request) {
+	http.Error(w, "manual builds require POST /internal/v1/lockfiles/retry on Weaver", http.StatusGone)
 }
 
 func (s *Server) buildReport(w http.ResponseWriter, r *http.Request) {
@@ -119,10 +100,6 @@ func (s *Server) buildReport(w http.ResponseWriter, r *http.Request) {
 	// Kept for old builders during rollout. Only the leader consuming an
 	// authoritative lock.updated event may change the runtime image.
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "rolled": false})
-}
-
-func (s *Server) ensureJob(ctx context.Context, digest string) (name string, created bool, err error) {
-	return s.ensureAttempt(ctx, digest, 0)
 }
 
 func (s *Server) ensureAttempt(ctx context.Context, digest string, attempt int) (name string, created bool, err error) {
@@ -145,13 +122,7 @@ func (s *Server) createAttempt(ctx context.Context, name, digest string, attempt
 	var existing batchv1.Job
 	err := s.kube.Get(ctx, key, &existing)
 	if err == nil {
-		if jobFailed(&existing) {
-			if delErr := s.kube.Delete(ctx, &existing); delErr != nil && !apierrors.IsNotFound(delErr) {
-				return name, false, delErr
-			}
-		} else {
-			return name, false, nil
-		}
+		return name, false, nil
 	} else if !apierrors.IsNotFound(err) {
 		return "", false, err
 	}
@@ -310,15 +281,6 @@ func setContainerImage(dep *appsv1.Deployment, name, image string) bool {
 		}
 	}
 	return false
-}
-
-func jobFailed(job *batchv1.Job) bool {
-	for _, c := range job.Status.Conditions {
-		if c.Type == batchv1.JobFailed && c.Status == corev1.ConditionTrue {
-			return true
-		}
-	}
-	return job.Status.Failed > 0
 }
 
 func JobName(digest string) string {

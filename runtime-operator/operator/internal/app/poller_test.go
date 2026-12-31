@@ -296,6 +296,15 @@ func TestRetryWhileOldJobStillRunningUsesAttemptIdentity(t *testing.T) {
 	}
 	var jobs batchv1.JobList
 	if err := k.List(t.Context(), &jobs); err != nil || len(jobs.Items) != 3 {
+		t.Fatalf("automatic count=%d error=%v", len(jobs.Items), err)
+	}
+	for _, attempt := range []int{3, 3, 4, 4} {
+		latest := contract.LockfileLatest{StateDigest: digest, Status: "pending", BuildAttempts: attempt}
+		if err := p.applyLatest(t.Context(), events, latest); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := k.List(t.Context(), &jobs); err != nil || len(jobs.Items) != 5 {
 		t.Fatalf("attempt count=%d error=%v", len(jobs.Items), err)
 	}
 }

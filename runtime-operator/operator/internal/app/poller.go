@@ -110,7 +110,8 @@ func (p *LockPoller) applyLatest(ctx context.Context, events []contract.Lockfile
 		}
 		switch ev.Event {
 		case contract.EventLockChanged:
-			if latest.LockVersion != nil || latest.BuildAttempts < 0 || latest.BuildAttempts >= contract.MaxBuildAttempts ||
+			if latest.LockVersion != nil || !contract.ValidAttempt(latest.BuildAttempts) ||
+				(latest.BuildAttempts >= contract.MaxBuildAttempts && latest.Status != "pending") ||
 				(latest.Status != "pending" && latest.Status != contract.StatusFailed) {
 				continue
 			}

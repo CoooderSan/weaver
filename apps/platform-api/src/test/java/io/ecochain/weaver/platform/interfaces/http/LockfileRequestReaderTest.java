@@ -23,7 +23,7 @@ class LockfileRequestReaderTest {
                 """;
         org.assertj.core.api.Assertions.assertThat(reader.readBuild(json(body.formatted(DIGEST, "0")))
                 .expectedAttempts()).isZero();
-        for (String invalid : java.util.List.of("-1", "3", "false", "null", "1.5")) {
+        for (String invalid : java.util.List.of("-1", "2147483647", "false", "null", "1.5")) {
             assertInvalidBuild(body.formatted(DIGEST, invalid));
         }
     }

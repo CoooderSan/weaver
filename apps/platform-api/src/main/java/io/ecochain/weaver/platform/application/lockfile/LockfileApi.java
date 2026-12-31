@@ -11,6 +11,11 @@ import java.util.List;
  * lockfile HTTP/应用层记录，不进入 ApiDtos
  */
 public final class LockfileApi {
+    public static final int AUTO_BUILD_ATTEMPTS = 3;
+
+    public record RetryCommand(String stateDigest, int expectedAttempts) {
+    }
+
     private LockfileApi() {
     }
 

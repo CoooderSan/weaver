@@ -23,7 +23,7 @@ kubectl apply -f deploy/weaver.yaml
 kubectl -n weaver rollout status deploy/weaver-runtime-operator
 ```
 
-operator 选主轮询 Weaver `GET /internal/v1/lockfiles/events`。若 Platform API 尚未提供这些路由，轮询 4xx 会退避到 1 分钟一次。手工仍可 `POST /lock.changed`。
+operator 选主轮询 Weaver `GET /internal/v1/lockfiles/events`。若 Platform API 尚未提供这些路由，轮询 4xx 会退避到 1 分钟一次。人工重试使用 [Weaver 重试接口](../docs/contract.md#人工重试)。
 
 探活：
 

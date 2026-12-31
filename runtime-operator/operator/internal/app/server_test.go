@@ -53,50 +53,14 @@ func testServer(t *testing.T, objs ...client.Object) (*Server, client.Client) {
 	return s, kube
 }
 
-func TestLockChangedCreatesOneJob(t *testing.T) {
-	s, kube := testServer(t)
-	h := s.Handler()
-	body, _ := json.Marshal(contract.LockChanged{Event: contract.EventLockChanged, StateDigest: digest, At: "2026-11-09T09:00:00Z"})
-	for i := 0; i < 2; i++ {
-		rec := httptest.NewRecorder()
-		h.ServeHTTP(rec, postJSON("/lock.changed", body))
-		if rec.Code != http.StatusOK {
-			t.Fatalf("POST %d: %d %s", i, rec.Code, rec.Body.String())
-		}
-	}
-	var list batchv1.JobList
-	if err := kube.List(t.Context(), &list, client.InNamespace("weaver")); err != nil {
-		t.Fatal(err)
-	}
-	if len(list.Items) != 1 {
-		t.Fatalf("jobs=%d want 1", len(list.Items))
-	}
-	if list.Items[0].Name != JobName(digest) {
-		t.Fatalf("job name %s", list.Items[0].Name)
-	}
-}
-
-func TestLockChangedRecreatesFailedJob(t *testing.T) {
-	name := JobName(digest)
-	s, kube := testServer(t, &batchv1.Job{
-		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "weaver"},
-		Status:     batchv1.JobStatus{Failed: 1},
-	})
+func TestLegacyManualTriggerRejectsWithoutStartingJob(t *testing.T) {
+	s, k := testServer(t)
 	body, _ := json.Marshal(contract.LockChanged{StateDigest: digest})
 	rec := httptest.NewRecorder()
 	s.Handler().ServeHTTP(rec, postJSON("/lock.changed", body))
-	if rec.Code != http.StatusOK {
-		t.Fatalf("code %d %s", rec.Code, rec.Body.String())
-	}
-	var job batchv1.Job
-	if err := kube.Get(t.Context(), types.NamespacedName{Namespace: "weaver", Name: name}, &job); err != nil {
-		t.Fatal(err)
-	}
-	if job.Status.Failed != 0 {
-		t.Fatalf("expected new job, failed=%d", job.Status.Failed)
-	}
-	if job.Spec.Template.Spec.Containers[0].Image != "registry.example/weaver-runtime-builder:dev" {
-		t.Fatalf("builder image %s", job.Spec.Template.Spec.Containers[0].Image)
+	var jobs batchv1.JobList
+	if err := k.List(t.Context(), &jobs); err != nil || len(jobs.Items) != 0 || rec.Code != http.StatusGone {
+		t.Fatalf("jobs=%d code=%d error=%v", len(jobs.Items), rec.Code, err)
 	}
 }
 
@@ -151,11 +115,8 @@ func TestJobName(t *testing.T) {
 
 func TestBuilderJobRootlessBuildKit(t *testing.T) {
 	s, kube := testServer(t)
-	body, _ := json.Marshal(contract.LockChanged{StateDigest: digest})
-	rec := httptest.NewRecorder()
-	s.Handler().ServeHTTP(rec, postJSON("/lock.changed", body))
-	if rec.Code != http.StatusOK {
-		t.Fatalf("code %d %s", rec.Code, rec.Body.String())
+	if _, created, err := s.ensureAttempt(t.Context(), digest, 0); err != nil || !created {
+		t.Fatalf("created=%t err=%v", created, err)
 	}
 	var job batchv1.Job
 	if err := kube.Get(t.Context(), types.NamespacedName{Namespace: "weaver", Name: JobName(digest)}, &job); err != nil {
@@ -212,11 +173,8 @@ func TestBuilderJobRootlessBuildKit(t *testing.T) {
 func TestBuilderJobMountsRegistrySecret(t *testing.T) {
 	s, kube := testServer(t)
 	s.cfg.RegistrySecret = "registry-secret"
-	body, _ := json.Marshal(contract.LockChanged{StateDigest: digest})
-	rec := httptest.NewRecorder()
-	s.Handler().ServeHTTP(rec, postJSON("/lock.changed", body))
-	if rec.Code != http.StatusOK {
-		t.Fatalf("code %d %s", rec.Code, rec.Body.String())
+	if _, created, err := s.ensureAttempt(t.Context(), digest, 0); err != nil || !created {
+		t.Fatalf("created=%t err=%v", created, err)
 	}
 	var job batchv1.Job
 	if err := kube.Get(t.Context(), types.NamespacedName{Namespace: "weaver", Name: JobName(digest)}, &job); err != nil {
