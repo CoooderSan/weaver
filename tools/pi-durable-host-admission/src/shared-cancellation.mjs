@@ -25,6 +25,7 @@ export function sharedCancellation(url, runtime, active, cancel) {
   }
   async function query(sql, ids) {
     initialized ??= init().catch(error => { initialized = undefined; throw error; });
+    await initialized;
     return pool.query(sql, [runtime, ids]);
   }
   async function check(ids) {

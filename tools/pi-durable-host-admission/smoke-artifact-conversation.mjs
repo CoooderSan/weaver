@@ -175,6 +175,23 @@ try {
     return find();
   };
   const a = await start("A");
+  // Hold the initializer behind another transaction so concurrent first
+  // requests cannot accidentally win a race against CREATE TABLE.
+  const lock = new pg.Client({ connectionString: url.href });
+  await lock.connect();
+  try {
+    await lock.query("SELECT pg_advisory_lock(hashtext('weaver_run_cancellations'))");
+    const cancelPath = "runs/" + randomUUID() + "/cancel";
+    const requests = Promise.all([a.post(cancelPath, {}), a.post(cancelPath, {})]);
+    await waitFor(async () => (await lock.query(
+      "SELECT 1 FROM pg_locks WHERE database=(SELECT oid FROM pg_database WHERE datname=current_database()) AND locktype='advisory' AND NOT granted"
+    )).rowCount > 0);
+    await lock.query("SELECT pg_advisory_unlock_all()");
+    assert.deepEqual((await requests).map(response => response.status), [202, 202]);
+    assert.equal((await lock.query("SELECT run_id FROM weaver_run_cancellations")).rowCount, 1);
+  } finally {
+    await lock.end();
+  }
   const admit = () => a.post("admission", { ...binding, schemaVersion: 1, runtimeReleaseDigest, compositionId,
     artifactDocumentCanonical: canonicalJson(doc), policy: { timeoutMs: 20000, maxOutputTokens: 1024 }, expectedHostStateLineageId: hostStateLineageId,
     requestDigest: "sha256:" + "e".repeat(64) });
