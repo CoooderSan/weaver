@@ -388,8 +388,58 @@ try {
   assert.equal((await c.post("runs/" + active + "/cancel", {})).status, 202);
   assert.equal((await result(active)).outcome, "cancelled");
   unblock();
+  const postRun = (host, runId, text) => host.post("runs", { ...binding, runId, conversationId, input: { text },
+    callbackBaseUrl: base, agent: { documentCanonical: canonicalJson(doc), codeArtifactDigest: codeArtifact.digest } });
+  const storedOutcome = async (runId) => {
+    const db = new pg.Client({ connectionString: url.href });
+    await db.connect();
+    try {
+      const stored = await db.query("SELECT payload FROM weaver_run_callbacks WHERE run_id=$1", [runId]);
+      return stored.rows[0] ? JSON.parse(stored.rows[0].payload).result?.outcome : null;
+    } finally {
+      await db.end();
+    }
+  };
+  const idle = async host => {
+    await waitFor(async () => !(await (await drain(host, "hold")).json()).busy);
+    assert.equal((await drain(host, "release")).status, 200);
+  };
+  {
+    let resume;
+    blockedModel = new Promise(resolve => { resume = resolve; });
+    const before = records.models.length;
+    const runId = randomUUID();
+    assert.equal((await postRun(c, runId, "hold-replay")).status, 202);
+    await waitFor(() => records.models.length > before);
+    assert.equal((await (await drain(c, "hold")).json()).busy, true);
+    const replay = await postRun(c, runId, "hold-replay");
+    assert.equal(replay.status, 202);
+    assert.equal((await replay.json()).executionId, "pi-durable-" + runId);
+    assert.equal((await postRun(d, runId, "hold-replay")).status, 202);
+    resume();
+    assert.equal((await result(runId)).outcome, "succeeded");
+    assert.equal(records.models.filter(messages => JSON.stringify(messages).includes("hold-replay")).length, 2);
+    assert.equal(await storedOutcome(runId), "succeeded");
+    await idle(c);
+    await idle(d);
+  }
+  {
+    let resume;
+    blockedModel = new Promise(resolve => { resume = resolve; });
+    const before = records.models.length;
+    const runId = randomUUID();
+    const submitted = await Promise.all([postRun(c, runId, "dual-submit"), postRun(d, runId, "dual-submit")]);
+    assert.deepEqual(submitted.map(response => response.status), [202, 202]);
+    await waitFor(() => records.models.length > before);
+    resume();
+    assert.equal((await result(runId)).outcome, "succeeded");
+    assert.equal(records.models.filter(messages => JSON.stringify(messages).includes("dual-submit")).length, 2);
+    assert.equal(await storedOutcome(runId), "succeeded");
+    await idle(c);
+    await idle(d);
+  }
   console.log(JSON.stringify({ ok: true, crossReplica: true, cancelDuringGeneration: true, originalDigest: codeArtifact.digest,
-    loadMs: evidence.map(x => x.payload.loadMs), cancelWhileLoading: true }));
+    loadMs: evidence.map(x => x.payload.loadMs), cancelWhileLoading: true, holdReplay: true, dualSubmit: true }));
 } finally {
   for (const child of children) child.kill("SIGKILL");
   platform.closeAllConnections();

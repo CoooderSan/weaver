@@ -23,7 +23,7 @@ import { openAICompletionsApi } from "@earendil-works/pi-ai/api/openai-completio
 import { fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
 import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
 import { openPgStorage, pgReachable, releasePgStorage, clearPgStorageHandleCache } from "./storage-pg.mjs";
-import { openTurnLease } from "./turn-lease.mjs";
+import { openTurnLease, TurnLeaseBusy } from "./turn-lease.mjs";
 import { startHeartbeat } from "./heartbeat.mjs";
 import { createStubModels, createTranscriptFaux } from "./model.mjs";
 import { admittedAgent, canonicalJson, digestOf } from "./agent.mjs";
@@ -680,6 +680,64 @@ function answerText(entry) {
   return content.filter((item) => item.type === "text").map((item) => item.text).join("\n");
 }
 
+function applySavedCompletion(run, saved) {
+  Object.assign(run, saved, { status: saved.result.outcome });
+  run.reusedCompletion = true;
+}
+
+function localRunRecord(runId) {
+  const live = runs.get(runId);
+  if (live) return live;
+  try {
+    lstatSync(metadataPath(runId));
+    return { runId, executionId: executionId(runId) };
+  } catch (error) {
+    if (error.code === "ENOENT") return null;
+    throw error;
+  }
+}
+
+/**
+ * Takes this conversation's turn, or reuses another replica's terminal envelope.
+ * A waiter must not mint a failed result: the holder still has to finish setup and the
+ * model budget after it acquires, so a wait bounded by policy.timeoutMs is too short.
+ * The lease itself outlives the budget by a margin so a long turn is not stolen mid-flight;
+ * a replica that dies leaves an expiry behind instead of a permanent lock.
+ */
+async function takeTurnLease(run, prefix) {
+  const lease = await openTurnLease(STORAGE_URL);
+  let owned = false;
+  try {
+    for (;;) {
+      const saved = await cancellations?.completion(run.runId);
+      if (saved?.result) {
+        applySavedCompletion(run, saved);
+        return false;
+      }
+      try {
+        // Short slices so a waiter notices the holder's checkpoint without waiting out
+        // the admitted budget. Heartbeat still covers a dead replica within one expiry.
+        const release = await lease.acquire(prefix, HOST_ID,
+          { waitMs: 1_000, ttlMs: 45_000, heartbeatMs: 15_000 });
+        const again = await cancellations?.completion(run.runId);
+        if (again?.result) {
+          applySavedCompletion(run, again);
+          await release().catch(() => {});
+          return false;
+        }
+        owned = true;
+        run.releaseTurn = async () => { try { await release(); } finally { await lease.close(); } };
+        return true;
+      } catch (error) {
+        if (!(error instanceof TurnLeaseBusy)) throw error;
+        if (run.status === "cancelled") await cancellations?.request(run.runId).catch(() => {});
+      }
+    }
+  } finally {
+    if (!owned) await lease.close().catch(() => {});
+  }
+}
+
 /**
  * Namespaces one conversation inside the shared journal.
  *
@@ -687,27 +745,6 @@ function answerText(entry) {
  * file. A UUID is not a valid SQL identifier, hence the hex form; the prefix rule (`c_` + hex) is
  * checked by the storage core itself as well.
  */
-/**
- * Waits for this conversation's turn, bounded by the admitted policy: a turn may not outlive its
- * budget, so waiting for one cannot either. The lease itself outlives the budget by a margin so a
- * long turn is not stolen mid-flight; a replica that dies leaves an expiry behind instead of a
- * permanent lock.
- */
-async function acquireTurnLease(prefix, timeoutMs) {
-  const lease = await openTurnLease(STORAGE_URL);
-  const budgetMs = Number(timeoutMs) > 0 ? Number(timeoutMs) : 300_000;
-  // The lease is refreshed while the turn runs, so the expiry only has to cover a dead replica,
-  // not the longest possible turn. A surviving replica then takes over within one expiry.
-  try {
-    const release = await lease.acquire(prefix, HOST_ID,
-      { waitMs: Math.max(5_000, budgetMs), ttlMs: 45_000, heartbeatMs: 15_000 });
-    return async () => { try { await release(); } finally { await lease.close(); } };
-  } catch (error) {
-    await lease.close();
-    throw error;
-  }
-}
-
 function conversationPrefix(conversationId) {
   return `c_${String(conversationId).replaceAll("-", "").toLowerCase()}`;
 }
@@ -883,6 +920,7 @@ async function execute(run) {
   inFlight.add(run.runId);
   run.cancellation = new AbortController();
   let codeHandle;
+  let ownedTurn = false;
   try {
     // 已结算的模型不再提交，重启后只恢复取消核对
     if (run.candidate) {
@@ -939,10 +977,13 @@ async function execute(run) {
     // could both start writing before either notices.
     const prefix = run.conversationId ? conversationPrefix(run.conversationId)
       : "r_" + run.runId.replaceAll("-", "").toLowerCase();
-    if (STORAGE_URL) run.releaseTurn = await acquireTurnLease(prefix, policy?.timeoutMs);
+    if (STORAGE_URL) {
+      ownedTurn = await takeTurnLease(run, prefix);
+      if (run.result) return;
+    }
     const saved = await cancellations?.completion(run.runId);
     if (saved?.result) {
-      Object.assign(run, saved, { status: saved.result.outcome });
+      applySavedCompletion(run, saved);
       return;
     }
     if (saved?.events?.length) {
@@ -1079,6 +1120,13 @@ async function execute(run) {
     };
     await reconcileResult(run);
   } catch (failure) {
+    if (!ownedTurn) {
+      const saved = await cancellations?.completion(run.runId).catch(() => null);
+      if (saved?.result) {
+        applySavedCompletion(run, saved);
+        return;
+      }
+    }
     if (run.status === "cancelled") {
       run.result = { runId: run.runId, sessionId: run.executionId, outcome: "cancelled",
         completedAt: new Date().toISOString(), summary: "run-cancelled", artifacts: [] };
@@ -1105,7 +1153,7 @@ async function execute(run) {
     if (run.releaseStorage) await run.releaseStorage().catch(() => {});
     if (run.releaseTurn) await run.releaseTurn().catch(() => {});
     inFlight.delete(run.runId);
-    await cancellations?.finish(run.runId).catch(() => console.error("cancel-cleanup-unavailable"));
+    if (ownedTurn) await cancellations?.finish(run.runId).catch(() => console.error("cancel-cleanup-unavailable"));
   }
 }
 
@@ -1223,19 +1271,18 @@ const server = http.createServer(async (req, res) => {
     }
     if (req.method === "POST" && url.pathname === "/runtime/v1/runs") {
       const body = await readJson(req).catch(() => null);
-      if (admissionBlocked()) {
-        return rejectBeforeAccept(res, body, { code: "runtime-not-ready", status: readiness === "ready" ? "quiescing" : readiness });
-      }
       const invalid = validateSubmit(body);
       if (invalid) return send(res, 422, { code: "invalid-run-submit", field: invalid });
-      const existing = runs.get(body.runId);
-      if (existing) return send(res, 202, acceptBody(existing.runId, existing.executionId));
+      const existing = localRunRecord(body.runId);
+      if (existing) return send(res, 202, acceptBody(body.runId, existing.executionId ?? executionId(body.runId)));
       let saved;
       if (cancellations) {
         try { saved = await cancellations.completion(body.runId); }
         catch { return rejectBeforeAccept(res, body, { code: "run-storage-unavailable" }); }
-        if (saved?.resultSent || runs.has(body.runId)) return send(res, 202, acceptBody(body.runId, executionId(body.runId)));
-        if (admissionBlocked()) return rejectBeforeAccept(res, body, { code: "runtime-not-ready" });
+        if (saved?.resultSent) return send(res, 202, acceptBody(body.runId, executionId(body.runId)));
+      }
+      if (!saved?.result && admissionBlocked()) {
+        return rejectBeforeAccept(res, body, { code: "runtime-not-ready", status: readiness === "ready" ? "quiescing" : readiness });
       }
       if (!saved?.result && body.agent?.codeArtifactDigest) {
         const doc = JSON.parse(body.agent.documentCanonical);
