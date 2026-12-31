@@ -8,6 +8,8 @@ import io.ecochain.weaver.platform.application.publication.PublicationFixtures;
 import io.ecochain.weaver.platform.application.runtime.RuntimeBindingAuthority;
 import io.ecochain.weaver.platform.application.runtime.RuntimeCancellationRequest;
 import io.ecochain.weaver.platform.application.runtime.RuntimeExecutionRequest;
+import io.ecochain.weaver.platform.application.runtime.RuntimeExecutionStrategy;
+import io.ecochain.weaver.platform.infrastructure.runtime.RoutingRuntimeExecutionStrategy;
 import io.ecochain.weaver.platform.domain.model.RuntimeReadiness;
 import io.ecochain.weaver.platform.domain.model.RuntimeReadinessDigests;
 import org.junit.jupiter.api.AfterEach;
@@ -354,6 +356,29 @@ class PiRuntimeHttpTransportTest {
                 Duration.ofSeconds(1)))
                 .isInstanceOf(IllegalStateException.class)
                 .hasMessage("Pi host cancellation request exceeds limit");
+    }
+
+    @Test
+    void durableHttpDispatchPreservesPermanentRejectionForFencedSettlement() throws Exception {
+        var dispatch = request(UUID.randomUUID());
+        server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/health", exchange -> respond(exchange, 200, Map.of("status", "ready")));
+        server.createContext("/runtime/v1/runs", exchange -> {
+            exchange.getRequestBody().readAllBytes();
+            respond(exchange, 422, Map.of("code", "code-artifact-not-approved"));
+        });
+        server.start();
+        var timeout = Duration.ofSeconds(1);
+        var client = new PiRuntimeHttpTransport(json,
+                URI.create("http://127.0.0.1:" + server.getAddress().getPort()),
+                URI.create("https://platform.example/callbacks"), "platform-only", timeout, timeout, true);
+        var port = new PiRuntimeExecutionPort(PiRuntimeGatewayProvider.developmentHttpHostRegistration(
+                dispatch.runtimeId()::equals, client, dispatch.runtimeId(), timeout, timeout));
+        var strategy = new RoutingRuntimeExecutionStrategy(client, java.util.List.of(port));
+
+        var outcome = strategy.dispatch(dispatch, timeout);
+        assertThat(outcome.status()).isEqualTo(RuntimeExecutionStrategy.DispatchStatus.REJECTED_BEFORE_ACCEPTANCE);
+        assertThat(outcome.executionId()).isNull();
     }
 
     @Test

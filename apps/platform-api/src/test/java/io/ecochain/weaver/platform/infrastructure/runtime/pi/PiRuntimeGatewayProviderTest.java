@@ -46,14 +46,14 @@ class PiRuntimeGatewayProviderTest {
     }
 
     @Test
-    void translatesOnlyDefinitePreAcceptanceRejectionIntoSafeRetry() {
+    void propagatesPermanentRejectionWithoutAnExecutionIdentity() {
         RuntimeExecutionRequest execution = request();
         when(gateway.submit(execution, DISPATCH_TIMEOUT))
                 .thenThrow(new RuntimeRunGateway.SubmitRejectedException());
 
         RuntimeExecutionPort.DispatchResult result = port(true).dispatch(execution);
 
-        assertThat(result.disposition()).isEqualTo(RuntimeExecutionPort.DispatchDisposition.RETRY_BEFORE_SIDE_EFFECT);
+        assertThat(result.disposition()).isEqualTo(RuntimeExecutionPort.DispatchDisposition.REJECTED_BEFORE_ACCEPTANCE);
         assertThat(result.executionId()).isNull();
     }
 

@@ -16,6 +16,8 @@ public interface RuntimeExecutionPort {
 
     enum DispatchDisposition {
         ACCEPTED,
+        /** This attempt was definitively refused. Earlier attempts still require fencing. */
+        REJECTED_BEFORE_ACCEPTANCE,
         RETRY_BEFORE_SIDE_EFFECT,
         RECOVERY_OWNED
     }
@@ -54,8 +56,9 @@ public interface RuntimeExecutionPort {
                     || disposition == DispatchDisposition.RECOVERY_OWNED) && !hasIdentity) {
                 throw new IllegalArgumentException("accepted or recovery-owned dispatch requires an execution identity");
             }
-            if (disposition == DispatchDisposition.RETRY_BEFORE_SIDE_EFFECT && hasIdentity) {
-                throw new IllegalArgumentException("pre-side-effect retry must not carry an execution identity");
+            if ((disposition == DispatchDisposition.RETRY_BEFORE_SIDE_EFFECT
+                    || disposition == DispatchDisposition.REJECTED_BEFORE_ACCEPTANCE) && hasIdentity) {
+                throw new IllegalArgumentException("unaccepted dispatch must not carry an execution identity");
             }
             this.executionId = executionId;
             this.disposition = disposition;
