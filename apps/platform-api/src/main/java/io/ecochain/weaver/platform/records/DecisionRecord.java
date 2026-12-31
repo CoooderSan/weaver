@@ -11,9 +11,24 @@ import static io.ecochain.weaver.platform.records.RecordEvent.*;
 /** 按追加顺序保存证据的只读快照。 */
 public record DecisionRecord(String businessSystemId, String id, String input, String assumptions,
                              String runId, List<RecordEvent> events) {
+    /**
+     * 创建可按原路径回读的快照，保留输入原文
+     * @param businessSystemId 非空系统标识
+     * @param id 非空单路径段
+     * @param input 非空输入
+     * @param assumptions 可空假设
+     * @param runId 可空来源
+     * @param events 非空列表，可无事件
+     * @throws IllegalArgumentException 标识或文本非法、索引超限
+     */
     public DecisionRecord {
         requireText(businessSystemId, "businessSystemId");
         requireText(id, "id");
+        // 保留可编码的空格与 Unicode，排除路径分隔符、二次解码和相对路径
+        if (!id.matches("[ A-Za-z0-9._~\\x{A0}-\\x{D7FF}\\x{E000}-\\x{10FFFF}-]+") || id.equals(".") || id.equals("..")) {
+            throw new IllegalArgumentException("Invalid record id");
+        }
+        requireIndexSize(businessSystemId, id);
         requireText(input, "input");
         if (runId != null) requireText(runId, "runId");
         events = List.copyOf(events);
@@ -88,7 +103,36 @@ public record DecisionRecord(String businessSystemId, String id, String input, S
         }));
     }
 
+    /**
+     * 为默认 8 KiB PostgreSQL 页的 B-tree 元组预留头部、对齐和定长列空间
+     * @param parts 同一索引中的非空文本列
+     * @throws IllegalArgumentException 合计超过 2500 字节时拒绝写入
+     */
+    private static void requireIndexSize(String... parts) {
+        int remaining = 2500;
+        for (String part : parts) {
+            remaining -= part.getBytes(java.nio.charset.StandardCharsets.UTF_8).length;
+            if (remaining < 0) {
+                throw new IllegalArgumentException("Index key exceeds 2500 UTF-8 bytes");
+            }
+        }
+    }
+
+    /**
+     * 追加前按实际唯一索引分别校验，避免数据库写入失败
+     * @param event 非空待追加事件
+     * @return 新快照，重复投递时返回原快照
+     * @throws IllegalArgumentException 索引超限或引用非法
+     * @throws DecisionRecordConflictException 事件或报告冲突
+     */
     DecisionRecord append(RecordEvent event) {
+        requireIndexSize(businessSystemId, id, event.key());
+        if (event.payload() instanceof CalculationReport report) {
+            requireIndexSize(businessSystemId, id, report.calculationId(), report.modelVersion());
+            for (Candidate candidate : report.candidates()) {
+                requireIndexSize(businessSystemId, id, event.key(), candidate.candidateId());
+            }
+        }
         var existing = byKey(event.key());
         if (existing.isPresent()) {
             if (existing.get().equals(event)) return this;

@@ -3,6 +3,7 @@
   "title": "Decision Record",
   "$ref": "#/$defs/DecisionRecord",
   "$defs": {
+    "RecordId": { "type": "string", "$ref": "#/$defs/Text", "pattern": "^[ A-Za-z0-9._~\\u00A0-\\uD7FF\\uE000-\\u{10FFFF}-]+$", "not": { "enum": [".", ".."] } },
     "Text": { "type": "string", "pattern": "\\S" },
     "OptionalText": { "type": ["string", "null"], "pattern": "\\S" },
     "CreateDecisionRecord": {
@@ -10,7 +11,7 @@
       "additionalProperties": false,
       "required": ["id", "input"],
       "properties": {
-        "id": { "$ref": "#/$defs/Text" },
+        "id": { "$ref": "#/$defs/RecordId" },
         "input": { "$ref": "#/$defs/Text", "description": "保留原始文本，包括空格、换行和数值的原始写法。" },
         "assumptions": { "type": ["string", "null"] },
         "runId": { "$ref": "#/$defs/OptionalText", "description": "可选来源，不参与授权。" }
@@ -136,7 +137,7 @@
       "additionalProperties": false,
       "required": ["id", "input", "events", "selectionStatus", "effectiveSelectionId", "candidatesWithoutOriginal"],
       "properties": {
-        "id": { "$ref": "#/$defs/Text" },
+        "id": { "$ref": "#/$defs/RecordId" },
         "input": { "$ref": "#/$defs/Text" },
         "assumptions": { "type": ["string", "null"] },
         "runId": { "$ref": "#/$defs/OptionalText" },
@@ -158,7 +159,7 @@
       "additionalProperties": false,
       "required": ["id", "eventCount", "reportCount", "adoptionCount", "actualCount", "correctionCount", "evidenceCount"],
       "properties": {
-        "id": { "$ref": "#/$defs/Text" },
+        "id": { "$ref": "#/$defs/RecordId" },
         "eventCount": { "$ref": "#/$defs/EventCount", "description": "All events on the record, including superseded choices and corrections." },
         "reportCount": { "$ref": "#/$defs/EventCount" },
         "adoptionCount": { "$ref": "#/$defs/EventCount" },

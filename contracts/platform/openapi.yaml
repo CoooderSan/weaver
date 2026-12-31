@@ -1845,7 +1845,7 @@ components:
       in: path
       required: true
       schema:
-        $ref: ./schemas/decision-records.schema.json#/$defs/Text
+        $ref: ./schemas/decision-records.schema.json#/$defs/RecordId
     AgentId:
       name: agentId
       in: path

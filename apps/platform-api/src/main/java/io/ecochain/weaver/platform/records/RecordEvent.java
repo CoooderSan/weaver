@@ -102,7 +102,19 @@ public record RecordEvent(String key, String runId, Payload payload) {
         }
     }
 
+    // 对齐 Ajv 的 ECMAScript 空白集合，包括不换行空格和 BOM
+    private static final java.util.regex.Pattern NON_SPACE =
+            java.util.regex.Pattern.compile("[^\\p{Z}\\t-\\r\\uFEFF]");
+
+    /**
+     * 验证必填文本而不改写原文
+     * @param value 可空待校验文本
+     * @param field 非空字段名
+     * @throws IllegalArgumentException 文本缺失或全为空白
+     */
     static void requireText(String value, String field) {
-        if (value == null || value.isBlank()) throw new IllegalArgumentException(field + " is required");
+        if (value == null || !NON_SPACE.matcher(value).find()) {
+            throw new IllegalArgumentException(field + " is required");
+        }
     }
 }
