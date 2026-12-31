@@ -9,7 +9,7 @@
 import { sharedCancellation } from "./shared-cancellation.mjs";
 import http from "node:http";
 import { performance } from "node:perf_hooks";
-import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { join, resolve, sep } from "node:path";
 import { randomUUID } from "node:crypto";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
@@ -1175,16 +1175,6 @@ function hasPendingWork() {
   return recoveryPending || inFlight.size > 0 || [...runs.values()].some(run => !run.resultSent);
 }
 
-function consumeFault(path) {
-  try {
-    unlinkSync(path);
-    return true;
-  } catch (error) {
-    if (error.code === "ENOENT") return false;
-    throw error;
-  }
-}
-
 function turnPersisted(run) {
   return !run.result || run.resultCheckpointed === true || !cancellations;
 }
@@ -1205,7 +1195,6 @@ async function deliverTerminal(run) {
   try {
     persist(run);
     if (cancellations && run.result) {
-      if (consumeFault(join(DATA_DIR, "checkpoint.fault"))) throw new Error("checkpoint-unavailable");
       const stored = await cancellations.checkpoint(run);
       if (stored?.result) Object.assign(run, stored, { status: stored.result.outcome });
       run.resultCheckpointed = true;

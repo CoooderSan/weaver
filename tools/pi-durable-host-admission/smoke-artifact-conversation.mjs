@@ -150,8 +150,9 @@ try {
   await once(platform, "listening");
   const base = "http://127.0.0.1:" + platform.address().port;
   await writeFile(approvals, codeArtifact.digest);
-  async function start(replica) {
-    const child = spawn(process.execPath, [fileURLToPath(new URL("src/host.mjs", import.meta.url))], {
+  async function start(replica, options = {}) {
+    const host = fileURLToPath(new URL("src/host.mjs", import.meta.url));
+    const child = spawn(process.execPath, [...(options.nodeArgs ?? []), host], {
       env: {
         PORT: "0", RUNTIME_DRAIN_TOKEN: drainToken, WEAVER_DATA_DIR: join(root, replica), WEAVER_MODEL_MODE: "loopback",
         WEAVER_RUNTIME_ID: binding.runtimeId, WEAVER_PLATFORM_TOKEN: token,
@@ -160,6 +161,7 @@ try {
         WEAVER_COMPOSITION_ID: compositionId, WEAVER_COMPOSITION_TOOLS: "color_count",
         WEAVER_ARTIFACT_BASE_URL: base + "/", WEAVER_ARTIFACT_APPROVALS: approvals,
         WEAVER_ARTIFACT_CACHE_DIR: join(root, replica, "cache"),
+        ...options.env,
       }, stdio: ["ignore", "pipe", "pipe"],
     });
     children.add(child);
@@ -463,15 +465,18 @@ try {
     getReceiptStatus = 200;
     artifactStatus = 200;
   }
+  const holder = await start("F", {
+    nodeArgs: ["--import", fileURLToPath(new URL("test-support/checkpoint-fault.mjs", import.meta.url))],
+    env: { WEAVER_CHECKPOINT_FAULTS: "1" },
+  });
   {
     let resume;
     blockedModel = new Promise(resolve => { resume = resolve; });
     const before = records.models.length;
     const runId = randomUUID();
-    assert.equal((await postRun(c, runId, "checkpoint-fault")).status, 202);
+    assert.equal((await postRun(holder, runId, "checkpoint-fault")).status, 202);
     await waitFor(() => records.models.length > before);
-    await writeFile(join(root, "C", "checkpoint.fault"), "1");
-    assert.equal((await (await drain(c, "hold")).json()).busy, true);
+    assert.equal((await (await drain(holder, "hold")).json()).busy, true);
     getReceiptStatus = 503;
     artifactStatus = 503;
     assert.equal((await postRun(e, runId, "checkpoint-fault")).status, 202);
@@ -479,7 +484,7 @@ try {
     assert.equal((await result(runId)).outcome, "succeeded");
     assert.equal(records.models.filter(messages => JSON.stringify(messages).includes("checkpoint-fault")).length, 2);
     assert.equal(await storedOutcome(runId), "succeeded");
-    await idle(c);
+    await idle(holder);
     await idle(e);
     getReceiptStatus = 200;
     artifactStatus = 200;
