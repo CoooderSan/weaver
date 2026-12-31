@@ -25,10 +25,10 @@ import (
 )
 
 func TestProtectedPreview(t *testing.T) {
-	for _, scenario := range []string{"not scheduled", "not accepting", "mixed replicas", "wrong lineage", "wrong release", "wrong target", "missing target", "wrong approval", "wrong replacement", "stale endpoint", "busy primary", "busy preview", "restart cleanup", "sealed stale", "success"} {
+	for _, scenario := range []string{"not scheduled", "not accepting", "mixed replicas", "wrong lineage", "wrong release", "wrong target", "missing target", "wrong approval", "wrong composition digest", "wrong replacement", "stale endpoint", "busy primary", "busy preview", "restart cleanup", "sealed stale", "success"} {
 		t.Run(scenario, func(t *testing.T) {
 			ctx := t.Context()
-			identity := rolloutIdentity{HostStateLineageID: "ff8a9ce5-32b0-4b0e-97ed-70d2ceb90145", RuntimeReleaseDigest: digest, CompositionID: "pi-durable-standard", ApprovalDigest: digest}
+			identity := rolloutIdentity{HostStateLineageID: "ff8a9ce5-32b0-4b0e-97ed-70d2ceb90145", RuntimeReleaseDigest: digest, CompositionID: "pi-durable-standard", CompositionDigest: digest, ApprovalDigest: digest}
 			target := &identity.CodeArtifactTarget
 			target.Format = "weaver-node-v1"
 			target.Harness = "pi-durable"
@@ -123,8 +123,16 @@ func TestProtectedPreview(t *testing.T) {
 			// Simulate a Deployment controller and EndpointSlice controller:
 			// a successful image change replaces the primary Pod, then the
 			// Service switches back to the replacement before preview drain.
+			previewSealed := false
 			if success {
 				s.kube = interceptor.NewClient(k.(client.WithWatch), interceptor.Funcs{
+					Delete: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.DeleteOption) error {
+						if !previewSealed || obj.GetLabels()[retiringPreview] != string(preview.UID) {
+							t.Fatal("delete before sealed retirement")
+						}
+						must(c.Delete(ctx, obj, opts...))
+						return io.ErrUnexpectedEOF
+					},
 					Create: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
 						d := obj.(*appsv1.Deployment)
 						if d.Annotations[previewIdentity] != identity.digest() || !previewMatches(preview, d) || d.Spec.Selector.MatchLabels[laneLabel] != previewLane || !metav1.IsControlledBy(d, primary) {
@@ -164,6 +172,12 @@ func TestProtectedPreview(t *testing.T) {
 				var body map[string]string
 				must(json.NewDecoder(r.Body).Decode(&body))
 				isPrimary := r.URL.Hostname() == "127.0.0.1"
+				if body["action"] == "seal" && !isPrimary {
+					if body["owner"] != string(preview.UID) {
+						t.Fatal("wrong preview owner")
+					}
+					previewSealed = true
+				}
 				if body["action"] == "hold" {
 					held = true
 					order = append(order, r.URL.Hostname())
@@ -200,6 +214,8 @@ func TestProtectedPreview(t *testing.T) {
 						reported.CodeArtifactTarget.NodeModuleABI = "138"
 					case "missing target":
 						reported.CodeArtifactTarget.HarnessVersion = ""
+					case "wrong composition digest":
+						reported.CompositionDigest = "sha256:" + strings.Repeat("e", 64)
 					case "wrong approval":
 						reported.ApprovalDigest = "sha256:" + strings.Repeat("f", 64)
 					}

@@ -125,7 +125,41 @@ async function resolveHostLineage() {
   }
 }
 
-/** Fields an admission bundle must carry before this host accepts it. */
+/** Single source for catalog publication, rollout checks and admission. */
+function composition(catalog = {}) {
+  return {
+    runtimeReleaseDigest: RELEASE_DIGEST,
+    compositionId: process.env.WEAVER_COMPOSITION_ID ?? "pi-durable-standard",
+    ...catalog,
+    tools: installedAgentTools(),
+    requiredTools: installedAgentTools(),
+    policies: [{
+      policyId: process.env.WEAVER_POLICY_ID ?? "pi-durable-standard",
+      policyVersion: Number(process.env.WEAVER_POLICY_VERSION ?? "1"),
+      timeoutMs: Number(process.env.WEAVER_POLICY_TIMEOUT_MS ?? "120000"),
+      maxOutputTokens: Number(process.env.WEAVER_POLICY_MAX_OUTPUT_TOKENS ?? "4096"),
+    }],
+    publicationMode: "declarative",
+  };
+}
+
+function currentPolicy(binding) {
+  const current = composition();
+  const policy = binding.policy;
+  const limit = current.policies[0];
+  return binding.runtimeReleaseDigest === current.runtimeReleaseDigest &&
+    binding.compositionId === current.compositionId &&
+    policy?.policyId === limit.policyId && policy.policyVersion === limit.policyVersion &&
+    ["timeoutMs", "maxOutputTokens"].every(key => Number.isSafeInteger(policy[key]) &&
+      policy[key] > 0 && Number.isSafeInteger(limit[key]) && policy[key] <= limit[key]);
+}
+
+function currentTools(tools) {
+  const current = composition();
+  return Array.isArray(tools) && tools.every(tool => current.tools.includes(tool)) &&
+    current.requiredTools.every(tool => tools.includes(tool));
+}
+
 function validateAdmissionBundle(bundle) {
   if (!bundle || typeof bundle !== "object" || Array.isArray(bundle)) return "bundle";
   const required = ["schemaVersion", "runtimeId", "deploymentRevisionId", "agentVersionId", "artifact",
@@ -406,7 +440,7 @@ async function postJson(url, body, attempts = 5) {
       await res.body?.cancel().catch(() => {});
       if (res.ok) return;
       lastError = new Error(`callback ${res.status}`);
-      if (res.status >= 400 && res.status < 500 && res.status !== 429) {
+      if (res.status >= 400 && res.status < 500 && res.status !== 408 && res.status !== 429) {
         lastError = new RejectedCallback(lastError.message);
         break;
       }
@@ -765,6 +799,7 @@ async function rolloutDrain(req, res) {
       runtimeId: RUNTIME_ID, accepting, hostStateLineageId: HOST_LINEAGE,
       runtimeReleaseDigest: RELEASE_DIGEST, codeArtifactTarget,
       compositionId: process.env.WEAVER_COMPOSITION_ID ?? "pi-durable-standard",
+      compositionDigest: digestOf(composition(catalog)),
       approvalDigest: digestOf(catalog.approvedCodeArtifactDigests ?? []),
     });
   }
@@ -877,8 +912,7 @@ async function execute(run) {
       receipt?.runtimeId === RUNTIME_ID && receipt.hostStateLineageId === HOST_LINEAGE &&
       receipt.runtimeReleaseDigest === RELEASE_DIGEST;
     if (agent && (PLATFORM_URL || STORAGE_URL)) {
-      const bounds = [policy?.timeoutMs, policy?.maxOutputTokens];
-      if (bounds.some(n => !Number.isSafeInteger(n) || n <= 0) || !boundReceipt) {
+      if (!boundReceipt || !currentPolicy(receipt) || !currentTools(agent.tools)) {
         throw new ArtifactError("admission-policy-unavailable");
       }
     }
@@ -1217,6 +1251,9 @@ const server = http.createServer(async (req, res) => {
         delete receipt.codeArtifactDigest;
         try {
           const document = JSON.parse(bundle.artifactDocumentCanonical);
+          if ((PLATFORM_URL || STORAGE_URL) && (!currentPolicy(bundle) || !currentTools(document.tools))) {
+            throw new ArtifactError("composition-not-approved");
+          }
           if (Object.hasOwn(document, "codeArtifact")) {
             const agent = admittedAgent(bundle.artifactDocumentCanonical, bundle.artifact?.digest);
             if (!DIGEST.test(RELEASE_DIGEST ?? "") || canonicalJson(document) !== bundle.artifactDocumentCanonical ||
@@ -1246,6 +1283,9 @@ const server = http.createServer(async (req, res) => {
       // The admission worker can promote a GET result to READY, so an old
       // local cache alone cannot authorize this transition.
       const stored = PLATFORM_URL ? await hydrateAdmissionReceipt(admissionMatch[1]) : await readAdmission(admissionMatch[1]);
+      if (stored && (PLATFORM_URL || STORAGE_URL) && !currentPolicy(stored)) {
+        return send(res, 422, { code: "composition-not-approved" });
+      }
       if (stored?.codeArtifactDigest) {
         let catalog;
         try { catalog = codeCatalog(process.env, true); } catch {
@@ -1272,20 +1312,7 @@ const server = http.createServer(async (req, res) => {
         runtimeId: RUNTIME_ID,
         hostStateLineageId: HOST_LINEAGE,
         compositions: RELEASE_DIGEST
-          ? [{
-              runtimeReleaseDigest: RELEASE_DIGEST,
-              compositionId: process.env.WEAVER_COMPOSITION_ID ?? "pi-durable-standard",
-              ...catalog,
-              tools: installedAgentTools(),
-              requiredTools: installedAgentTools(),
-              policies: [{
-                policyId: process.env.WEAVER_POLICY_ID ?? "pi-durable-standard",
-                policyVersion: Number(process.env.WEAVER_POLICY_VERSION ?? "1"),
-                timeoutMs: Number(process.env.WEAVER_POLICY_TIMEOUT_MS ?? "120000"),
-                maxOutputTokens: Number(process.env.WEAVER_POLICY_MAX_OUTPUT_TOKENS ?? "4096"),
-              }],
-              publicationMode: "declarative",
-            }]
+          ? [composition(catalog)]
           : [],
         prebuiltAgents: installedAgents(),
       };

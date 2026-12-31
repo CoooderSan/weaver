@@ -26,6 +26,7 @@ import (
 
 const laneLabel = "weaver-runtime.github.io/lane"
 const previewVersion = "weaver-runtime.github.io/preview-version"
+const retiringPreview = "weaver-runtime.github.io/retiring"
 const primarySeal = "weaver-runtime.github.io/primary-seal"
 const previewRouted = "weaver-runtime.github.io/preview-routed"
 const previewIdentity = "weaver-runtime.github.io/preview-identity"
@@ -40,6 +41,7 @@ type rolloutIdentity struct {
 	RuntimeReleaseDigest string
 	CompositionID        string
 	ApprovalDigest       string
+	CompositionDigest    string
 	CodeArtifactTarget   struct {
 		Format, Harness, HarnessVersion, NodeVersion, NodeModuleABI, Platform string
 	}
@@ -50,7 +52,7 @@ var lineageUUID = regexp.MustCompile(`(?i)^[a-f0-9]{8}-[a-f0-9]{4}-[1-5][a-f0-9]
 func (id rolloutIdentity) digest() string {
 	target := id.CodeArtifactTarget
 	if !lineageUUID.MatchString(id.HostStateLineageID) || !contract.ValidDigest(id.RuntimeReleaseDigest) ||
-		!contract.ValidDigest(id.ApprovalDigest) || id.CompositionID == "" ||
+		!contract.ValidDigest(id.CompositionDigest) || !contract.ValidDigest(id.ApprovalDigest) || id.CompositionID == "" ||
 		target.Format != "weaver-node-v1" || target.Harness != "pi-durable" || target.HarnessVersion == "" ||
 		target.NodeVersion == "" || target.NodeModuleABI == "" || target.Platform == "" {
 		return ""
@@ -235,7 +237,7 @@ func (poller *LockPoller) withPreview(ctx context.Context, dep *appsv1.Deploymen
 		return p.kube.Update(ctx, candidate)
 	}
 	version := fmt.Sprintf("%d/%s", *ev.LockVersion, ev.StateDigest)
-	if exists && (unchanged || preview.Annotations[previewVersion] != version || strings.HasPrefix(dep.Labels[primarySeal], "recover-")) {
+	if exists && (preview.Labels[retiringPreview] != "" || unchanged || preview.Annotations[previewVersion] != version || strings.HasPrefix(dep.Labels[primarySeal], "recover-")) {
 		if preview.Annotations[previewRouted] == "" && svc.Spec.Selector[laneLabel] == primaryLane && p.noPreviewPods(ctx, &preview) {
 			return errors.Join(errors.New("retiring unused preview"), p.deletePreview(ctx, &preview))
 		}
@@ -453,10 +455,16 @@ func (p *protectedRollout) retirePreview(ctx context.Context, dep, preview *apps
 	if err != nil {
 		return err
 	}
-	owner := string(uuid.NewUUID())
-	removed := false
+	owner := string(preview.UID)
+	if owner == "" {
+		return errors.New("missing preview UID")
+	}
+	retiring := preview.Labels[retiringPreview] != ""
+	if retiring && preview.Labels[retiringPreview] != owner {
+		return errors.New("foreign preview retirement")
+	}
 	defer func() {
-		if !removed {
+		if !retiring {
 			p.releaseBarrier(pods, owner)
 		}
 	}()
@@ -485,9 +493,34 @@ func (p *protectedRollout) retirePreview(ctx context.Context, dep, preview *apps
 		if err := serving(round); err != nil {
 			return err
 		}
-		err = p.deletePreview(round, preview)
-		removed = err == nil
-		return err
+		// Once retirement is recorded no retry or successor may reopen these Pods.
+		if !retiring {
+			if preview.Labels == nil {
+				preview.Labels = map[string]string{}
+			}
+			preview.Labels[retiringPreview] = owner
+			if err := p.kube.Update(round, preview); err != nil {
+				return err
+			}
+			retiring = true
+		}
+		for _, pod := range pods {
+			ack, err := p.drainRequest(round, pod.address, owner, "seal")
+			if err != nil {
+				return err
+			}
+			if *ack.Busy {
+				return errors.New("preview became busy before deletion")
+			}
+		}
+		current, err = p.replicas(round, preview)
+		if err != nil || !maps.Equal(pods, current) {
+			return errors.New("preview changed after seal")
+		}
+		if err := serving(round); err != nil {
+			return err
+		}
+		return p.deletePreview(round, preview)
 	})
 }
 
@@ -503,10 +536,19 @@ func (p *LockPoller) deletePreview(ctx context.Context, preview *appsv1.Deployme
 	if err := p.kube.Get(ctx, client.ObjectKeyFromObject(preview), &live); err != nil {
 		return err
 	}
-	if live.UID != preview.UID || live.Generation != preview.Generation || live.Annotations[previewRouted] != preview.Annotations[previewRouted] {
+	if live.Labels[retiringPreview] != preview.Labels[retiringPreview] || live.UID != preview.UID || live.Generation != preview.Generation || live.Annotations[previewRouted] != preview.Annotations[previewRouted] {
 		return errors.New("preview changed during cleanup")
 	}
-	return p.kube.Delete(ctx, preview, client.Preconditions{UID: &live.UID, ResourceVersion: &live.ResourceVersion}, client.PropagationPolicy(metav1.DeletePropagationForeground))
+	err := p.kube.Delete(ctx, preview, client.Preconditions{UID: &live.UID, ResourceVersion: &live.ResourceVersion}, client.PropagationPolicy(metav1.DeletePropagationForeground))
+	if err == nil {
+		return nil
+	}
+	var after appsv1.Deployment
+	check := p.kube.Get(ctx, client.ObjectKeyFromObject(preview), &after)
+	if apierrors.IsNotFound(check) || (check == nil && after.UID == preview.UID && after.DeletionTimestamp != nil) {
+		return nil
+	}
+	return errors.Join(err, check)
 }
 
 func previewMatches(candidate, preview *appsv1.Deployment) bool {

@@ -194,7 +194,7 @@ try {
     await lock.end();
   }
   const admit = () => a.post("admission", { ...binding, schemaVersion: 1, runtimeReleaseDigest, compositionId,
-    artifactDocumentCanonical: canonicalJson(doc), policy: { timeoutMs: 20000, maxOutputTokens: 1024 }, expectedHostStateLineageId: hostStateLineageId,
+    artifactDocumentCanonical: canonicalJson(doc), policy: { policyId: "pi-durable-standard", policyVersion: 1, timeoutMs: 20000, maxOutputTokens: 1024 }, expectedHostStateLineageId: hostStateLineageId,
     requestDigest: "sha256:" + "e".repeat(64) });
   let resumeAdmission;
   blockedDownload = new Promise(resolve => { resumeAdmission = resolve; });
@@ -246,7 +246,7 @@ try {
   const oldDir = join(root, "A", "admissions");
   await mkdir(oldDir, { recursive: true });
   await writeFile(join(oldDir, legacyRevision + ".json"), JSON.stringify({ ...legacy, runtimeReleaseDigest,
-    hostStateLineageId, policy: { timeoutMs: 20000, maxOutputTokens: 1024 } }));
+    hostStateLineageId, policy: { policyId: "pi-durable-standard", policyVersion: 1, timeoutMs: 20000, maxOutputTokens: 1024 } }));
   for (legacyStatus of [404, 503]) {
     const runId = randomUUID();
     const response = await a.post("runs", { ...legacy, runId, conversationId: randomUUID(), input: { text: "legacy" },
@@ -264,6 +264,7 @@ try {
   assert.equal(status.hostStateLineageId, hostStateLineageId);
   assert.equal(status.runtimeReleaseDigest, runtimeReleaseDigest);
   assert.equal(status.compositionId, compositionId);
+  assert.match(status.compositionDigest, /^sha256:[0-9a-f]{64}$/);
   assert.equal(status.approvalDigest, digestOf([codeArtifact.digest]));
   assert.equal(status.codeArtifactTarget.harnessVersion, codeArtifact.harnessVersion);
   assert.equal(status.codeArtifactTarget.platform, codeArtifact.platform);

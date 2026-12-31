@@ -18,7 +18,7 @@ async function until(predicate) {
   assert.fail("callback did not arrive");
 }
 
-async function setup(t, budget, failures, failEvents = false, crashOnCancel = false) {
+async function setup(t, budget, failures, failEvents = false, crashOnCancel = false, failureStatus = 503) {
   const dir = await mkdtemp(join(tmpdir(), "weaver-terminal-"));
   const runtimeId = randomUUID(), runId = randomUUID();
   const seen = { failures, terminalEvents: [], events: [], results: [], requests: 0, logs: "" };
@@ -47,7 +47,7 @@ async function setup(t, budget, failures, failEvents = false, crashOnCancel = fa
       seen.events.push(...events);
     } else if (req.url.endsWith("/result")) {
       seen.results.push(text);
-      if (seen.results.length <= seen.failures) return res.writeHead(503).end();
+      if (seen.results.length <= seen.failures) return res.writeHead(failureStatus).end();
     }
     res.writeHead(204).end();
   });
@@ -169,4 +169,12 @@ test("cancel intent survives a crash after the platform acknowledged run.started
   assert.equal(JSON.parse(seen.results[0]).outcome, "cancelled");
   assert.equal(seen.requests, 1);
   assert.deepEqual(await next.stop(), [0, null]);
+});
+
+test("408 retries identical terminal bytes without rerunning the model", async t => {
+  const { seen, host } = await setup(t, 10000, 1, false, false, 408);
+  await until(() => seen.results.length === 2);
+  assert.equal(seen.results[0], seen.results[1]);
+  assert.equal(seen.requests, 1);
+  assert.deepEqual(await host.stop(), [0, null]);
 });

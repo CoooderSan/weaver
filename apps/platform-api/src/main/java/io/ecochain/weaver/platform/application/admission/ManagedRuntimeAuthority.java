@@ -20,7 +20,8 @@ public interface ManagedRuntimeAuthority {
         /** A release digest alone cannot attest current permission for an extension. */
         public void requireCurrentApproval(UUID runtimeId, JsonNode bundle) {
             String text = bundle.path("artifactDocumentCanonical").textValue();
-            if (!WeaverCanonicalJson.parse(text).has("codeArtifact")) return;
+            // Pi supplies a live catalog for both declarative and extension deployments.
+            if (catalogCanonical == null && !WeaverCanonicalJson.parse(text).has("codeArtifact")) return;
             if (catalogCanonical == null) throw new IllegalArgumentException("Missing code approvals");
             var catalog = AgentAdmissionProtocol.catalog(WeaverCanonicalJson.parse(catalogCanonical),
                     runtimeId, lineageId, codeDigests);

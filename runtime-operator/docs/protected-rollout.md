@@ -26,11 +26,11 @@ kubectl -n weaver rollout status deployment/weaver-runtime-operator
 ## 行为和验收
 
 1. 接入平台的 Host 在监听前获取平台确认的 lineage。仅当平台明确返回 404 时才提交本地种子或新 UUID，以登记响应的权威值为准。超时、临时故障、响应缺字段时持续退避重试，旧缓存也要重新确认。未接平台的单机可保留本地 lineage，不能开启保护发布。Operator 先逐个核对主池 Host 的身份，在临时 Deployment 注解 `weaver-runtime.github.io/preview-identity` 固定兼容信息的摘要，重启后沿用。随后创建同规格、同基座配置的临时 Deployment `<name>-preview`，它使用目标镜像和独立的 `lane: preview`。Service 仍指向 primary。若新镜像未就绪、Journal 不可达或没有接单能力，主副本不暂停。零副本池无需创建预览。
-2. Operator 逐个请求 Host 的 `POST /runtime/v1/rollout-drain`。专用 Bearer、runtimeId、随机 UUID owner 和 action 必填。status 要求 accepting=true。逐个验证主池、预览池的 hostStateLineageId、runtimeReleaseDigest、compositionId、approvalDigest 与 codeArtifactTarget 的格式、Harness 及其版本、Node 版本、ABI 和平台。任一副本缺字段或偏离固定摘要时不切流。回切前对更新后的主池做相同检查。再次核对目标摘要和版本后，把 Service 指向 preview，等待该 Service 的 EndpointSlice 至少有一个可用地址且所有可用地址均属于已确认的预览副本。之后才对旧副本执行 hold。粘滞地址和既有连接仍可能得到明确拒收的 503，调用方按原 Run 重试。
+2. Operator 逐个请求 Host 的 `POST /runtime/v1/rollout-drain`。专用 Bearer、runtimeId、UUID owner 和 action 必填。status 要求 accepting=true。逐个验证主池、预览池的 hostStateLineageId、runtimeReleaseDigest、compositionId、涵盖工具、必选工具和策略的 compositionDigest、approvalDigest 与 codeArtifactTarget 的格式、Harness 及其版本、Node 版本、ABI 和平台。任一副本缺字段或偏离固定摘要时不切流。回切前对更新后的主池做相同检查。再次核对目标摘要和版本后，把 Service 指向 preview，等待该 Service 的 EndpointSlice 至少有一个可用地址且所有可用地址均属于已确认的预览副本。之后才对旧副本执行 hold。粘滞地址和既有连接仍可能得到明确拒收的 503，调用方按原 Run 重试。
 3. hold 租约 60 秒。旧 Host 继续完成已接单的执行、准入和回调。Operator 校验预览仍能服务，所有旧副本空闲后复核 Pod UID、容器重启计数及发布目标，通过 resourceVersion 更新原 Deployment。变更前超时报告 DRAIN_TIMEOUT，释放旧副本并在确认可接单时切回 primary。
-4. 原 Deployment 的新副本就绪后，先切回 primary，确认 EndpointSlice 已收敛，再排空并删除 preview。每阶段采用 RUNTIME_DRAIN_TIMEOUT（默认 30 分钟）。预览接过流量后不得直接删除，若排空超时或主池尚未恢复，保留预览等待重试。重启后依据主 Deployment UID、预览标记和当前 Service 重新核对。禁止手动接管预览或把它作为 HPA 目标。Host 启动时可能恢复任务并上报心跳，即使尚未切流，也只会自动丢弃没有 Pod 的预览。若拉取镜像失败等故障导致预览 Pod 长期无法应答，需排查 Pod 事件，恢复就绪后重试。确需人工清理时，先确认流量已回到健康主池且预览没有在途任务。
+4. 原 Deployment 的新副本就绪后，先切回 primary，确认 EndpointSlice 已收敛，再排空 preview。使用预览 UID 标记 retiring 并逐副本封存后才发送删除请求。删除响应丢失时核对 UID 和删除时间，未确认则保持封存并重试清理。每阶段采用 RUNTIME_DRAIN_TIMEOUT（默认 30 分钟）。预览接过流量后不得直接删除，若排空超时或主池尚未恢复，保留预览等待重试。重启后依据主 Deployment UID、预览标记和当前 Service 重新核对。禁止手动接管预览或把它作为 HPA 目标。Host 启动时可能恢复任务并上报心跳，即使尚未切流，也只会自动丢弃没有 Pod 的预览。若拉取镜像失败等故障导致预览 Pod 长期无法应答，需排查 Pod 事件，恢复就绪后重试。确需人工清理时，先确认流量已回到健康主池且预览没有在途任务。
 5. 在 `tools/pi-durable-host-admission` 执行 `node smoke-lineage-shared.mjs` 验证平台故障恢复和陈旧本地投影纠正。其余验收命令为 `cd runtime-operator/operator && go test ./...` 和仓库根的 `pnpm smoke:artifact-conversation`，分别覆盖未就绪、切流、忙碌、目标漂移、缺失回执、成员变化、租约冲突及冷恢复。恢复前还应检查 Service 当前 lane 与 EndpointSlice，停用功能前必须确保流量已返回 primary 并正常清退临时副本。
 
 ## 限制
 
-仅覆盖 Operator 发起的发布。Kubernetes 与 Weaver 不共享事务。网络传播延迟、人工变更、HPA、驱逐、失去领导权和进程重启仍需独立保护。失去续租 60 秒后 Host 自动解锁。已提交的 Deployment 更新会继续执行，本机制不自动回滚镜像，也不替代在途 Run 恢复。
+仅覆盖 Operator 发起的发布。Kubernetes 与 Weaver 不共享事务。网络传播延迟、人工变更、HPA、驱逐、失去领导权和进程重启仍需独立保护。普通 hold 在 60 秒后失效，已封存的 Host 不因超时解锁。已提交的 Deployment 更新会继续执行，本机制不自动回滚镜像，也不替代在途 Run 恢复。

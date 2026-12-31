@@ -160,6 +160,22 @@ class DeploymentAdmissionIntegrationTest {
         assertNoRunSideEffects(ready, 503);
     }
 
+    @Test void declarativeReadmissionRejectsReducedOutputLimit() throws Exception {
+        when(authority.authority(runtimeId)).thenAnswer(call -> new ManagedRuntimeAuthority.Binding(
+                binding.endpoint(), binding.lineageId(), binding.codeDigests(), WeaverCanonicalJson.serialize(catalog)));
+        var deployed = deploy("reduced-limit");
+        worker.tick();
+        assertThat(admissions.view(id(deployed)).status()).isEqualTo("ready");
+        jdbc.update("UPDATE deployment_admission_job SET status='PENDING', receipt_canonical=NULL, available_at=now() WHERE revision_id=?",
+                UUID.fromString(deployed.path("activeRevisionId").asText()));
+        ((ObjectNode)catalog.path("compositions").get(0).path("policies").get(0)).put("maxOutputTokens", 64);
+        catalog.remove("catalogDigest");
+        catalog.put("catalogDigest", WeaverCanonicalJson.digest(catalog));
+        worker.tick();
+        assertThat(admissions.view(id(deployed)).status()).isEqualTo("rejected");
+        assertNoRunSideEffects(id(deployed),409);
+    }
+
     @Test void missingSharedReceiptRequeuesOnlyUnconfirmedPiRevisions() throws Exception {
         var missing = deploy("missing-shared");
         worker.tick();

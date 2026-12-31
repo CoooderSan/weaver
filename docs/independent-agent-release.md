@@ -43,7 +43,7 @@ WEAVER_SMOKE_CACHE=cold WEAVER_SMOKE_SAMPLES=10 pnpm smoke:agent-release
 
 ## 按部署启用与回退
 
-1. 发布包含 SDK 的 [Host 镜像](../tools/pi-durable-host-admission/container/Dockerfile.artifacts)，先升级所有 Host，再升级控制面。确认 Service 和粘滞地址都已指向兼容实例。旧 Host 会拒绝含 `agent.codeArtifactDigest` 的新请求。遇到拒绝不可去掉该标记重试。
+1. 按 [V45 升级顺序](../runtime-operator/docs/contract.md#v45-共享准入回执升级) 暂停派发和准入 Worker，排空并停止旧 Host，完成控制面迁移后再启动包含 SDK 的新版 [Host 镜像](../tools/pi-durable-host-admission/container/Dockerfile.artifacts)。启动准入 Worker，待重新准入完成且目标版本恢复 READY 后再放流。确认 Service 和粘滞地址都已指向兼容实例。旧 Host 会拒绝含 `agent.codeArtifactDigest` 的新请求。遇到拒绝不可去掉该标记重试。
 2. 依照 [SDK 打包命令](../packages/agent-release/README.md#独立扩展制品weaver-node-v1) 生成对象，按原文件名上传外部仓库并核对下载字节。根据 [Host 配置](../tools/pi-durable-host-admission/ARTIFACTS.md) 在所有目标副本配置相同批准清单和基座摘要，使用独占的本地缓存目录。先验证仓库和模型、MCP 的网络策略。
 3. 读取最新 catalog，将 CLI 输出放入 `source.definition.codeArtifact`。通过 [发布合同](../contracts/platform/README.md#optional-independent-node-artifacts) 登记新版本。只在目标 Host 真实加载、准入返回 ready 后转移新请求。新建部署时若清单变化引发 catalog 冲突，重新取得当前批准并按平台规则重新发布，禁止改写旧版本。
 4. 在隔离集群中保留旧部署，使用新部署完成两轮会话。第一轮完成后替换 Host Pod，核对新 Pod UID、挂载的空缓存和对象下载次数。第二轮继续使用原 conversationId，核对 deploymentRevisionId、工具结果、首轮上下文和 `agent.artifact.loaded` 摘要。第三轮应命中缓存。另测阻断下载、授权过期、拒绝未批准对象和混合版本派发。使用临时命名空间并在结束后清理。
