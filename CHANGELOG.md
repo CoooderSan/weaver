@@ -7,6 +7,8 @@
 
 ### Changed
 
+- **Runtime admission and upgrades**. Managed declarative Runs require confirmed policy limits. Recovery and new Runs recheck extension approval. Rebuild and reapprove preview code bundles missing the harness version in their manifest. Protected rollouts require a lane-aware Service and temporary preview capacity. Apply Flyway V41 before retrying exhausted shared builds through the platform.
+
 - **Runtime recovery**. Shared admission requires a confirmed platform receipt. An explicit rejection after a proven pre-acceptance retry can settle the Run. Missing inactive snapshots are evicted. Host draining waits for outstanding terminal callbacks and can resend the original result on a restart with the same data directory.
 
 - **Shared Runtime compatibility** (#77, #78). The legacy Builder prepares the install manifest from the merged lock and checks existing platform pins. A late build stays in history. Only the Operator polling a matching current version can update the Runtime image. For Flyway V40, quiesce old writers and the old Operator first. Migrate the API, check the repaired target, then start the new Operator before the builders. See the [upgrade steps](runtime-operator/docs/contract.md#存量升级与-v40-修复).

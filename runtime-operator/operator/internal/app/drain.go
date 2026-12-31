@@ -34,6 +34,7 @@ type drainStatus struct {
 	RuntimeID string
 	Instance  string
 	Busy      *bool
+	Accepting bool
 }
 
 func (p *LockPoller) replicas(ctx context.Context, dep *appsv1.Deployment) (map[types.UID]replica, error) {
@@ -108,7 +109,16 @@ func (p *LockPoller) drainRequest(ctx context.Context, address, owner, action st
 		return drainStatus{}, nil
 	}
 	var status drainStatus
-	if json.NewDecoder(io.LimitReader(res.Body, 1024)).Decode(&status) != nil || status.Owner != owner || status.RuntimeID != p.cfg.WeaverRuntimeID || status.Instance == "" || status.Busy == nil {
+	if json.NewDecoder(io.LimitReader(res.Body, 1024)).Decode(&status) != nil || status.RuntimeID != p.cfg.WeaverRuntimeID {
+		return drainStatus{}, errors.New("invalid runtime identity")
+	}
+	if action == "status" {
+		if !status.Accepting {
+			return drainStatus{}, errors.New("host is not accepting submissions")
+		}
+		return status, nil
+	}
+	if status.Owner != owner || status.Instance == "" || status.Busy == nil {
 		return drainStatus{}, errors.New("incomplete host drain acknowledgement")
 	}
 	return status, nil
@@ -140,28 +150,16 @@ func (p *LockPoller) rollout(ctx context.Context, ev contract.LockfileEvent) err
 	if err := p.kube.Get(ctx, key, &dep); err != nil {
 		return err
 	}
-	for i, c := range dep.Spec.Template.Spec.Containers {
-		if (i == 0 && p.cfg.RuntimeContainer == "") || c.Name == p.cfg.RuntimeContainer {
-			if c.Image == *ev.ImageRef {
-				if dep.Spec.Replicas == nil || dep.Status.ObservedGeneration < dep.Generation ||
-					dep.Status.UpdatedReplicas != *dep.Spec.Replicas ||
-					dep.Status.AvailableReplicas != *dep.Spec.Replicas ||
-					dep.Status.Replicas != *dep.Spec.Replicas {
-					return fmt.Errorf("%s: waiting for previous rollout", contract.StatusRollTimeout)
-				}
-				return nil
-			}
-			break
-		}
-	}
 	rolling := dep.Spec.Strategy.RollingUpdate
 	if dep.Spec.Paused || dep.Spec.Strategy.Type != appsv1.RollingUpdateDeploymentStrategyType ||
 		rolling == nil || rolling.MaxUnavailable == nil || rolling.MaxUnavailable.String() != "0" {
 		return errors.New("protected rollout requires active rolling update and maxUnavailable=0")
 	}
-	if !setContainerImage(&dep, p.cfg.RuntimeContainer, *ev.ImageRef) {
-		return errors.New("runtime container not found")
-	}
+	return p.withPreview(ctx, &dep, ev)
+}
+
+// The caller has already moved the Service to a ready preview.
+func (p *LockPoller) replacePrimary(ctx context.Context, dep appsv1.Deployment, ev contract.LockfileEvent, serving func(context.Context) error) error {
 	old, err := p.replicas(ctx, &dep)
 	if err != nil {
 		return err
@@ -183,9 +181,15 @@ func (p *LockPoller) rollout(ctx context.Context, ev contract.LockfileEvent) err
 			stop()
 			return errors.New("runtime membership changed during drain")
 		}
+		if err := serving(round); err != nil {
+			stop()
+			return err
+		}
 		idle, err := p.quiesce(round, old, owner)
 		if err == nil && idle {
-			err = p.commitRollout(round, &dep, ev, old)
+			if err = serving(round); err == nil {
+				err = p.commitRollout(round, &dep, ev, old)
+			}
 			committed = err == nil
 		}
 		stop()
@@ -206,7 +210,7 @@ func (p *LockPoller) rollout(ctx context.Context, ev contract.LockfileEvent) err
 	}
 	// If the Deployment cannot finish replacing Pods, let surviving old
 	// replicas serve again. Never write a rollback image on a watch error.
-	if err := p.watchReplacement(ctx, &dep, old, owner); err != nil {
+	if err := p.watchReplacement(ctx, &dep, old, owner, serving); err != nil {
 		p.releaseBarrier(old, owner)
 		return fmt.Errorf("%s: %w", contract.StatusRollTimeout, err)
 	}
@@ -249,13 +253,16 @@ func (p *LockPoller) commitRollout(ctx context.Context, dep *appsv1.Deployment, 
 	return p.kube.Update(ctx, dep)
 }
 
-func (p *LockPoller) watchReplacement(ctx context.Context, dep *appsv1.Deployment, old map[types.UID]replica, owner string) error {
+func (p *LockPoller) watchReplacement(ctx context.Context, dep *appsv1.Deployment, old map[types.UID]replica, owner string, serving func(context.Context) error) error {
 	if len(old) == 0 {
 		return nil
 	}
 	deadline, cancel := context.WithTimeout(ctx, p.cfg.DrainTimeout)
 	defer cancel()
 	for {
+		if err := serving(deadline); err != nil {
+			return err
+		}
 		var current appsv1.Deployment
 		if err := p.kube.Get(deadline, client.ObjectKeyFromObject(dep), &current); err != nil {
 			return err

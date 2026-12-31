@@ -1,6 +1,7 @@
 package app
 
 import (
+	"context"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -111,7 +112,8 @@ func TestRolloutGuard(t *testing.T) {
 					t.Fatal(err)
 				}
 			} else {
-				err := p.rollout(ctx, ev)
+				setContainerImage(dep, s.cfg.RuntimeContainer, image)
+				err := p.replacePrimary(ctx, *dep, ev, func(context.Context) error { return nil })
 				if err == nil || released != (scenario != "changed replicas") {
 					t.Fatalf("unsafe update or missing release %v", err)
 				}

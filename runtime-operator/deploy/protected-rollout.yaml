@@ -5,6 +5,20 @@ kind: Role
 metadata:
   name: weaver-runtime-drain
 rules:
+  - apiGroups: ["apps"]
+    resources: ["deployments"]
+    verbs: ["create"]
+  - apiGroups: ["apps"]
+    resources: ["deployments"]
+    resourceNames: ["pi-durable-host-preview"]
+    verbs: ["delete"]
+  - apiGroups: [""]
+    resources: ["services"]
+    resourceNames: ["pi-durable-host"]
+    verbs: ["get", "update"]
+  - apiGroups: ["discovery.k8s.io"]
+    resources: ["endpointslices"]
+    verbs: ["list"]
   - apiGroups: [""]
     resources: ["pods"]
     verbs: ["get", "list"]
