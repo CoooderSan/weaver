@@ -51,6 +51,11 @@ async function fixture(t) {
 test('same production closure packs reproducibly and materializes in cold directories', async t => {
   const { root, app, options, bytes, codeArtifact } = await fixture(t);
   assert.deepEqual(await packCodeArtifact(options), { bytes, codeArtifact });
+  const upgraded = await packCodeArtifact({ ...options, harnessVersion: '1.4.0' });
+  assert.notEqual(upgraded.codeArtifact.digest, codeArtifact.digest);
+  assert.notEqual(upgraded.codeArtifact.manifestDigest, codeArtifact.manifestDigest);
+  await assert.rejects(unpackCodeArtifact(bytes, join(root, 'wrong'), { ...codeArtifact, harnessVersion: '1.4.0' }, policy),
+    { code: 'incompatible-harness' });
   assert.equal(sha256(bytes), codeArtifact.digest);
   const { manifest } = JSON.parse(bytes);
   assert.equal(manifestDigest(manifest), codeArtifact.manifestDigest);

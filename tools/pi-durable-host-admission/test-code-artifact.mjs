@@ -262,3 +262,20 @@ test("missing snapshot directories can be fetched again or evicted without stran
   other.release();
   assert.equal(cache.stats().active, 0);
 });
+
+test("recreate an empty cache root without replacing an active worker, and check harness on a hit", async t => {
+  const { env, a, b, requests } = await fixture(t);
+  const cache = artifactCache(env, sdk);
+  const active = await cache.acquire(a, policy);
+  await assert.rejects(cache.acquire({ ...a, harnessVersion: "1.4.0" }, policy), /incompatible/);
+  assert.equal(requests.length, 1);
+  await unlock(env.WEAVER_ARTIFACT_CACHE_DIR);
+  await rm(env.WEAVER_ARTIFACT_CACHE_DIR, { recursive: true });
+  await assert.rejects(cache.acquire(b, policy), /cache-busy/);
+  active.release();
+  (await cache.acquire(b, policy)).release();
+  assert.equal(cache.stats().entries, 1);
+  assert.equal(requests.length, 2);
+  (await cache.acquire(a, policy)).release();
+  assert.equal(requests.length, 3);
+});

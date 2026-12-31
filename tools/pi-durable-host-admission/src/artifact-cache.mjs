@@ -94,9 +94,19 @@ export function artifactCache(env, sdk, now = Date.now) {
     tail = work.catch(() => {});
     return work;
   }
+  let rootId;
   async function initialize() {
-    if (root) return;
-    await mkdir(env.WEAVER_ARTIFACT_CACHE_DIR, { recursive: true, mode: 0o700 });
+    // The volume may be cleared between runs. Never reuse an old index for a
+    // replacement directory, or let a new copy take over a live worker's path.
+    const directory = env.WEAVER_ARTIFACT_CACHE_DIR;
+    await mkdir(directory, { recursive: true, mode: 0o700 });
+    const stat = await lstat(directory);
+    if (!stat.isDirectory()) throw new ArtifactError("artifact-cache-invalid");
+    const id = [stat.dev, stat.ino, stat.birthtimeMs].join(":");
+    if (root && rootId === id) return;
+    if (active.size) throw new ArtifactError("artifact-cache-busy");
+    copies.clear();
+    root = undefined;
     const dir = await realpath(env.WEAVER_ARTIFACT_CACHE_DIR);
     for (const key of await readdir(dir)) {
       const path = join(dir, key);
@@ -106,6 +116,7 @@ export function artifactCache(env, sdk, now = Date.now) {
       }
     }
     root = dir;
+    rootId = id;
   }
   const bytes = () => [...copies.values()].reduce((sum, item) => sum + item.size, 0);
   async function prune(extra = 0) {
@@ -126,9 +137,9 @@ export function artifactCache(env, sdk, now = Date.now) {
     if (cached) {
       const alreadyInUse = active.get(key) > 1;
       try {
-        await sdk.verifySnapshot(join(cached.path, "snapshot"), descriptor.manifestDigest, policy);
+        const manifest = await sdk.verifySnapshot(join(cached.path, "snapshot"), descriptor.manifestDigest, policy);
         counts.hits++;
-        return cached;
+        return { item: cached, manifest };
       } catch {
         // Do not replace a directory while another worker can still resolve imports.
         if (alreadyInUse) throw new ArtifactError("artifact-cache-busy");
@@ -145,7 +156,7 @@ export function artifactCache(env, sdk, now = Date.now) {
     const stage = await mkdtemp(join(root, ".incoming-"));
     try {
       const ready = join(stage, "snapshot");
-      await sdk.unpackCodeArtifact(data, ready, descriptor, policy);
+      const manifest = await sdk.unpackCodeArtifact(data, ready, descriptor, policy);
       const size = await treeBytes(ready);
       if (size > limit) throw new ArtifactError("artifact-cache-full");
       return await exclusive(async () => {
@@ -154,7 +165,7 @@ export function artifactCache(env, sdk, now = Date.now) {
         await rename(stage, path);
         const item = { path, size, last: now() };
         copies.set(key, item);
-        return item;
+        return { item, manifest };
       });
     } catch (error) {
       await discard(stage);
@@ -187,7 +198,11 @@ export function artifactCache(env, sdk, now = Date.now) {
       if (item) item.last = now();
     };
     try {
-      const item = await work;
+      const { item, manifest } = await work;
+      // Validate every waiter even when concurrent requests shared a download.
+      if (manifest.compatibility.harnessVersion !== descriptor.harnessVersion) {
+        throw new ArtifactError("artifact-incompatible");
+      }
       item.last = now();
       await utimes(item.path, new Date(item.last), new Date(item.last));
       return { path: join(item.path, "snapshot"), release };

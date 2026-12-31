@@ -16,14 +16,18 @@ const target = {
 };
 
 // The catalog and the runtime both check policy. A cached copy cannot grant authority.
-export function codeCatalog(env = process.env) {
+export function codeCatalog(env = process.env, strict = false) {
   if (!env.WEAVER_ARTIFACT_APPROVALS || !env.WEAVER_ARTIFACT_CACHE_DIR ||
       !env.WEAVER_ARTIFACT_BASE_URL || target.nodeVersion !== "24.20.0") return {};
   try {
     const digests = [...new Set(readFileSync(env.WEAVER_ARTIFACT_APPROVALS, "utf8").split(/\s+/).filter(Boolean))].sort();
-    if (!digests.length || digests.length > 128 || !digests.every(d => /^sha256:[0-9a-f]{64}$/.test(d))) return {};
+    if (!digests.length) return {};
+    if (digests.length > 128 || !digests.every(d => /^sha256:[0-9a-f]{64}$/.test(d))) {
+      throw new ArtifactError("artifact-approval-unavailable");
+    }
     return { codeArtifactTarget: target, approvedCodeArtifactDigests: digests };
   } catch {
+    if (strict) throw new ArtifactError("artifact-approval-unavailable");
     return {};
   }
 }

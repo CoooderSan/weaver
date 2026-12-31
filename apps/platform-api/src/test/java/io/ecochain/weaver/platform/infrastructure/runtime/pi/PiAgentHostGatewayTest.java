@@ -71,6 +71,14 @@ class PiAgentHostGatewayTest {
     }
 
     @Test
+    void distinguishesTemporaryCatalogOutageFromRevokedReceipt() {
+        reply("/runtime/v1/catalog", 503, "{}");
+        assertThatThrownBy(() -> gateway.catalog(runtimeId)).hasMessageContaining("UNAVAILABLE");
+        reply("/runtime/v1/admission/" + revision, 422, "{}");
+        assertThatThrownBy(() -> gateway.get(runtimeId, bundle())).hasMessageContaining("NOT_APPROVED");
+    }
+
+    @Test
     void aCatalogWithoutADigestIsInvalid() {
         reply("/runtime/v1/catalog", 200, "{}");
         assertThatThrownBy(() -> gateway.catalog(runtimeId)).hasMessageContaining("INVALID_RESPONSE");

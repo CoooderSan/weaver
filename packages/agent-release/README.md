@@ -4,6 +4,10 @@ Weaver 发布的 canonical Agent 文档、schema 校验、安装闭包和受信�
 
 这个包不会自行安装依赖、访问制品 URI、调用模型或工具，也不会修改运行中的 Runtime。`bootstrap/host.mjs` 是由平台运维方控制的固定启动入口，只会在完整快照校验通过后导入快照中的固定 `host.mjs`。
 
+## 预览制品升级
+
+`weaver-node-v1` 的清单现在将 `compatibility.harnessVersion` 纳入摘要。用新版 SDK 重新打包缺少该字段的预览制品，审批新摘要，再发布引用新摘要的 Agent 版本。先在新副本验证冷启动和缓存命中，保留旧副本直至旧工作结束。仅修改外层描述符无法升级制品。纯声明式 Agent 无需重新打包。
+
 ## 安装
 
 正式消费者必须固定精确版本，不能使用 `workspace:`、`file:`、`link:` 或 sibling 仓库路径。包发布在 npmjs 公开源：

@@ -770,8 +770,14 @@ async function rolloutDrain(req, res) {
   }
   const body = await readJson(req, 1024).catch(() => null);
   if (body?.runtimeId !== RUNTIME_ID || !UUID.test(body?.owner ?? "") ||
-      !["hold", "release"].includes(body?.action)) {
+      !["hold", "release", "status"].includes(body?.action)) {
     return send(res, 422, { code: "drain-invalid" });
+  }
+  if (body.action === "status") {
+    const reachable = STORAGE_URL && await pgReachable(STORAGE_URL);
+    const accepting = Boolean(reachable && !admissionBlocked() &&
+      (!process.env.WEAVER_ARTIFACT_APPROVALS || (DIGEST.test(RELEASE_DIGEST ?? "") && codeCatalog().codeArtifactTarget)));
+    return send(res, accepting ? 200 : 503, { runtimeId: RUNTIME_ID, accepting });
   }
   const now = performance.now();
   if (barrier && barrier.expires > now && barrier.owner !== body.owner) {
@@ -818,14 +824,19 @@ async function execute(run) {
     requireActive(run);
     const policy = receipt?.policy ?? null;
     const registry = createRegistry();
+    const boundReceipt = receipt?.artifact?.digest === run.artifactDigest &&
+      receipt?.deploymentRevisionId === run.deploymentRevisionId && receipt?.agentVersionId === run.agentVersionId &&
+      receipt?.runtimeId === RUNTIME_ID && receipt.hostStateLineageId === HOST_LINEAGE &&
+      receipt.runtimeReleaseDigest === RELEASE_DIGEST;
+    if (agent && (PLATFORM_URL || STORAGE_URL)) {
+      const bounds = [policy?.timeoutMs, policy?.maxOutputTokens];
+      if (bounds.some(n => !Number.isSafeInteger(n) || n <= 0) || !boundReceipt) {
+        throw new ArtifactError("admission-policy-unavailable");
+      }
+    }
     if (receipt?.codeArtifactDigest || (agent && Object.hasOwn(agent, "codeArtifact"))) {
       if (!agent?.codeArtifact || !receipt?.codeArtifactDigest ||
-          receipt.codeArtifactDigest !== agent.codeArtifact.digest ||
-          receipt.artifact?.digest !== run.artifactDigest ||
-          receipt.deploymentRevisionId !== run.deploymentRevisionId ||
-          receipt.agentVersionId !== run.agentVersionId ||
-          receipt.runtimeId !== RUNTIME_ID || receipt.hostStateLineageId !== HOST_LINEAGE ||
-          receipt.runtimeReleaseDigest !== RELEASE_DIGEST) {
+          receipt.codeArtifactDigest !== agent.codeArtifact.digest || !boundReceipt) {
         throw new ArtifactError("artifact-binding-mismatch");
       }
       codeHandle = await installCode(registry, agent, installedAgentTools(), run.cancellation.signal);
@@ -1101,17 +1112,20 @@ const server = http.createServer(async (req, res) => {
       }
       const invalid = validateSubmit(body);
       if (invalid) return send(res, 422, { code: "invalid-run-submit", field: invalid });
+      const existing = runs.get(body.runId);
+      if (existing) return send(res, 202, acceptBody(existing.runId, existing.executionId));
       if (body.agent?.codeArtifactDigest) {
         const doc = JSON.parse(body.agent.documentCanonical);
-        if (!codeCatalog().approvedCodeArtifactDigests?.includes(body.agent.codeArtifactDigest) || !DIGEST.test(RELEASE_DIGEST ?? "") ||
-            doc.runtimeReleaseDigest !== RELEASE_DIGEST || body.runtimeId !== RUNTIME_ID) {
-          return rejectBeforeAccept(res, body, { code: "artifact-incompatible" });
+        let catalog;
+        try { catalog = codeCatalog(process.env, true); } catch {
+          return rejectBeforeAccept(res, body, { code: "artifact-approval-unavailable" });
         }
-      }
-      const existing = runs.get(body.runId);
-      if (existing) {
-        // Duplicate submission keeps the original execution identity.
-        return send(res, 202, acceptBody(existing.runId, existing.executionId));
+        if (!catalog.approvedCodeArtifactDigests?.includes(body.agent.codeArtifactDigest) ||
+            Object.entries(catalog.codeArtifactTarget).some(([key, value]) => doc.codeArtifact[key] !== value) ||
+            !DIGEST.test(RELEASE_DIGEST ?? "") || doc.runtimeReleaseDigest !== RELEASE_DIGEST ||
+            body.runtimeId !== RUNTIME_ID) {
+          return send(res, 422, { code: "artifact-not-approved" });
+        }
       }
       const run = {
         runId: body.runId,
@@ -1176,12 +1190,27 @@ const server = http.createServer(async (req, res) => {
       // The admission worker can promote a GET result to READY, so an old
       // local cache alone cannot authorize this transition.
       const stored = PLATFORM_URL ? await hydrateAdmissionReceipt(admissionMatch[1]) : await readAdmission(admissionMatch[1]);
+      if (stored?.codeArtifactDigest) {
+        let catalog;
+        try { catalog = codeCatalog(process.env, true); } catch {
+          return send(res, 503, { code: "artifact-approval-unavailable" });
+        }
+        if (!catalog.approvedCodeArtifactDigests?.includes(stored.codeArtifactDigest) ||
+            stored.runtimeReleaseDigest !== RELEASE_DIGEST ||
+            stored.compositionId !== (process.env.WEAVER_COMPOSITION_ID ?? "pi-durable-standard")) {
+          return send(res, 422, { code: "artifact-not-approved" });
+        }
+      }
       return stored ? send(res, 200, stored) : send(res, 404, { code: "admission-not-found" });
     }
     if (req.method === "GET" && url.pathname === "/runtime/v1/catalog") {
       // Publication admits an agent against the runtime's own catalog: compositions it can run
       // and the agents already installed for it. Without this the platform cannot publish an
       // agent for this runtime at all.
+      let catalog;
+      try { catalog = codeCatalog(process.env, true); } catch {
+        return send(res, 503, { code: "artifact-approval-unavailable" });
+      }
       const payload = {
         schemaVersion: 1,
         runtimeId: RUNTIME_ID,
@@ -1190,7 +1219,7 @@ const server = http.createServer(async (req, res) => {
           ? [{
               runtimeReleaseDigest: RELEASE_DIGEST,
               compositionId: process.env.WEAVER_COMPOSITION_ID ?? "pi-durable-standard",
-              ...codeCatalog(),
+              ...catalog,
               tools: installedAgentTools(),
               requiredTools: installedAgentTools(),
               policies: [{

@@ -7,7 +7,7 @@ import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
-import { chmod, mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -37,6 +37,8 @@ const token = randomUUID();
 const drainToken = randomUUID();
 const records = { downloads: 0, hydrations: 0, models: [], callbacks: [] };
 let receipt;
+const legacyRevision = randomUUID();
+let legacyStatus = 404;
 let receiptFailure = "unavailable";
 let blockedDownload;
 const platform = createServer(async (req, res) => {
@@ -50,6 +52,7 @@ const platform = createServer(async (req, res) => {
     return res.writeHead(200).end(bytes);
   }
   if (req.url.endsWith("/host-lineage")) return send({ hostStateLineageId });
+  if (req.url.endsWith("/admission-receipts/" + legacyRevision)) return res.writeHead(legacyStatus).end();
   if (req.url.endsWith("/admission-receipts/" + binding.deploymentRevisionId)) {
     if (req.method === "POST") {
       if (receiptFailure === "unavailable") return res.writeHead(503).end();
@@ -171,7 +174,7 @@ try {
   };
   const a = await start("A");
   const admit = () => a.post("admission", { ...binding, schemaVersion: 1, runtimeReleaseDigest, compositionId,
-    artifactDocumentCanonical: canonicalJson(doc), policy: { timeoutMs: 20000 }, expectedHostStateLineageId: hostStateLineageId,
+    artifactDocumentCanonical: canonicalJson(doc), policy: { timeoutMs: 20000, maxOutputTokens: 1024 }, expectedHostStateLineageId: hostStateLineageId,
     requestDigest: "sha256:" + "e".repeat(64) });
   for (const fault of ["unavailable", "invalid"]) {
     receiptFailure = fault;
@@ -193,11 +196,40 @@ try {
       callbackBaseUrl: base, agent });
     assert.equal(rejected.status, 422);
   }
+  const initialHydrations = records.hydrations;
+  for (const status of [503, 422]) {
+    if (status === 503) await rm(approvals);
+    else await writeFile(approvals, "");
+    assert.equal((await a.lookup()).status, status);
+    const rejected = await a.post("runs", { ...binding, runId: randomUUID(), conversationId, input: {},
+      callbackBaseUrl: base, agent: { documentCanonical: canonicalJson(doc), codeArtifactDigest: codeArtifact.digest } });
+    assert.equal(rejected.status, status);
+  }
+  await writeFile(approvals, codeArtifact.digest);
+  assert.equal(records.hydrations, initialHydrations + 2);
+  const plain = { ...doc };
+  delete plain.codeArtifact;
+  const legacy = { ...binding, deploymentRevisionId: legacyRevision,
+    artifact: { ...binding.artifact, digest: digestOf(plain), uri: "weaver-agent-data:" + digestOf(plain) } };
+  const oldDir = join(root, "A", "admissions");
+  await mkdir(oldDir, { recursive: true });
+  await writeFile(join(oldDir, legacyRevision + ".json"), JSON.stringify({ ...legacy, runtimeReleaseDigest,
+    hostStateLineageId, policy: { timeoutMs: 20000, maxOutputTokens: 1024 } }));
+  for (legacyStatus of [404, 503]) {
+    const runId = randomUUID();
+    const response = await a.post("runs", { ...legacy, runId, conversationId: randomUUID(), input: { text: "legacy" },
+      callbackBaseUrl: base, agent: { documentCanonical: canonicalJson(plain) } });
+    assert.equal(response.status, 202);
+    assert.equal((await result(runId)).outcome, "failed");
+    assert.equal(records.models.length, 0);
+  }
   const owner = randomUUID();
   const drain = (host, action, id = owner) =>
     host.post("rollout-drain", { runtimeId: binding.runtimeId, owner: id, action }, drainToken);
   assert.equal((await a.post("rollout-drain", {})).status, 403);
+  assert.equal((await (await drain(a, "status")).json()).accepting, true);
   assert.equal((await (await drain(a, "hold")).json()).busy, false);
+  assert.equal((await drain(a, "status")).status, 503);
   assert.equal((await drain(a, "release", randomUUID())).status, 409);
   const blocked = randomUUID();
   const refused = await a.post("runs", { ...binding, runId: blocked, input: {}, callbackBaseUrl: base });
@@ -212,7 +244,7 @@ try {
   const second = await result(await submit(b, "BRAVO-315"));
   assert.equal(second.outcome, "succeeded", second.summary);
   assert.equal(records.downloads, 2);
-  assert.equal(records.hydrations, 1);
+  assert.equal(records.hydrations, initialHydrations + 3);
   assert.equal(records.models.length, 4);
   assert.match(JSON.stringify(records.models[2]), /ALPHA-314/);
   assert.match(JSON.stringify(records.models[2]), /BRAVO-315/);

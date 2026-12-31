@@ -77,6 +77,8 @@ class DeploymentAdmissionIntegrationTest {
     @Autowired io.ecochain.weaver.platform.domain.repository.RunRepository runs;
 
     @Test void codePublicationBindsExactDigestUntilDispatchAndRequiresAnAttestedReceipt() throws Exception {
+        when(authority.authority(runtimeId)).thenAnswer(call -> new ManagedRuntimeAuthority.Binding(
+                binding.endpoint(), binding.lineageId(), binding.codeDigests(), WeaverCanonicalJson.serialize(catalog)));
         ObjectNode descriptor = PublicationFixtures.withCodeArtifact(catalog);
         ObjectNode request = PublicationFixtures.request(catalog, "code-v1", "report");
         ((ObjectNode) request.path("source").path("definition")).set("codeArtifact", descriptor);
@@ -106,6 +108,7 @@ class DeploymentAdmissionIntegrationTest {
             return new AgentHostGateway.Installation(true, response.put("codeArtifactDigest", PublicationFixtures.BUNDLE));
         }).when(hosts).put(eq(runtimeId), anyString());
         UUID ready = id(deploy("code-ready"));
+        UUID lostResponse = id(deploy("code-lost-response"));
         // A pending deployment recovers against the frozen bundle, even after another
         // extension is approved. Fresh deployments still require a matching catalog.
         ((com.fasterxml.jackson.databind.node.ArrayNode) catalog.path("compositions").get(0)
@@ -131,6 +134,30 @@ class DeploymentAdmissionIntegrationTest {
                 VALUES (?, ?, ?, ?, ?, 'fixture', 'one', 'sha256:' || repeat('a',64), 'IDLE', now(), now())
                 """, UUID.randomUUID(), ready, dispatched.deploymentRevisionId(), versionId, runtimeId);
         assertThat(jdbc.queryForMap(report)).containsEntry("resumable", true);
+
+        // Even a perfect receipt obtained before revocation cannot restore approval.
+        doAnswer(call -> {
+            ObjectNode response = (ObjectNode) receipt(call.getArgument(1));
+            return response.put("codeArtifactDigest", PublicationFixtures.BUNDLE);
+        }).when(hosts).get(eq(runtimeId), anyString());
+        ObjectNode composition = (ObjectNode) catalog.path("compositions").get(0);
+        composition.putArray("approvedCodeArtifactDigests").add("sha256:" + "f".repeat(64));
+        catalog.remove("catalogDigest");
+        catalog.put("catalogDigest", WeaverCanonicalJson.digest(catalog));
+        worker.tick();
+        assertThat(admissions.view(lostResponse).status()).isEqualTo("rejected");
+        assertThat(admissions.view(lostResponse).reasonCode()).isEqualTo("host-not-approved");
+        assertNoRunSideEffects(ready, 409);
+
+        // Approving the digest for a different target ABI must not admit the old deployment.
+        composition.putArray("approvedCodeArtifactDigests").add(PublicationFixtures.BUNDLE);
+        ((ObjectNode) composition.path("codeArtifactTarget")).put("nodeModuleAbi", "138");
+        catalog.remove("catalogDigest");
+        catalog.put("catalogDigest", WeaverCanonicalJson.digest(catalog));
+        assertNoRunSideEffects(ready, 409);
+        doThrow(new AgentAdmissionException(AgentAdmissionException.Kind.UNAVAILABLE, true))
+                .when(authority).authority(runtimeId);
+        assertNoRunSideEffects(ready, 503);
     }
 
     @Test void pendingReadyAndRunGateKeepExactIdentityAndReplayAfterUnknown() throws Exception {

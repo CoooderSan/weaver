@@ -31,9 +31,10 @@ export async function packCodeArtifact(options: PackCodeArtifactOptions): Promis
     const path = releasePath(`${root.path}/${entry}`);
     const launch = `export { default } from ${JSON.stringify('./' + path)};\n`;
     await writeFile(join(staging, 'host.mjs'), launch, { flag: 'wx' });
+    const harnessVersion = options.harnessVersion ?? '1.3.0';
     const manifest = await createManifest(staging, {
       schemaVersion: 1, compositionId: options.compositionId, requiredCapabilities: [...options.requiredCapabilities ?? []],
-      compatibility: { nodeVersions: [graph.nodeVersion], platforms: [graph.platform], nodeModuleAbi: process.versions.modules },
+      compatibility: { nodeVersions: [graph.nodeVersion], platforms: [graph.platform], nodeModuleAbi: process.versions.modules, harnessVersion },
     });
     requireCondition(manifest.files.some(file => file.path === path), 'missing-code-entrypoint');
     const manifestHash = manifestDigest(manifest);
@@ -49,7 +50,7 @@ export async function packCodeArtifact(options: PackCodeArtifactOptions): Promis
     const bytes = Buffer.from(JSON.stringify({ manifest, files }));
     const codeArtifact = normalizeCodeArtifact({
       format: 'weaver-node-v1', digest: sha256(bytes), manifestDigest: manifestHash, harness: 'pi-durable',
-      harnessVersion: options.harnessVersion ?? '1.3.0', platform: graph.platform,
+      harnessVersion, platform: graph.platform,
       nodeVersion: graph.nodeVersion, nodeModuleAbi: process.versions.modules,
     });
     return { bytes, codeArtifact };
@@ -69,6 +70,7 @@ export async function unpackCodeArtifact(bytes: Buffer, destination: string, exp
   const bundle = object(decoded, ['manifest', 'files']);
   const manifest = normalizeManifest(bundle.manifest);
   requireCondition(manifestDigest(manifest) === code.manifestDigest, 'manifest-mismatch');
+  requireCondition(manifest.compatibility.harnessVersion === code.harnessVersion, 'incompatible-harness');
   assertCompatibility(manifest, policy);
   requireCondition(code.nodeVersion === process.versions.node && code.nodeModuleAbi === process.versions.modules
     && code.platform === `${process.platform}-${process.arch}`, 'incompatible-runtime');

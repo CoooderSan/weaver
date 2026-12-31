@@ -62,6 +62,9 @@ public final class PiAgentHostGateway implements AgentHostGatewayProvider {
                     .GET()
                     .build();
             var response = http.send(request, HttpResponse.BodyHandlers.ofString());
+            if (response.statusCode() == 503) {
+                throw new AgentAdmissionException(AgentAdmissionException.Kind.UNAVAILABLE, true);
+            }
             if (response.statusCode() == 401 || response.statusCode() == 403) {
                 throw new AgentAdmissionException(AgentAdmissionException.Kind.NOT_APPROVED, false);
             }
@@ -136,6 +139,9 @@ public final class PiAgentHostGateway implements AgentHostGatewayProvider {
                     .GET()
                     .build();
             var response = http.send(request, HttpResponse.BodyHandlers.ofString());
+            if (response.statusCode() == 422) {
+                throw new AgentAdmissionException(AgentAdmissionException.Kind.NOT_APPROVED, false);
+            }
             if (response.statusCode() == 404) {
                 throw new AgentAdmissionException(AgentAdmissionException.Kind.MISSING, false);
             }

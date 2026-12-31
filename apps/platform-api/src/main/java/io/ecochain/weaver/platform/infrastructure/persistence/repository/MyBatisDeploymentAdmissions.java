@@ -167,7 +167,11 @@ public class MyBatisDeploymentAdmissions implements DeploymentAdmissions {
             if(!endpoint.equals(binding.endpoint().toString())
                     ||!bundle.path("expectedHostStateLineageId").asText().equals(binding.lineageId().toString())
                     ||!binding.codeDigests().contains(bundle.path("runtimeReleaseDigest").asText())) throw new IllegalArgumentException();
+            binding.requireCurrentApproval(runtimeId, bundle);
             return bundle;
+        } catch(AgentAdmissionException failure) {
+            throw new DeploymentAdmissionException(failure.kind() == AgentAdmissionException.Kind.UNAVAILABLE
+                    ? HOST_UNAVAILABLE : HOST_NOT_APPROVED);
         } catch(RuntimeException invalid) { throw new DeploymentAdmissionException(HOST_NOT_APPROVED); }
     }
     private JsonNode verifiedStoredBundle(UUID runtimeId,String canonical) {
