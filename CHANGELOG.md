@@ -24,6 +24,7 @@
 - **DSH acceptance**. An explicitly enabled local-only probe exercises the Direct Host protocol with the real DSH CLI and a synthetic model.
 
 - **Independent Pi tool bundles** (#83). A trusted Agent project can package its own production dependencies with `weaver-pack`. An opted-in Host checks the approved digest at admission and before execution, caches verified snapshots, runs each extension in a separate Node Worker, and records `agent.artifact.loaded`. The original declarative flow remains available. See the [rollout and test guide](docs/independent-agent-release.md).
+- **Independent artifact cluster continue** (#81). A disposable Host replacement with emptyDir cache must download the artifact again (`cache.misses`); the next turn on that Pod hits the cache. Publishing an Agent artifact leaves the public Host `catalogDigest` and `runtimeReleaseDigest` unchanged. Runbook: [issue-81-verification.md](docs/issue-81-verification.md).
 - [Decision support](contracts/platform/decision-support.md) for scoped, append-only
   evidence across runs and PostgreSQL-backed candidate queries.
   Existing Run contracts are unchanged.
