@@ -11,6 +11,9 @@ import { randomUUID } from 'node:crypto';
 import { isAbsolute } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { parseArgs } from 'node:util';
+import {
+  assertEmptyCacheHost, artifactLoad, assertColdLoad, assertWarmLoad,
+} from './smoke-kubernetes-turns-assert.mjs';
 
 const { values: args } = parseArgs({ options: {
   ...Object.fromEntries('kubeconfig context namespace api a b digest-a digest-b'.split(' ')
@@ -46,8 +49,7 @@ function snapshot() {
   kube('rollout', 'status', 'deployment/host', '--timeout=120s');
   const get = kind => JSON.parse(kube('get', kind, '-o', 'json'));
   const host = get('deployment/host');
-  assert.equal(host.metadata.labels?.['weaver83-disposable'], 'true');
-  assert.equal(host.spec.replicas, 1);
+  assertEmptyCacheHost(host);
   const ownedBy = ids => resource => resource.metadata.ownerReferences?.some(
     ref => ref.controller && ids.includes(ref.uid));
   const sets = get('replicasets').items.filter(ownedBy([host.metadata.uid]));
@@ -69,7 +71,7 @@ async function api(path, body) {
   return response.json();
 }
 
-async function turn(agent, seq) {
+async function turn(agent, seq, podUid) {
   const path = 'conversations/' + agent.id + '/turns';
   const submitted = await api(path, { input: { message: seq === 1 ? 'FIRST-83' : 'SECOND-83' } });
   assert.equal(submitted.seq, seq);
@@ -89,9 +91,13 @@ async function turn(agent, seq) {
   assert.equal(run.status, 'succeeded');
   assert.equal(run.result.output, 'previous=true, regex=' + agent.length);
   const { events } = await api('runs/' + runId + '/events');
-  assert.deepEqual(events.filter(e => e.type === 'agent.artifact.loaded')
-    .map(e => e.payload.digest), [agent.digest]);
-  console.log({ conversation: agent.id, runId, seq, output: run.result.output, digest: agent.digest });
+  const payload = artifactLoad(events, agent.digest);
+  if (seq < 3) assertColdLoad(payload);
+  else assertWarmLoad(payload);
+  console.log({
+    conversation: agent.id, runId, seq, output: run.result.output, digest: agent.digest,
+    cache: payload.cache, pod: podUid,
+  });
 }
 
 const before = snapshot();
@@ -99,7 +105,7 @@ for (const agent of agents) {
   const conversation = await api('conversations', { deploymentId: agent.deploymentId });
   assert.equal(conversation.deploymentId, agent.deploymentId);
   agent.id = conversation.id;
-  await turn(agent, 1);
+  await turn(agent, 1, before.uid);
 }
 // Atomic preconditions prevent restarting a replacement or unmarked deployment.
 const annotations = before.host.spec.template.metadata.annotations ?? {};
@@ -114,5 +120,7 @@ const after = snapshot();
 assert.equal(after.host.metadata.uid, before.host.metadata.uid);
 assert.notEqual(before.uid, after.uid);
 console.log({ previousPod: before.uid, newPod: after.uid });
-for (const agent of agents) await turn(agent, 2);
+for (const agent of agents) await turn(agent, 2, after.uid);
+assert.equal(snapshot().uid, after.uid);
+for (const agent of agents) await turn(agent, 3, after.uid);
 assert.equal(snapshot().uid, after.uid);
