@@ -39,6 +39,12 @@ test('emptyDir cache and data are required', () => {
   assert.throws(() => assertEmptyCacheHost(two), /single replica/);
 });
 
+test('sidecar next to the Host does not hide the cache mount', () => {
+  const fixture = host();
+  fixture.spec.template.spec.containers.push({ name: 'fixture', env: [], volumeMounts: [] });
+  assert.equal(assertEmptyCacheHost(fixture).cacheMount, 'code-cache');
+});
+
 test('artifact load distinguishes cold and warm cache stats', () => {
   const digest = 'sha256:' + 'a'.repeat(64);
   const cold = artifactLoad([{ type: 'agent.artifact.loaded', payload: { digest, cache: { hits: 0, misses: 1 } } }], digest);

@@ -73,7 +73,7 @@ async function api(path, body) {
 
 async function turn(agent, seq, podUid) {
   const path = 'conversations/' + agent.id + '/turns';
-  const submitted = await api(path, { input: { message: 'TURN-' + seq } });
+  const submitted = await api(path, { input: { message: seq === 1 ? 'FIRST-83' : 'SECOND-83' } });
   assert.equal(submitted.seq, seq);
   assert.equal(submitted.conversationId, agent.id);
   const { runId } = submitted;

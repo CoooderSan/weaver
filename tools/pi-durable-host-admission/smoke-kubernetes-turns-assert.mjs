@@ -20,8 +20,9 @@ export function assertEmptyCacheHost(host) {
   assert.equal(host.metadata?.labels?.['weaver83-disposable'], 'true', 'disposable Host label');
   assert.equal(host.spec?.replicas, 1, 'disposable Host must be a single replica');
   const containers = host.spec?.template?.spec?.containers ?? [];
-  assert.equal(containers.length, 1);
-  const container = containers[0];
+  const container = containers.find(item => envValue(item, 'WEAVER_ARTIFACT_CACHE_DIR'))
+    ?? containers[0];
+  assert.ok(container, 'Host container missing');
   const cacheDir = envValue(container, 'WEAVER_ARTIFACT_CACHE_DIR');
   assert.match(cacheDir ?? '', /^\/.+/);
   const cacheMount = mountForPath(container, cacheDir);
