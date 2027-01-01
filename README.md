@@ -142,7 +142,8 @@ What the foundation provides today:
 **Scale and operate (optional, Kubernetes)**
 
 - A per-runtime pool, off by default: warm replicas, HPA, idle scale-to-zero and wake-up, sticky
-  conversations, and PDB handling. Manifests are in `deploy/pi-durable-host`.
+  conversations, and PDB handling. Cluster constraints and apply order are in [`deploy/README.md`](deploy/README.md);
+  Host manifests are in `deploy/pi-durable-host`.
   Empty-cache continue and Operator drain coverage: [issue #81](docs/issue-81-verification.md).
 - Legacy shared-image mode: each agent contributes its pnpm lockfile, Weaver merges them (versions
   coexist, conflicting peer graphs are rejected), and `runtime-operator` builds and rolls a new
