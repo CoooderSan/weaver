@@ -119,7 +119,7 @@ Run、会话）、执行面（Pi 模型会话：工具循环、continuation、co
 **伸缩与运维（可选，需 Kubernetes）**
 
 - 按 runtime 划分的运行池，默认关闭：暖副本、HPA、空闲缩到 0 与唤醒、会话粘滞、PDB 处理。部署清单在
-  `deploy/pi-durable-host`。
+  `deploy/pi-durable-host`。空缓存续聊和 Operator 排空覆盖见 [issue #81](docs/issue-81-verification.md)。
 - 存量共享镜像模式下，每个 Agent 提交自己的 pnpm lockfile，Weaver 合并它们（不同版本可以共存，
   peer 依赖图冲突直接拒绝），`runtime-operator` 用 BuildKit 打出新的 runtime 镜像并滚动发布。每个 runtime
   都有自己的 Agent 目录。
@@ -336,12 +336,13 @@ Weaver 通过适配器保留替换 Runtime 的能力，目前只交付了 Pi。�
 ### 生产可用
 
 Invoker Key 已能标识调用方、限定可调用的 Deployment，调用链也会记录授权判断 [#22]。
-调用地址仍由 Deployment 的 invocation key 指定。
+调用地址仍由 Deployment 的 invocation key 指定。独立 Agent 制品默认关闭：可打包、准入、调用，
+并在空缓存副本上续聊，且不滚动公共 Host 镜像 [#49] [#81]。Operator 发起的 Host 升级可先起预览池
+再切流。
 
 - 在非 `local` 环境启用调用鉴权，按调用方权限控制结果访问 [#45]。按 Invoker Key 和 Deployment
   限制并发、排队长度与调用频率 [#53]。Run 结束时通过带签名的 Webhook 通知调用方 [#47]。
 - 通过外部密钥引用，按 Deployment 隔离模型与 MCP 凭据，支持轮换和撤销 [#69]。
-- 外部系统负责存储和分发制品。Weaver 登记不可变版本，校验摘要和 Runtime 兼容性后部署 [#49]。
 - 首版只支持显式切换和回退 Revision。切换只影响新请求，已有会话和在途 Run 沿用原版本 [#40]。
 
 ### Agent 能力
@@ -416,6 +417,7 @@ Invoker Key 已能标识调用方、限定可调用的 Deployment，调用链也
 [#70]: https://github.com/CoooderSan/weaver/issues/70
 [#71]: https://github.com/CoooderSan/weaver/issues/71
 [#72]: https://github.com/CoooderSan/weaver/issues/72
+[#81]: https://github.com/CoooderSan/weaver/issues/81
 
 ## 许可证
 

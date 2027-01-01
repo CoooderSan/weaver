@@ -214,9 +214,16 @@ async function main() {
   };
   start(process.execPath, ['src/host.mjs'], host, hostEnv);
   await until(async () => (await call('GET', '/runtimes')).items.some(r => r.id === runtimeId && r.health === 'healthy'), 'heartbeat');
-  const { catalogDigest } = await (await fetch(endpoint + '/runtime/v1/catalog',
-    { headers: { Authorization: 'Bearer ' + token } })).json();
+  async function hostCatalog() {
+    const response = await fetch(endpoint + '/runtime/v1/catalog',
+      { headers: { Authorization: 'Bearer ' + token } });
+    assert.equal(response.status, 200);
+    return response.json();
+  }
+  const beforeCatalog = await hostCatalog();
+  const { catalogDigest } = beforeCatalog;
   assert.ok(catalogDigest, 'missing catalog');
+  assert.equal(beforeCatalog.compositions?.[0]?.runtimeReleaseDigest, release);
   const invoker = await call('POST', '/invokers', { subject: 'release-smoke' });
   const issued = await call('POST', '/invokers/' + invoker.id + '/credentials');
   const schema = { type: 'object', properties: {}, required: [], additionalProperties: false };
@@ -322,6 +329,12 @@ async function main() {
   assert.equal((await drain.json()).busy, false);
   assert.equal(mcpRuns.length, samples * calls.length);
   assert.equal(downloads - initialDownloads, cold ? samples * calls.length : 0);
+  const afterCatalog = await hostCatalog();
+  assert.equal(afterCatalog.catalogDigest, beforeCatalog.catalogDigest);
+  assert.equal(afterCatalog.compositions?.[0]?.runtimeReleaseDigest, release);
+  assert.equal((afterCatalog.prebuiltAgents ?? []).length, (beforeCatalog.prebuiltAgents ?? []).length);
+  const runtimes = await call('GET', '/runtimes');
+  assert.equal(runtimes.items.filter(item => item.id === runtimeId && item.health === 'healthy').length, 1);
   assert.equal(firstChunks.size, ids.size);
   console.log(JSON.stringify({ samplesPerDeployment: samples,
     coldDeploymentToReadyMs: percentiles(calls.map(c => c.admissionMs)),

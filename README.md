@@ -143,6 +143,7 @@ What the foundation provides today:
 
 - A per-runtime pool, off by default: warm replicas, HPA, idle scale-to-zero and wake-up, sticky
   conversations, and PDB handling. Manifests are in `deploy/pi-durable-host`.
+  Empty-cache continue and Operator drain coverage: [issue #81](docs/issue-81-verification.md).
 - Legacy shared-image mode: each agent contributes its pnpm lockfile, Weaver merges them (versions
   coexist, conflicting peer graphs are rejected), and `runtime-operator` builds and rolls a new
   runtime image with BuildKit. Each runtime exposes its agent catalog.
@@ -389,14 +390,15 @@ runtime explicitly. Automatic routing across runtimes is deferred.
 
 An Invoker Key identifies the caller and limits which deployments it can invoke. The call trace
 records authorization decisions [#22]. The invocation key is the deployment address.
+Independent Agent artifacts are opt-in: pack, admit, invoke, and continue on a replica with an
+empty cache without rolling the public Host image [#49] [#81]. Operator-initiated Host upgrades
+can start a preview pool before cutting traffic.
 
 - Authenticate callers and restrict access to their results outside the `local` profile [#45].
   Limit concurrency, queue depth and request rate per Invoker Key and deployment [#53].
   Send signed webhooks when a Run ends [#47].
 - Isolate model and MCP credentials per deployment using references to external secrets that
   can be rotated or revoked [#69].
-- Store and distribute artifacts externally. Weaver will register immutable versions and check
-  digests and runtime compatibility before deployment [#49].
 - Start with explicit revision switches and rollbacks for new requests. Existing conversations
   and runs keep their original revision [#40].
 
@@ -481,6 +483,7 @@ examples are still under consideration.
 [#70]: https://github.com/CoooderSan/weaver/issues/70
 [#71]: https://github.com/CoooderSan/weaver/issues/71
 [#72]: https://github.com/CoooderSan/weaver/issues/72
+[#81]: https://github.com/CoooderSan/weaver/issues/81
 
 ## License
 
