@@ -118,8 +118,8 @@ Run、会话）、执行面（Pi 模型会话：工具循环、continuation、co
 
 **伸缩与运维（可选，需 Kubernetes）**
 
-- 按 runtime 划分的运行池，默认关闭：暖副本、HPA、空闲缩到 0 与唤醒、会话粘滞、PDB 处理。部署清单在
-  `deploy/pi-durable-host`。
+- 按 runtime 划分的运行池，默认关闭：暖副本、HPA、空闲缩到 0 与唤醒、会话粘滞、PDB 处理。集群约束和
+  apply 顺序见 [`deploy/README.zh-CN.md`](deploy/README.zh-CN.md)，Host 清单在 `deploy/pi-durable-host`。
 - 存量共享镜像模式下，每个 Agent 提交自己的 pnpm lockfile，Weaver 合并它们（不同版本可以共存，
   peer 依赖图冲突直接拒绝），`runtime-operator` 用 BuildKit 打出新的 runtime 镜像并滚动发布。每个 runtime
   都有自己的 Agent 目录。
